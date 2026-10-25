@@ -11,5 +11,5 @@ pages_build_output_dir = "."
 # npx wrangler kv:namespace create ROTS_PEERS_KV
 [[kv_namespaces]]
 binding = "ROTS_PEERS_KV"
-id = "rots_peers_kv_production_id"
-preview_id = "rots_peers_kv_preview_id"
+id = "16b8ab51c6154c218b3df207a7ea7530"
+preview_id = "e9d683de42764d4ea03788fac1e12fe6"

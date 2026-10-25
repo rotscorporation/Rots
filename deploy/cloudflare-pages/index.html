@@ -503,6 +503,105 @@
             text-transform: uppercase;
             letter-spacing: 0.12em;
         }
+
+        /* Modal Detallado de Bloque */
+        .modal-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background: rgba(0, 0, 0, 0.85);
+            backdrop-filter: blur(10px);
+            z-index: 9999;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .modal-overlay.active {
+            display: flex;
+        }
+
+        .modal-box {
+            background: var(--bg-card);
+            border: 1px solid var(--gold-hairline);
+            max-width: 920px;
+            width: 100%;
+            max-height: 90vh;
+            overflow-y: auto;
+            padding: 32px 36px;
+            box-shadow: 0 25px 60px rgba(0, 0, 0, 0.9);
+            position: relative;
+        }
+
+        .modal-close-btn {
+            position: absolute;
+            top: 24px;
+            right: 28px;
+            background: transparent;
+            border: none;
+            color: var(--text-secondary);
+            font-size: 22px;
+            cursor: pointer;
+            transition: color 0.2s;
+            line-height: 1;
+        }
+
+        .modal-close-btn:hover {
+            color: var(--gold-accent);
+        }
+
+        .modal-title {
+            font-size: 18px;
+            font-weight: 300;
+            letter-spacing: 0.12em;
+            color: var(--gold-accent);
+            text-transform: uppercase;
+            margin-bottom: 6px;
+        }
+
+        .modal-subtitle {
+            font-size: 10.5px;
+            color: var(--text-secondary);
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            margin-bottom: 24px;
+            padding-bottom: 16px;
+            border-bottom: 1px solid var(--border-subtle);
+        }
+
+        .meta-field-row {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            margin-bottom: 14px;
+        }
+
+        .meta-field-label {
+            font-size: 9.5px;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            color: var(--text-dim);
+        }
+
+        .meta-field-val {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11.5px;
+            color: #ffffff;
+            word-break: break-all;
+            background: var(--bg-card-subtle);
+            padding: 8px 12px;
+            border: 1px solid rgba(255, 255, 255, 0.05);
+        }
+
+        .search-bar-wrap {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 22px;
+            max-width: 800px;
+        }
     </style>
 </head>
 <body>
@@ -579,6 +678,11 @@
         <div class="panel-header">
             <h2 class="panel-title">Registro Canónico de Bloques</h2>
             <span class="panel-desc">Consenso HotStuff BFT de dos cadenas · Cadencia 5s</span>
+        </div>
+
+        <div class="search-bar-wrap">
+            <input type="text" id="universalSearchInput" class="field-input" placeholder="Buscar por Altura (#), Hash de Bloque o Dirección Hash512..." onkeydown="if(event.key==='Enter') handleUniversalSearch()" spellcheck="false">
+            <button class="btn-prime" onclick="handleUniversalSearch()">Buscar</button>
         </div>
 
         <table class="data-table">
@@ -795,6 +899,18 @@
         </div>
     </footer>
 
+    <!-- Modal de Detalle Criptográfico de Bloque -->
+    <div id="blockModal" class="modal-overlay" onclick="if(event.target===this) closeBlockModal()">
+        <div class="modal-box">
+            <button class="modal-close-btn" onclick="closeBlockModal()">&times;</button>
+            <div id="modalBlockTitle" class="modal-title">Cargando Bloque...</div>
+            <div id="modalBlockSubtitle" class="modal-subtitle">Consenso HotStuff BFT · ML-DSA-87 + Falcon-1024</div>
+            <div id="modalBlockBody">
+                <p style="color: var(--text-secondary);">Consultando información criptográfica al nodo RPC...</p>
+            </div>
+        </div>
+    </div>
+
 </div>
 
 <script>
@@ -905,18 +1021,152 @@
         tbody.innerHTML = "";
         blocks.forEach(b => {
             const tr = document.createElement("tr");
-            const hash = b.hash || b.header?.parent_hash || "99f4f9749d0f16349971ab399815cbb707bf103095daaa2257f43a83755039ef...";
+            const height = b.header?.height || b.height || 0;
+            const hash = b.block_hash || b.hash || b.header?.parent_hash || "";
             const shortHash = hash.length > 24 ? hash.substring(0, 14) + "..." + hash.substring(hash.length - 14) : hash;
+            tr.style.cursor = "pointer";
+            tr.title = "Haz clic para ver los detalles criptográficos de este bloque";
+            tr.onclick = () => openBlockModal(height);
             tr.innerHTML = `
-                <td style="color: var(--gold-accent);">#${b.header?.height || b.height || 0}</td>
+                <td style="color: var(--gold-accent); font-weight: 400;">#${height}</td>
                 <td><span class="mono-code" title="${hash}">${shortHash}</span></td>
-                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${b.header?.view || 0}</td>
-                <td style="color: var(--text-main);">${b.transactions ? b.transactions.length : 1} Tx</td>
+                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${b.header?.view || b.view || 0}</td>
+                <td style="color: var(--text-main);">${b.transactions ? b.transactions.length : (b.tx_count || 1)} Tx</td>
                 <td><span class="chip-tag active">Certificado BFT</span></td>
             `;
             tbody.appendChild(tr);
         });
     }
+
+    async function openBlockModal(heightOrHash) {
+        const modal = document.getElementById("blockModal");
+        const title = document.getElementById("modalBlockTitle");
+        const subtitle = document.getElementById("modalBlockSubtitle");
+        const body = document.getElementById("modalBlockBody");
+
+        modal.classList.add("active");
+        title.innerText = `Cargando Bloque ${heightOrHash}...`;
+        body.innerHTML = `<p style="color: var(--gold-accent);">Consultando estado y transacciones al nodo RPC...</p>`;
+
+        let blockData = null;
+        if (typeof heightOrHash === "number" || (!isNaN(heightOrHash) && String(heightOrHash).length < 20)) {
+            blockData = await rpcQuery("rots_getBlockByNumber", [String(heightOrHash), "true"]);
+        } else {
+            blockData = await rpcQuery("rots_getBlockByHash", [String(heightOrHash), "true"]);
+        }
+
+        if (!blockData) {
+            title.innerText = `Bloque ${heightOrHash}`;
+            body.innerHTML = `<p style="color: var(--danger-color);">No se encontró el bloque solicitado en el nodo RPC.</p>`;
+            return;
+        }
+
+        const b = typeof blockData === "string" ? JSON.parse(blockData) : blockData;
+        const bHeight = b.height ?? b.header?.height ?? 0;
+        const bView = b.view ?? b.header?.view ?? 0;
+        const bHash = b.block_hash || b.hash || "No disponible";
+        const pHash = b.parent_hash || b.header?.parent_hash || "Génesis (0x0)";
+        const prop = b.proposer || b.header?.proposer || "Comité Canónico";
+        const txRoot = b.tx_merkle_root || b.header?.tx_merkle_root || "Merkle Tree 512";
+        const stateRoot = b.state_root || b.header?.state_root || "UTXO Set 512";
+        const ts = b.timestamp || b.header?.timestamp || 0;
+        const tsFormatted = ts > 0 ? new Date(ts * 1000).toLocaleString() : "Octubre 2026";
+        const txs = b.transactions || [];
+
+        title.innerText = `Bloque #${bHeight}`;
+        subtitle.innerText = `Vista ${bView} · Consenso 2-Chain HotStuff BFT · Sellado Definitivo`;
+
+        let txsHtml = "";
+        if (txs.length > 0) {
+            txsHtml = `<div style="margin-top: 18px; border-top: 1px solid var(--border-subtle); padding-top: 14px;">
+                <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold-accent); margin-bottom: 10px;">
+                    Transacciones en Bloque (${txs.length})
+                </div>`;
+            txs.forEach((tx, idx) => {
+                const txId = typeof tx === "string" ? tx : (tx.tx_id || `Tx #${idx + 1}`);
+                const isCb = tx.is_coinbase ? `<span class="chip-tag active" style="margin-left: 8px;">Coinbase (Minado)</span>` : `<span class="chip-tag" style="margin-left: 8px;">Transferencia PQC</span>`;
+                txsHtml += `
+                    <div style="background: var(--bg-card-subtle); border: 1px solid rgba(255,255,255,0.04); padding: 10px 14px; margin-bottom: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                            <span style="font-size: 11px; color: #ffffff;">#${idx + 1} ${isCb}</span>
+                        </div>
+                        <div class="mono-code" style="font-size: 11px; word-break: break-all;">${txId}</div>
+                    </div>
+                `;
+            });
+            txsHtml += `</div>`;
+        }
+
+        body.innerHTML = `
+            <div class="meta-field-row">
+                <span class="meta-field-label">Hash Criptográfico (BLAKE3-512)</span>
+                <span class="meta-field-val">${bHash}</span>
+            </div>
+            <div class="meta-field-row">
+                <span class="meta-field-label">Hash Bloque Padre</span>
+                <span class="meta-field-val">${pHash}</span>
+            </div>
+            <div class="meta-field-row">
+                <span class="meta-field-label">Proponente del Bloque</span>
+                <span class="meta-field-val">${prop}</span>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                <div class="meta-field-row">
+                    <span class="meta-field-label">Merkle Root (CVE-2012-2459 Immune)</span>
+                    <span class="meta-field-val">${txRoot}</span>
+                </div>
+                <div class="meta-field-row">
+                    <span class="meta-field-label">State Root UTXO</span>
+                    <span class="meta-field-val">${stateRoot}</span>
+                </div>
+            </div>
+            <div class="meta-field-row">
+                <span class="meta-field-label">Marca de Tiempo</span>
+                <span class="meta-field-val">${tsFormatted} (${ts})</span>
+            </div>
+            ${txsHtml}
+        `;
+    }
+
+    function closeBlockModal() {
+        const modal = document.getElementById("blockModal");
+        if (modal) modal.classList.remove("active");
+    }
+
+    async function handleUniversalSearch() {
+        const query = document.getElementById("universalSearchInput").value.trim();
+        if (!query) return;
+
+        // Si es un número, buscar directamente por altura
+        if (!isNaN(query) && query.length < 15) {
+            openBlockModal(Number(query));
+            return;
+        }
+
+        // Si tiene 128 caracteres hexadecimales, buscar por block hash o dirección de billetera
+        if (query.length === 128 || query.length === 130) {
+            const block = await rpcQuery("rots_getBlockByHash", [query, "true"]);
+            if (block) {
+                openBlockModal(query);
+                return;
+            }
+
+            // Probar como dirección de billetera
+            const bal = await rpcQuery("rots_getBalance", [query]);
+            if (bal) {
+                activateView('balance', document.querySelectorAll('.nav-item')[2]);
+                document.getElementById("checkAddressInput").value = query;
+                queryBalance();
+                return;
+            }
+        }
+
+        alert("No se encontró ningún bloque ni dirección correspondiente al criterio de búsqueda.");
+    }
+
+    window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") closeBlockModal();
+    });
 
     function populateCommitteeGrid() {
         const grid = document.getElementById("committeeGrid");

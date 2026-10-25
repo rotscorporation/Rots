@@ -36,10 +36,11 @@ GUÍA DE SCRIPTS NUMERADOS (1 CLIC PARA CADA TAREA)
   • Haz doble clic en: '5_ver_curva_monetaria.bat'
   • Muestra los hitos matemáticos de emisión 2026-2050 según la curva elíptica.
 
-[6] ABRIR LA APP VISUAL Y EXPLORADOR:
+[6] ABRIR LA APP VISUAL Y EXPLORADOR OFICIAL:
   • Haz doble clic en: '6_abrir_app_visual.bat'
-  • Abre 'app_billetera.html' en tu navegador para ver la altura de bloques en vivo,
-    el suministro emitido y los validadores activos.
+  • Abre la aplicacion oficial de Cloudflare (https://rots-network.pages.dev)
+    en tu navegador para consultar la altura de bloques en vivo, balances,
+    el suministro emitido y los validadores activos directamente desde tu nodo.
 
 [7] MODO SOBERANO Y RED DISTRIBUIDA CON TOR (.ONION V3):
   • Haz doble clic en: '7_conectar_con_tor.bat'
@@ -87,7 +88,7 @@ ARCHIVOS DE CONFIGURACIÓN
 • rots.conf       : Configuración del nodo (puerto P2P 9001, RPC 8545, cadencia 5s, peers).
 • committee.txt   : Claves públicas y ponderación de los miembros del comité BFT.
 • validator.key   : Clave privada de validación del nodo.
-• app_billetera.html: Panel visual y explorador de bloques non-custodial.
+• https://rots-network.pages.dev : Aplicación oficial en Cloudflare Pages conectada a tu nodo RPC.
 
 ================================================================================
 ROTS — Criptografía Militar Post-Cuántica (FIPS 204 / 206) y Consenso HotStuff BFT

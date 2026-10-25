@@ -15,6 +15,7 @@ wallet.rots
 *.tmp*
 /rots_data/
 /data/
+/distribuible/data/
 /test_data/
 /cluster/
 /distribuible/cluster/
@@ -27,6 +28,7 @@ wallet.rots
 
 
 # OS and editor files
+.wrangler/
 .DS_Store
 Thumbs.db
 .vscode/
