@@ -1,0 +1,237 @@
+//! Cliente HTTP JSON-RPC 2.0 con soporte nativo para conexiones directas y enrutamiento por Tor (SOCKS5).
+//!
+//! Permite la comunicación segura y soberana de la billetera y clientes CLI con nodos ROTS,
+//! soportando tanto direcciones IP directas (127.0.0.1:8545) como servicios ocultos Onion v3 (.onion).
+
+use std::net::SocketAddr;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+/// Dirección por defecto del proxy SOCKS5 local del demonio Tor.
+pub const DEFAULT_TOR_SOCKS_PROXY: &str = "127.0.0.1:9050";
+/// Dirección secundaria del proxy SOCKS5 cuando se usa Tor Browser abierto.
+pub const TOR_BROWSER_SOCKS_PROXY: &str = "127.0.0.1:9150";
+
+/// Cliente RPC para enviar comandos al nodo validador Rots.
+pub struct SimpleRpcClient;
+
+impl SimpleRpcClient {
+    /// Envía una petición JSON-RPC a una dirección target (SocketAddr, URL http://... o dominio .onion).
+    pub async fn call_rpc(
+        target_str: &str,
+        method: &str,
+        params_json: &str,
+    ) -> Result<String, String> {
+        let (host, port, is_onion) = Self::parse_endpoint(target_str)?;
+
+        let request_body = format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"{}\",\"params\":{},\"id\":1}}",
+            method, params_json
+        );
+
+        let http_request = format!(
+            "POST / HTTP/1.1\r\n\
+            Host: {}:{}\r\n\
+            Content-Type: application/json\r\n\
+            Content-Length: {}\r\n\
+            Connection: close\r\n\
+            \r\n\
+            {}",
+            host,
+            port,
+            request_body.len(),
+            request_body
+        );
+
+        let mut stream = if is_onion {
+            // Conexión a través del circuito Tor usando proxy local SOCKS5
+            let proxy_addr = Self::detect_tor_proxy().await?;
+            println!("[Tor Client] Enrutando petición RPC a través de Tor SOCKS5 ({}) -> {}:{}", proxy_addr, host, port);
+            Self::connect_socks5(proxy_addr, &host, port).await?
+        } else {
+            // Conexión TCP directa
+            let target_addr: SocketAddr = format!("{}:{}", host, port)
+                .parse()
+                .map_err(|e| format!("Dirección de destino inválida '{}:{}': {}", host, port, e))?;
+
+            TcpStream::connect(target_addr)
+                .await
+                .map_err(|e| format!("No se pudo conectar al nodo RPC en {}: {}", target_addr, e))?
+        };
+
+        stream
+            .write_all(http_request.as_bytes())
+            .await
+            .map_err(|e| format!("Error al enviar petición RPC: {}", e))?;
+
+        let mut response = Vec::new();
+        stream
+            .read_to_end(&mut response)
+            .await
+            .map_err(|e| format!("Error al leer respuesta RPC: {}", e))?;
+
+        let response_str = String::from_utf8_lossy(&response);
+
+        // Extraer cuerpo tras la doble línea en blanco \r\n\r\n o \n\n
+        if let Some(pos) = response_str.find("\r\n\r\n") {
+            Ok(response_str[pos + 4..].to_string())
+        } else if let Some(pos) = response_str.find("\n\n") {
+            Ok(response_str[pos + 2..].to_string())
+        } else {
+            Ok(response_str.to_string())
+        }
+    }
+
+    /// Detecta el proxy SOCKS5 de Tor disponible (prioriza variable de entorno TOR_PROXY, luego 9050, luego 9150).
+    async fn detect_tor_proxy() -> Result<SocketAddr, String> {
+        if let Ok(env_proxy) = std::env::var("TOR_PROXY") {
+            if let Ok(addr) = env_proxy.parse::<SocketAddr>() {
+                return Ok(addr);
+            }
+        }
+
+        // Intento 1: Demonio Tor oficial (puerto 9050)
+        let addr_9050: SocketAddr = DEFAULT_TOR_SOCKS_PROXY.parse().unwrap();
+        if TcpStream::connect(addr_9050).await.is_ok() {
+            return Ok(addr_9050);
+        }
+
+        // Intento 2: Tor Browser activo (puerto 9150)
+        let addr_9150: SocketAddr = TOR_BROWSER_SOCKS_PROXY.parse().unwrap();
+        if TcpStream::connect(addr_9150).await.is_ok() {
+            return Ok(addr_9150);
+        }
+
+        Err(format!(
+            "No se detectó un cliente Tor local en marcha (probados {} y {}).\n\
+            Asegúrate de tener el servicio Tor o Tor Browser iniciado para acceder a destinos .onion.",
+            DEFAULT_TOR_SOCKS_PROXY, TOR_BROWSER_SOCKS_PROXY
+        ))
+    }
+
+    /// Parsea una cadena de endpoint (ej. "http://xyz...onion:8545", "127.0.0.1:8545", "xyz.onion").
+    pub fn parse_endpoint(endpoint: &str) -> Result<(String, u16, bool), String> {
+        let clean = endpoint
+            .trim()
+            .trim_start_matches("http://")
+            .trim_start_matches("https://")
+            .trim_end_matches('/');
+
+        let is_onion = clean.contains(".onion");
+
+        let (host, port) = if let Some((h, p)) = clean.rsplit_once(':') {
+            let port_num = p.parse::<u16>().map_err(|e| format!("Puerto RPC inválido '{}': {}", p, e))?;
+            (h.to_string(), port_num)
+        } else {
+            let default_port = if is_onion { 80 } else { 8545 };
+            (clean.to_string(), default_port)
+        };
+
+        if host.is_empty() {
+            return Err("Endpoint RPC vacío o no válido".into());
+        }
+
+        Ok((host, port, is_onion))
+    }
+
+    /// Implementación de cliente SOCKS5 puro (RFC 1928) sobre Tokio TCP.
+    async fn connect_socks5(
+        proxy_addr: SocketAddr,
+        target_host: &str,
+        target_port: u16,
+    ) -> Result<TcpStream, String> {
+        let mut stream = TcpStream::connect(proxy_addr)
+            .await
+            .map_err(|e| format!("Fallo al conectar al proxy SOCKS5 Tor en {}: {}", proxy_addr, e))?;
+
+        // 1. Negociación de método de autenticación (0x05 = SOCKS5, 1 método, 0x00 = No Auth)
+        stream
+            .write_all(&[0x05, 0x01, 0x00])
+            .await
+            .map_err(|e| format!("Fallo al enviar saludo SOCKS5: {}", e))?;
+
+        let mut auth_resp = [0u8; 2];
+        stream
+            .read_exact(&mut auth_resp)
+            .await
+            .map_err(|e| format!("Fallo al leer respuesta de método SOCKS5: {}", e))?;
+
+        if auth_resp[0] != 0x05 || auth_resp[1] != 0x00 {
+            return Err(format!("El proxy SOCKS5 rechazó la sesión anónima: {:?}", auth_resp));
+        }
+
+        // 2. Solicitud de conexión CONNECT (CMD=0x01, RSV=0x00, ATYP=0x03 Dominio)
+        let host_bytes = target_host.as_bytes();
+        if host_bytes.len() > 255 {
+            return Err("Nombre de host excede los 255 bytes permitidos por SOCKS5".into());
+        }
+
+        let mut req = Vec::with_capacity(7 + host_bytes.len());
+        req.push(0x05); // Versión
+        req.push(0x01); // Comando CONNECT
+        req.push(0x00); // Reservado
+        req.push(0x03); // Dirección tipo nombre de dominio
+        req.push(host_bytes.len() as u8);
+        req.extend_from_slice(host_bytes);
+        req.extend_from_slice(&target_port.to_be_bytes());
+
+        stream
+            .write_all(&req)
+            .await
+            .map_err(|e| format!("Fallo al enviar solicitud CONNECT SOCKS5: {}", e))?;
+
+        // 3. Respuesta de confirmación del proxy
+        let mut resp_header = [0u8; 4];
+        stream
+            .read_exact(&mut resp_header)
+            .await
+            .map_err(|e| format!("Fallo al leer respuesta CONNECT de SOCKS5: {}", e))?;
+
+        if resp_header[0] != 0x05 {
+            return Err(format!("Versión SOCKS inválida en respuesta: {}", resp_header[0]));
+        }
+
+        if resp_header[1] != 0x00 {
+            let err_msg = match resp_header[1] {
+                0x01 => "Fallo general del servidor proxy SOCKS",
+                0x02 => "Conexión rechazada por políticas del proxy",
+                0x03 => "Red destino inalcanzable",
+                0x04 => "Host destino inalcanzable (verifica que el servicio .onion esté activo)",
+                0x05 => "Conexión rechazada por el servidor destino",
+                0x06 => "TTL expirado en el circuito",
+                0x07 => "Comando SOCKS no soportado",
+                0x08 => "Tipo de dirección no soportado",
+                _ => "Error desconocido de proxy SOCKS5",
+            };
+            return Err(format!("Error SOCKS5 al conectar a {}:{}: {} (código 0x{:02x})", target_host, target_port, err_msg, resp_header[1]));
+        }
+
+        // Descartar la dirección de enlace BND.ADDR devuelta por el proxy
+        match resp_header[3] {
+            0x01 => {
+                // IPv4: 4 bytes IP + 2 bytes puerto
+                let mut discard = [0u8; 6];
+                stream.read_exact(&mut discard).await
+                    .map_err(|e| format!("Fallo al leer BND.ADDR IPv4: {}", e))?;
+            }
+            0x03 => {
+                // Dominio: 1 byte len + len bytes + 2 bytes puerto
+                let mut len_byte = [0u8; 1];
+                stream.read_exact(&mut len_byte).await
+                    .map_err(|e| format!("Fallo al leer longitud BND.ADDR: {}", e))?;
+                let mut discard = vec![0u8; len_byte[0] as usize + 2];
+                stream.read_exact(&mut discard).await
+                    .map_err(|e| format!("Fallo al leer BND.ADDR dominio: {}", e))?;
+            }
+            0x04 => {
+                // IPv6: 16 bytes IP + 2 bytes puerto
+                let mut discard = [0u8; 18];
+                stream.read_exact(&mut discard).await
+                    .map_err(|e| format!("Fallo al leer BND.ADDR IPv6: {}", e))?;
+            }
+            _ => return Err("Tipo de dirección de enlace SOCKS5 no reconocido".into()),
+        }
+
+        Ok(stream)
+    }
+}

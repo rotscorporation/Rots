@@ -1,0 +1,95 @@
+version: "3.8"
+
+# Clúster Redundante de 4 Nodos Validadores Rots (Consenso HotStuff BFT)
+# Tolerancia a Fallos Bizantinos: N = 3f + 1 (N = 4, f = 1 servidor caído)
+
+networks:
+  rots-net:
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  rots-data-node1:
+  rots-data-node2:
+  rots-data-node3:
+  rots-data-node4:
+
+services:
+  rots-validator-1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rots-validator-1
+    restart: unless-stopped
+    volumes:
+      - ./cluster/node1:/rots/config:ro
+      - rots-data-node1:/rots/data
+    command: ["start", "/rots/config/rots.conf"]
+    networks:
+      rots-net:
+        ipv4_address: 172.28.0.2
+    ports:
+      - "9001:9001"
+      - "8545:8545"
+    environment:
+      - RUST_BACKTRACE=1
+
+  rots-validator-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rots-validator-2
+    restart: unless-stopped
+    volumes:
+      - ./cluster/node2:/rots/config:ro
+      - rots-data-node2:/rots/data
+    command: ["start", "/rots/config/rots.conf"]
+    networks:
+      rots-net:
+        ipv4_address: 172.28.0.3
+    ports:
+      - "9002:9002"
+      - "8546:8546"
+    environment:
+      - RUST_BACKTRACE=1
+
+  rots-validator-3:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rots-validator-3
+    restart: unless-stopped
+    volumes:
+      - ./cluster/node3:/rots/config:ro
+      - rots-data-node3:/rots/data
+    command: ["start", "/rots/config/rots.conf"]
+    networks:
+      rots-net:
+        ipv4_address: 172.28.0.4
+    ports:
+      - "9003:9003"
+      - "8547:8547"
+    environment:
+      - RUST_BACKTRACE=1
+
+  rots-validator-4:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rots-validator-4
+    restart: unless-stopped
+    volumes:
+      - ./cluster/node4:/rots/config:ro
+      - rots-data-node4:/rots/data
+    command: ["start", "/rots/config/rots.conf"]
+    networks:
+      rots-net:
+        ipv4_address: 172.28.0.5
+    ports:
+      - "9004:9004"
+      - "8548:8548"
+    environment:
+      - RUST_BACKTRACE=1

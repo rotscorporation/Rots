@@ -1,0 +1,19 @@
+[package]
+name = "rots-storage"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Motor de persistencia atómica en disco para bloques, certificados QC y estado UTXO en ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
+rots-tx = { path = "../rots-tx" }
+rots-utxo = { path = "../rots-utxo" }
+rots-consensus-types = { path = "../rots-consensus-types" }
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+curve25519-dalek = { version = "4.1", default-features = false, features = ["rand_core"] }

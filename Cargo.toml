@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rots-types",
+    "crates/rots-monetary",
+    "crates/rots-crypto-hash",
+    "crates/rots-crypto-pqc",
+    "crates/rots-crypto-threshold",
+    "crates/rots-crypto-zk",
+    "crates/rots-tx",
+    "crates/rots-utxo",
+    "crates/rots-mempool",
+    "crates/rots-consensus-types",
+    "crates/rots-consensus-bft",
+    "crates/rots-storage",
+    "crates/rots-network",
+    "crates/rots-wallet",
+    "crates/rots-staking",
+    "crates/rots-rpc",
+    "crates/rots-node",
+]

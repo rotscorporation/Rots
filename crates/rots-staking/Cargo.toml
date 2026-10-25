@@ -1,0 +1,17 @@
+[package]
+name = "rots-staking"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Motor de Staking dinámico, épocas, penalizaciones (slashing) y elección de comités para Rots"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-consensus-types = { path = "../rots-consensus-types" }
+rots-tx = { path = "../rots-tx" }
+rots-utxo = { path = "../rots-utxo" }
+
+[dev-dependencies]
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+

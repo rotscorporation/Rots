@@ -1,0 +1,52 @@
+//! Clave privada dual híbrida (ML-DSA-87 + Falcon-1024).
+
+use std::borrow::Cow;
+
+use crate::error::PqcError;
+use crate::falcon::Falcon1024SecretKey;
+use crate::mldsa::MlDsa87SecretKey;
+use crate::traits::PqcSecretKey;
+
+/// Clave privada dual híbrida que combina ML-DSA-87 y Falcon-1024.
+///
+/// No duplica ni almacena en caché copias redundantes de los bytes secretos en memoria;
+/// el material sensible reside exclusivamente en `mldsa_sk` y `falcon_sk`, cada uno con
+/// su propio mecanismo de limpieza segura `Drop + Zeroize`.
+#[derive(Clone)]
+pub struct HybridSecretKey {
+    pub mldsa_sk: MlDsa87SecretKey,
+    pub falcon_sk: Falcon1024SecretKey,
+}
+
+impl HybridSecretKey {
+    /// Construye una nueva clave privada híbrida a partir de sus componentes.
+    pub fn new(mldsa_sk: MlDsa87SecretKey, falcon_sk: Falcon1024SecretKey) -> Self {
+        Self {
+            mldsa_sk,
+            falcon_sk,
+        }
+    }
+
+    /// Retorna los bytes serializados de la clave privada híbrida generados bajo demanda.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out =
+            Vec::with_capacity(self.mldsa_sk.as_bytes().len() + self.falcon_sk.as_bytes().len());
+        out.extend_from_slice(self.mldsa_sk.as_bytes().as_ref());
+        out.extend_from_slice(self.falcon_sk.as_bytes().as_ref());
+        out
+    }
+}
+
+impl PqcSecretKey for HybridSecretKey {
+    #[inline]
+    fn as_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Owned(self.to_bytes())
+    }
+
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, PqcError> {
+        let mldsa_sig = self.mldsa_sk.sign_message(message)?;
+        let falcon_sig = self.falcon_sk.sign_message(message)?;
+        let hybrid_sig = crate::hybrid::HybridPqcSignature::new(mldsa_sig, falcon_sig);
+        Ok(hybrid_sig.to_bytes())
+    }
+}

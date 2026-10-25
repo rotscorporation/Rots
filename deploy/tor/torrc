@@ -1,0 +1,23 @@
+# ==============================================================================
+# CONFIGURACIÓN DE SERVICIO OCULTO TOR (ONION SERVICE V3) PARA ROTS NETWORK
+# ==============================================================================
+# Esta configuración expone el nodo Rots de forma 100% anónima, soberana e
+# inmune a la censura o bloqueos corporativos/estatales.
+#
+# No requiere abrir puertos en el router (NAT traversal automático).
+# No requiere dominio web comercial ni certificados SSL de terceros.
+# ==============================================================================
+
+# Puerto proxy local SOCKS5 para clientes y billeteras salientes
+SOCKSPort 127.0.0.1:9050
+
+# Directorio donde Tor almacenará las claves criptográficas Ed25519 del servicio
+HiddenServiceDir /var/lib/tor/rots_service/
+HiddenServiceVersion 3
+
+# Enrutamiento de la API JSON-RPC (Puerto 80 y 8545 apuntando al nodo local)
+HiddenServicePort 80 127.0.0.1:8545
+HiddenServicePort 8545 127.0.0.1:8545
+
+# Enrutamiento opcional de Consenso P2P HotStuff BFT sobre Tor (Puerto 9001)
+HiddenServicePort 9001 127.0.0.1:9001

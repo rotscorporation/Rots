@@ -1,0 +1,12 @@
+[package]
+name = "rots-consensus-types"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Tipos fundamentales de consenso BFT: bloques, cabeceras, votos, certificados QC y validadores para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-tx = { path = "../rots-tx" }

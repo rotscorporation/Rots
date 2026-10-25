@@ -1,0 +1,9 @@
+[package]
+name = "rots-monetary"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Curva de emisión monetaria determinista (2026-2050), límite de 100M tokens y subsidios de bloque para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }

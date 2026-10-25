@@ -1,0 +1,9 @@
+# Configuración de compilación para ROTS Protocol
+# La criptografía post-cuántica NIST Nivel 5 (ML-DSA-87 y Falcon-1024) utiliza matrices
+# polinomiales extensas que requieren una pila ampliada en Windows (16 MB en lugar de 1 MB).
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:16777216"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--stack,16777216"]

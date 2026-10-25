@@ -1,0 +1,19 @@
+[Unit]
+Description=ROTS Network Validator Daemon (Post-Quantum BFT)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/lib/rots
+ExecStart=/usr/local/bin/rots-node start /etc/rots/rots.conf
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+
+# Seguridad de proceso
+ProtectSystem=full
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

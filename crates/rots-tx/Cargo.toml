@@ -1,0 +1,16 @@
+[package]
+name = "rots-tx"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Modelo transaccional, outpoints, entradas, salidas y sighash para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+curve25519-dalek = { version = "4", default-features = false }

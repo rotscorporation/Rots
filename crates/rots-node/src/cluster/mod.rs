@@ -1,0 +1,24 @@
+//! Módulo de orquestación de clúster multi-servidor y consenso distribuido para Rots.
+
+pub mod bootstrap;
+pub mod committee;
+pub mod config_loader;
+pub mod consensus_worker;
+pub mod genesis;
+pub mod hex;
+pub mod keys;
+pub mod network_handler;
+pub mod pacemaker_loop;
+pub mod server_daemon;
+pub mod types;
+
+pub use bootstrap::ClusterBootstrap;
+pub use committee::CommitteeManager;
+pub use config_loader::ConfigLoader;
+pub use consensus_worker::{ConsensusWorker, SharedConsensusWorker};
+pub use genesis::ClusterGenesis;
+pub use keys::ClusterKeyManager;
+pub use network_handler::NetworkEventHandler;
+pub use pacemaker_loop::PacemakerLoop;
+pub use server_daemon::ServerDaemon;
+pub use types::ClusterNodeConfig;

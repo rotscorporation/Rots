@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+Cargo.lock.orig
+
+# Cloned reference repos
+/bitcoin-0.1-rebuilt/
+
+# Temporary data, test wallets and databases
+*.rots
+mi_billetera.rots
+wallet.rots
+*.key
+*.tmp*
+/rots_data/
+/data/
+/test_data/
+/cluster/
+/distribuible/cluster/
+/backups_locales/
+*.exe
+
+# Documento Estratégico Privado (Confidencial Allianz)
+/PROYECTO_VISION_Y_ARQUITECTURA.md
+
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

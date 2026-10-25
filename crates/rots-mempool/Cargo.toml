@@ -1,0 +1,18 @@
+[package]
+name = "rots-mempool"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Mempool en memoria de alto rendimiento y protocolo de Listas de Inclusión Forzada (crLists) anti-censura para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
+rots-crypto-threshold = { path = "../rots-crypto-threshold" }
+rots-tx = { path = "../rots-tx" }
+rots-utxo = { path = "../rots-utxo" }
+curve25519-dalek = { version = "4", default-features = false }
+fips203 = { version = "0.4", default-features = false }
+rand_core = { version = "0.6", features = ["getrandom"] }

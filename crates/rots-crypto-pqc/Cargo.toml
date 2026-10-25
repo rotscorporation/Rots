@@ -1,0 +1,13 @@
+[package]
+name = "rots-crypto-pqc"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Firmas digitales post-cuánticas militares basadas en retículos (ML-DSA-87 y Falcon-1024) para ROTS"
+
+[dependencies]
+fips204 = "0.4.6"
+falcon-rs = "0.3.1"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }

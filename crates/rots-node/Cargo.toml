@@ -1,0 +1,35 @@
+[package]
+name = "rots-node"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Binario ejecutable del nodo soberano ROTS: PQC, BFT, crLists, UTXO y Tokenomics"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "rots-node"
+path = "src/main.rs"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-monetary = { path = "../rots-monetary" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
+rots-crypto-threshold = { path = "../rots-crypto-threshold" }
+rots-tx = { path = "../rots-tx" }
+rots-utxo = { path = "../rots-utxo" }
+rots-mempool = { path = "../rots-mempool" }
+rots-consensus-types = { path = "../rots-consensus-types" }
+rots-consensus-bft = { path = "../rots-consensus-bft" }
+rots-storage = { path = "../rots-storage" }
+rots-network = { path = "../rots-network" }
+rots-wallet = { path = "../rots-wallet" }
+rots-staking = { path = "../rots-staking" }
+rots-rpc = { path = "../rots-rpc" }
+tokio = { version = "1", features = ["full"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+curve25519-dalek = { version = "4", default-features = false }
+fips203 = { version = "0.4", default-features = false }

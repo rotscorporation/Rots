@@ -1,0 +1,31 @@
+//! Configuración y límites de capacidad de la Mempool.
+
+/// Tiempo de expiración por defecto para transacciones en mempool (24 horas).
+pub const DEFAULT_TX_TTL_SECONDS: u64 = 86_400;
+
+/// Parámetros configurables de la mempool de transacciones.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MempoolConfig {
+    /// Número máximo de transacciones admitidas simultáneamente.
+    pub max_transactions: usize,
+    /// Límite total de bytes admitidos en memoria.
+    pub max_memory_bytes: usize,
+    /// Tasa mínima de comisión requerida (unidades atómicas por byte).
+    pub min_fee_rate_per_byte: u64,
+    /// Tamaño máximo en bytes de las transacciones seleccionadas para un bloque.
+    pub max_block_weight_bytes: usize,
+    /// Tiempo de vida máximo de una transacción en la mempool antes de expirar (en segundos).
+    pub tx_ttl_seconds: u64,
+}
+
+impl Default for MempoolConfig {
+    fn default() -> Self {
+        Self {
+            max_transactions: 50_000,
+            max_memory_bytes: 100 * 1024 * 1024, // 100 MB
+            min_fee_rate_per_byte: 1,            // 1 satoshi / byte
+            max_block_weight_bytes: 2 * 1024 * 1024, // 2 MB por bloque
+            tx_ttl_seconds: DEFAULT_TX_TTL_SECONDS,  // 86_400 s (24 horas)
+        }
+    }
+}

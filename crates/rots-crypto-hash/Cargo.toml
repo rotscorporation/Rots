@@ -1,0 +1,10 @@
+[package]
+name = "rots-crypto-hash"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Primitivas de hash criptográfico militar y Merkle Tree determinista basado en BLAKE3-512 para ROTS"
+
+[dependencies]
+blake3 = "1.5"
+rots-types = { path = "../rots-types" }

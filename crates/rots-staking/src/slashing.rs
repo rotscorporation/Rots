@@ -1,0 +1,84 @@
+//! Detección de equivocación (doble firma) y ejecución de penalizaciones (slashing).
+
+use rots_consensus_types::{ValidatorSet, Vote};
+use rots_crypto_hash::Hash512;
+use rots_types::Amount;
+
+use super::bond::ValidatorCandidate;
+use super::error::StakingError;
+
+/// Prueba criptográfica irrefutable de que un validador firmó dos votos contradictorios en la misma vista BFT.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EquivocationProof {
+    pub validator_id: Hash512,
+    pub vote1: Vote,
+    pub vote2: Vote,
+}
+
+impl EquivocationProof {
+    /// Construye y verifica formalmente una prueba de equivocación validando las firmas criptográficas contra el conjunto de validadores.
+    pub fn new(
+        vote1: Vote,
+        vote2: Vote,
+        validator_set: &ValidatorSet,
+    ) -> Result<Self, StakingError> {
+        if vote1.voter != vote2.voter {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Los votos provienen de diferentes validadores".into(),
+            ));
+        }
+
+        if vote1.view != vote2.view {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Los votos pertenecen a vistas distintas; no constituye equivocación".into(),
+            ));
+        }
+
+        if vote1.block_hash == vote2.block_hash {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Ambos votos son para el mismo bloque; no hay contradicción".into(),
+            ));
+        }
+
+        vote1.verify(validator_set).map_err(|e| {
+            StakingError::InvalidEquivocationProof(format!(
+                "Firma inválida en el primer voto (vote1): {e}"
+            ))
+        })?;
+
+        vote2.verify(validator_set).map_err(|e| {
+            StakingError::InvalidEquivocationProof(format!(
+                "Firma inválida en el segundo voto (vote2): {e}"
+            ))
+        })?;
+
+        Ok(Self {
+            validator_id: vote1.voter,
+            vote1,
+            vote2,
+        })
+    }
+}
+
+/// Procesador de penalizaciones (slashing) en la máquina de estados de Rots.
+pub struct SlashingProcessor;
+
+impl SlashingProcessor {
+    /// Porcentaje de penalización por doble firma (100% de los fondos depositados confiscados).
+    pub const EQUIVOCATION_SLASH_PERCENT: u64 = 100;
+
+    /// Aplica la penalización sobre un candidato en base a una prueba verificada.
+    pub fn process_equivocation(
+        candidate: &mut ValidatorCandidate,
+        proof: &EquivocationProof,
+    ) -> Result<Amount, StakingError> {
+        if candidate.validator_id != proof.validator_id {
+            return Err(StakingError::CandidateNotFound(proof.validator_id));
+        }
+
+        let penalty = candidate.bonded_amount;
+        let slashed = candidate.slash(penalty);
+
+        Ok(slashed)
+    }
+}

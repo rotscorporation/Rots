@@ -1,0 +1,91 @@
+//! Constructor y firmador criptográfico de transacciones para la billetera soberana.
+
+use rots_crypto_hash::Hash512;
+use rots_tx::{compute_sighash, OutPoint, Transaction, TxInput, TxOutput};
+use rots_types::{Amount, BlockHeight};
+use rots_wallet::UnlockedWallet;
+
+/// Constructor de transacciones para la billetera.
+pub struct WalletTxBuilder;
+
+impl WalletTxBuilder {
+    /// Comisión mínima estándar por transacción (0.001 Rots = 100.000 unidades atómicas).
+    pub const DEFAULT_TX_FEE: Amount = Amount::from_atomic(100_000);
+
+    /// Construye y firma criptográficamente una transacción de envío completa.
+    pub fn build_and_sign(
+        wallet: &UnlockedWallet,
+        available_utxos: &[(OutPoint, Amount)],
+        recipient_address: Hash512,
+        send_amount: Amount,
+        fee: Amount,
+    ) -> Result<Transaction, String> {
+        let total_required = send_amount
+            .checked_add(fee)
+            .map_err(|e| format!("Desbordamiento al calcular total necesario: {}", e))?;
+
+        let mut selected_inputs = Vec::new();
+        let mut accumulated_input_amount = Amount::ZERO;
+
+        for (outpoint, amount) in available_utxos {
+            selected_inputs.push(*outpoint);
+            accumulated_input_amount = accumulated_input_amount
+                .checked_add(*amount)
+                .map_err(|e| format!("Desbordamiento al acumular entradas: {}", e))?;
+
+            if accumulated_input_amount >= total_required {
+                break;
+            }
+        }
+
+        if accumulated_input_amount < total_required {
+            return Err(format!(
+                "Saldo insuficiente: requerido {} (monto + comisión), disponible {}",
+                total_required, accumulated_input_amount
+            ));
+        }
+
+        let change_amount = accumulated_input_amount
+            .checked_sub(total_required)
+            .unwrap_or(Amount::ZERO);
+
+        // Crear salidas: destinatario y vuelto (si existe)
+        let mut outputs = Vec::new();
+        outputs.push(TxOutput::new(send_amount, recipient_address));
+
+        if !change_amount.is_zero() {
+            outputs.push(TxOutput::new(change_amount, wallet.address()));
+        }
+
+        // Construir entradas no firmadas
+        let mut inputs = Vec::with_capacity(selected_inputs.len());
+        for outpoint in &selected_inputs {
+            inputs.push(TxInput::new(*outpoint, Vec::new(), Vec::new()));
+        }
+
+        let lock_time = BlockHeight::GENESIS;
+        let version = 1u32;
+
+        // Firmar cada entrada individualmente con la clave post-cuántica
+        for i in 0..inputs.len() {
+            let sighash = compute_sighash(
+                version,
+                &inputs,
+                &outputs,
+                lock_time.as_u64(),
+                i,
+            )
+            .map_err(|e| format!("Error al calcular sighash para entrada {}: {}", i, e))?;
+
+            let signature = wallet
+                .sign_message(sighash.as_bytes())
+                .map_err(|e| format!("Error al firmar entrada {}: {}", i, e))?;
+
+            inputs[i].signature = signature;
+            inputs[i].public_key = wallet.public_key().to_vec();
+        }
+
+        Transaction::new(version, inputs, outputs, lock_time)
+            .map_err(|e| format!("Fallo al validar estructura de transacción: {}", e))
+    }
+}

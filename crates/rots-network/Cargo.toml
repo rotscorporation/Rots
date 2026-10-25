@@ -1,0 +1,15 @@
+[package]
+name = "rots-network"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Capa de red P2P asíncrona, enmarcado binario y protocolo de gossip para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-consensus-types = { path = "../rots-consensus-types" }
+rots-tx = { path = "../rots-tx" }
+rots-mempool = { path = "../rots-mempool" }
+rots-storage = { path = "../rots-storage" }
+tokio = { version = "1", features = ["full"] }

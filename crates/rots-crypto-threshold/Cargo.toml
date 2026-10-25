@@ -1,0 +1,17 @@
+[package]
+name = "rots-crypto-threshold"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Criptografía por umbral (Threshold Encryption) y DKG para mempool a ciegas en ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-consensus-types = { path = "../rots-consensus-types" }
+curve25519-dalek = { version = "4", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+blake3 = "1.5"
+subtle = "2.6"
+fips203 = "0.4"
+zeroize = { version = "1.9", default-features = false }

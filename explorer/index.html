@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Rots | Explorador de Bloques Post-Cuánticos</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <header class="app-header">
+        <div class="header-container">
+            <div class="brand">
+                <div class="brand-logo">
+                    <span class="logo-symbol">⟁</span>
+                </div>
+                <div class="brand-text">
+                    <span class="brand-name">Rots</span>
+                    <span class="brand-tag">Explorador de Bloques</span>
+                </div>
+            </div>
+
+            <div class="rpc-config">
+                <span class="status-indicator" id="rpcStatusDot"></span>
+                <span class="status-label" id="rpcStatusText">Conectando...</span>
+                <input type="text" id="rpcEndpoint" value="http://127.0.0.1:8545" title="Endpoint JSON-RPC del nodo">
+                <button id="btnConnect" class="btn-sm">Conectar</button>
+            </div>
+        </div>
+    </header>
+
+    <main class="main-content">
+        <!-- Hero & Universal Search -->
+        <section class="search-section">
+            <h1 class="search-title">Explorador de Red y Billeteras Soberanas</h1>
+            <p class="search-subtitle">Consenso BFT Post-Cuántico (ML-DSA-87 + Falcon-1024) & Hashing BLAKE3-512</p>
+            
+            <div class="search-box">
+                <span class="search-icon">🔍</span>
+                <input type="text" id="searchInput" placeholder="Buscar por altura de bloque, hash de bloque o dirección pública Hash512 (128 hex)...">
+                <button id="btnSearch" class="btn-primary">Buscar</button>
+            </div>
+        </section>
+
+        <!-- Network Metrics Cards -->
+        <section class="metrics-grid">
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-title">Altura de Bloque</span>
+                    <span class="metric-badge live-badge">LIVE</span>
+                </div>
+                <div class="metric-value font-mono" id="valBlockHeight">--</div>
+                <div class="metric-sub" id="valChainId">Red: rots-mainnet-1</div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-title">Staking Total & Validadores</span>
+                    <span class="metric-badge">PoS BFT</span>
+                </div>
+                <div class="metric-value font-mono" id="valStaked">--</div>
+                <div class="metric-sub" id="valValidators">-- Candidatos | Época --</div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-title">Mempool & Rendimiento</span>
+                    <span class="metric-badge">2s / Bloque</span>
+                </div>
+                <div class="metric-value font-mono" id="valMempool">0 TXs</div>
+                <div class="metric-sub">Finalidad Inmediata (2-Chain BFT)</div>
+            </div>
+
+            <div class="metric-card">
+                <div class="metric-header">
+                    <span class="metric-title">Seguridad Criptográfica</span>
+                    <span class="metric-badge secure-badge">NIST NIVEL 5</span>
+                </div>
+                <div class="metric-value font-mono crypto-name">ML-DSA-87 + Falcon</div>
+                <div class="metric-sub">Resistente a Ordenadores Cuánticos</div>
+            </div>
+        </section>
+
+        <!-- Search Result Modal / Container -->
+        <section class="search-result-container hidden" id="searchResultArea">
+            <div class="result-header">
+                <h2 id="resultTitle">Resultado de Búsqueda</h2>
+                <button class="btn-close" id="btnCloseResult">✕</button>
+            </div>
+            <div class="result-body" id="resultContent">
+                <!-- Injected via JavaScript -->
+            </div>
+        </section>
+
+        <!-- Main Dashboard Split: Recent Blocks & Quick Actions -->
+        <div class="dashboard-split">
+            <!-- Latest Blocks Table -->
+            <section class="blocks-section">
+                <div class="section-header">
+                    <h2>Últimos Bloques Finalizados</h2>
+                    <button class="btn-secondary btn-sm" id="btnRefresh">Actualizar</button>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Altura</th>
+                                <th>Hash de Bloque</th>
+                                <th>Vista</th>
+                                <th>Txs</th>
+                                <th>Proponente</th>
+                                <th>Hora</th>
+                                <th>Acción</th>
+                            </tr>
+                        </thead>
+                        <tbody id="blocksTableBody">
+                            <tr>
+                                <td colspan="7" class="text-center loading-text">Cargando bloques de la red...</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- Side Tools: Address Inspector & Broadcast Tx -->
+            <aside class="sidebar-tools">
+                <div class="card-tool">
+                    <h3>Consultar Saldo de Billetera</h3>
+                    <p class="tool-desc">Ingresa tu dirección pública Hash512 de 128 caracteres hexadecimales.</p>
+                    <div class="form-group">
+                        <input type="text" id="walletQueryInput" placeholder="Dirección pública Hash512...">
+                        <button id="btnQueryWallet" class="btn-primary btn-block">Consultar Saldo</button>
+                    </div>
+                    <div id="walletQueryResult" class="wallet-info-box hidden">
+                        <div class="balance-line">
+                            <span class="label">Saldo:</span>
+                            <span class="balance-num font-mono" id="walletBalanceDisplay">0.00000000 ROTS</span>
+                        </div>
+                        <div class="utxo-count-line">
+                            <span class="label">UTXOs Disponibles:</span>
+                            <span class="utxo-num font-mono" id="walletUtxoCountDisplay">0</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card-tool">
+                    <h3>Transmitir Transacción en Bruto</h3>
+                    <p class="tool-desc">Emite una transacción firmada sin conexión a los validadores del consenso.</p>
+                    <div class="form-group">
+                        <textarea id="rawTxInput" rows="4" placeholder="Cadena hexadecimal de la transacción serializada..."></textarea>
+                        <button id="btnBroadcastTx" class="btn-secondary btn-block">Transmitir a Mempool</button>
+                    </div>
+                    <div id="broadcastResult" class="broadcast-feedback hidden"></div>
+                </div>
+
+                <div class="card-tool protocol-info">
+                    <h3>Parámetros Monetarios</h3>
+                    <ul class="specs-list">
+                        <li><strong>Suministro Máximo:</strong> 21,000,000 ROTS</li>
+                        <li><strong>Curva de Emisión:</strong> Decaimiento elíptico canónico continuo</li>
+                        <li><strong>Unidades Atómicas:</strong> 1 ROTS = 100,000,000 atomic</li>
+                        <li><strong>Tiempo de Bloque:</strong> 2 segundos</li>
+                        <li><strong>Look-Ahead Bias:</strong> 0.0000% (Verificación Estricta)</li>
+                    </ul>
+                </div>
+            </aside>
+        </div>
+    </main>
+
+    <!-- Block Details Modal -->
+    <div class="modal-backdrop hidden" id="blockModal">
+        <div class="modal-card">
+            <div class="modal-header">
+                <h3 id="modalBlockTitle">Detalle de Bloque</h3>
+                <button class="btn-close" id="btnModalClose">✕</button>
+            </div>
+            <div class="modal-body" id="modalBlockBody">
+                <!-- Injected via JavaScript -->
+            </div>
+        </div>
+    </div>
+
+    <footer class="app-footer">
+        <p>Rots | Arquitectura Descentralizada Soberana de Grado Financiero & Criptografía Post-Cuántica</p>
+    </footer>
+
+    <script src="app.js"></script>
+</body>
+</html>

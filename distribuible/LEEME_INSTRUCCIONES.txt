@@ -1,0 +1,73 @@
+================================================================================
+                    ROTS NETWORK — PAQUETE DISTRIBUIBLE PORTÁTIL
+================================================================================
+
+Este paquete contiene todo lo necesario para ejecutar un nodo individual o un
+clúster privado completo de 10 nodos en cualquier computadora con Windows (64-bit).
+
+No requiere instalar Rust, ni compiladores, ni dependencias externas.
+Todo está contenido dentro de 'rots-node.exe'.
+
+--------------------------------------------------------------------------------
+GUÍA DE INICIO RÁPIDO (CÓMO LEVANTAR EL CLÚSTER DE 10 NODOS)
+--------------------------------------------------------------------------------
+
+PASO 1: INICIALIZAR EL CLÚSTER
+  • Haz doble clic en: '1_inicializar_cluster_10_nodos.bat'
+  • Esto generará automáticamente la carpeta 'cluster' con las 10 identidades,
+    las claves post-cuánticas ML-DSA-87, el archivo de comité y el bloque Génesis.
+
+PASO 2: ARRANCAR LOS 10 NODOS
+  • Haz doble clic en: '2_arrancar_cluster_10_nodos.bat'
+  • Se abrirán 10 ventanas de consola (una por validador).
+  • Los nodos se conectarán automáticamente en red local (puertos 9001 a 9010).
+  • Comenzarán a proponer bloques, emitir votos post-cuánticos y minar recompensas.
+
+¿CÓMO PROBAR LA TOLERANCIA A FALLOS BFT (3 CAÍDAS)?
+  • Una vez que el clúster esté minando bloques, cierra 1 ventana de un nodo.
+    -> La red sigue minando como si nada.
+  • Cierra una segunda ventana.
+    -> La red sigue minando sin detenerse.
+  • Cierra una tercera ventana (quedan 7 de 10 vivos = 70% > 66.6% de quórum).
+    -> La red continúa sellando bloques en consenso perfecto.
+  • Si cierras una cuarta (quedan 6 de 10 = 60% < 66.7%), la red se pausa
+    por seguridad matemática hasta que vuelvas a encender un nodo.
+
+--------------------------------------------------------------------------------
+OTROS COMANDOS Y UTILIDADES
+--------------------------------------------------------------------------------
+
+CREAR BILLETERA POST-CUÁNTICA:
+  • Haz doble clic en: '3_crear_billetera.bat'
+  • Te pedirá un nombre y una contraseña para cifrarla con Argon2id.
+
+VER LA CURVA MONETARIA 2026-2050:
+  • Haz doble clic en: '4_ver_curva_monetaria.bat'
+
+ABRIR LA APP VISUAL Y EXPLORADOR EN VIVO:
+  • Haz doble clic en: '5_abrir_app_visual.bat'
+  • Abre la interfaz web en tu navegador conectada en tiempo real al nodo RPC local.
+
+TRANSFERIR TOKENS ROTS:
+  • Haz doble clic en: '6_transferir_tokens.bat'
+  • Asistente interactivo que carga tu billetera .rots, firma con ML-DSA/Falcon y
+    transmite la transacción a la mempool de la red.
+
+MODO SOBERANO TOTAL CON TOR (.ONION V3 - 100% INMUNE A CENSURA):
+  • Haz doble clic en: '7_abrir_tor_onion_service.bat'
+  • Expone el nodo de forma anónima en la red Tor sin intermediarios centralizados.
+  • Tiempo de bloque calibrado a 5 segundos para óptimo enrutamiento global.
+
+NOTA IMPORTANTE SOBRE VENTANAS DE WINDOWS CMD (CONGELAMIENTO ACCIDENTAL):
+  • En Windows, si haces clic adentro de una ventana de consola, Windows entra en modo
+    "Seleccionar/Edición Rápida", lo cual CONGELA la ejecución de ese nodo hasta que
+    presiones la tecla ENTER dentro de la ventana. Si la red se detiene, haz clic
+    en la consola y presiona ENTER para reanudar.
+
+LEVENTAR UN NODO INDIVIDUAL (CONECTADO A UNA RED EXTERNA):
+  • Desde la línea de comandos:
+    rots-node.exe start mi_config.conf
+
+================================================================================
+ROTS — Criptografía Militar Post-Cuántica (FIPS 204 / 206) y Privacidad ZK
+================================================================================

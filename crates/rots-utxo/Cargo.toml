@@ -1,0 +1,18 @@
+[package]
+name = "rots-utxo"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Conjunto UTXO en memoria, validación de balance, prevención de doble gasto y aplicación atómica de bloques para ROTS"
+
+[dependencies]
+rots-types = { path = "../rots-types" }
+rots-crypto-hash = { path = "../rots-crypto-hash" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
+rots-monetary = { path = "../rots-monetary" }
+rots-tx = { path = "../rots-tx" }
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }
+curve25519-dalek = { version = "4", default-features = false }

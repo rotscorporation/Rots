@@ -1,0 +1,8 @@
+[package]
+name = "rots-types"
+version = "0.1.0"
+edition = "2021"
+authors = ["Allianz"]
+description = "Tipos fundamentales de datos, aritmética determinista U256 y montos para el protocolo ROTS"
+
+[dependencies]
