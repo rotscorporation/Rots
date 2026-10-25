@@ -393,7 +393,7 @@ impl Mempool {
     ///
     /// Retorna `true` si se logró desalojar una transacción para liberar espacio, o `false`
     /// si no hay transacciones con menor tasa de comisión para desalojar.
-    fn evict_lowest_fee(&mut self, candidate_fee_rate: u64) -> bool {
+    fn evict_lowest_fee(&mut self, candidate_fee_rate: u128) -> bool {
         let min_plain = self
             .by_id
             .iter()

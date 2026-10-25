@@ -45,11 +45,12 @@ impl CommitteeManager {
 
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Error al leer comité {}: {}", path.display(), e))?;
+        let content = content.trim_start_matches('\u{feff}');
 
         let mut validators = Vec::new();
 
         for line in content.lines() {
-            let trimmed = line.trim();
+            let trimmed = line.trim().trim_start_matches('\u{feff}');
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
                 continue;
             }

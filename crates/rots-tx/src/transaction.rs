@@ -310,11 +310,11 @@ impl Transaction {
 
         let mut outputs = Vec::with_capacity(output_count);
         for _ in 0..output_count {
-            if bytes.len() < offset + 8 + 64 + 1 {
+            if bytes.len() < offset + 16 + 64 + 1 {
                 return Err(TxError::SerializationError("Salida de transacción truncada".into()));
             }
-            let amount = Amount::from_atomic(u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap()));
-            offset += 8;
+            let amount = Amount::from_allianz(u128::from_le_bytes(bytes[offset..offset + 16].try_into().unwrap()));
+            offset += 16;
 
             let recipient = Hash512::try_from_slice(&bytes[offset..offset + 64])
                 .map_err(|e| TxError::SerializationError(e.to_string()))?;

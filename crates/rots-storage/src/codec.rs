@@ -42,6 +42,23 @@ pub(crate) fn read_u64_le(bytes: &[u8], offset: &mut usize) -> Result<u64, Stora
 }
 
 #[inline]
+pub(crate) fn read_u128_le(bytes: &[u8], offset: &mut usize) -> Result<u128, StorageError> {
+    if bytes.len() < *offset + 16 {
+        return Err(StorageError::SerializationError(format!(
+            "Bytes insuficientes para leer u128 en offset {}",
+            *offset
+        )));
+    }
+    let val = u128::from_le_bytes(
+        bytes[*offset..*offset + 16]
+            .try_into()
+            .map_err(|_| StorageError::SerializationError("Error al convertir slice a [u8; 16]".into()))?,
+    );
+    *offset += 16;
+    Ok(val)
+}
+
+#[inline]
 pub(crate) fn read_hash512(bytes: &[u8], offset: &mut usize) -> Result<Hash512, StorageError> {
     if bytes.len() < *offset + 64 {
         return Err(StorageError::SerializationError(format!(

@@ -234,7 +234,7 @@ impl UtxoSet {
                     input_commitments.push(*comm);
                 } else {
                     input_commitments.push(rots_crypto_zk::PedersenCommitment::commit_public(
-                        utxo.output.amount.as_atomic(),
+                        utxo.output.amount.as_allianz().try_into().unwrap_or(u64::MAX),
                     ));
                 }
             }
@@ -249,7 +249,7 @@ impl UtxoSet {
                     output_commitments.push(*comm);
                 } else {
                     output_commitments.push(rots_crypto_zk::PedersenCommitment::commit_public(
-                        out.amount.as_atomic(),
+                        out.amount.as_allianz().try_into().unwrap_or(u64::MAX),
                     ));
                 }
             }
@@ -261,7 +261,7 @@ impl UtxoSet {
             rots_crypto_zk::verify_transaction_balance(
                 &input_commitments,
                 &output_commitments,
-                explicit_fee.as_atomic(),
+                explicit_fee.as_allianz().try_into().unwrap_or(u64::MAX),
                 excess_sig,
                 sighash.as_bytes(),
             )

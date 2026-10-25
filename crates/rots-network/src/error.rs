@@ -31,6 +31,10 @@ pub enum NetworkError {
     PeerNotFound(String),
     /// Se ha alcanzado el límite máximo de conexiones peer simultáneas activas.
     MaxPeersReached,
+    /// Fallo al conectar con el peer remoto (TCP, DNS o circuito Tor SOCKS5).
+    ConnectionFailed(String),
+    /// Dirección de red o endpoint inválido.
+    InvalidAddress(String),
 }
 
 impl std::error::Error for NetworkError {
@@ -60,6 +64,8 @@ impl fmt::Display for NetworkError {
             Self::ChannelClosed => write!(f, "Canal interno de comunicación de red cerrado"),
             Self::PeerNotFound(addr) => write!(f, "Peer no encontrado: {}", addr),
             Self::MaxPeersReached => write!(f, "Límite máximo de peers alcanzado"),
+            Self::ConnectionFailed(e) => write!(f, "Fallo al conectar con peer: {}", e),
+            Self::InvalidAddress(e) => write!(f, "Dirección o endpoint de peer inválido: {}", e),
         }
     }
 }

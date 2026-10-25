@@ -45,7 +45,7 @@ fn test_key_point_end_t290() {
     );
 
     let tokens = supply_290.as_atomic() / ATOMIC_UNITS_PER_TOKEN;
-    assert_eq!(tokens, MAX_SUPPLY_TOKENS);
+    assert_eq!(tokens, MAX_SUPPLY_TOKENS as u128);
 
     let record = MonthSchedule::get_record(m290);
     assert_eq!(record.percentage_basis_points, 10_000); // 100.00%
@@ -62,7 +62,7 @@ fn test_post_290_emissions_cease() {
 #[test]
 fn test_strict_monotonicity_and_sum_conservation() {
     let mut previous_supply = Amount::ZERO;
-    let mut accumulated_emissions = 0u64;
+    let mut accumulated_emissions = 0u128;
 
     for m in 1..=TOTAL_MONTHS {
         let month = Month::new(m).unwrap();
@@ -93,30 +93,25 @@ fn test_strict_monotonicity_and_sum_conservation() {
 
 #[test]
 fn test_block_height_emissions() {
-    // Prueba de la curva evaluada por altura de bloque con un total de 1.000.000 de bloques
-    let total_blocks = BlockHeight::new(1_000_000);
+    // Prueba de la curva evaluada por altura de bloque con distribución diaria canónica (150.336.000 bloques)
+    let total_blocks = BlockHeight::new(150_336_000);
 
     let s0 = MonetaryCurve::cumulative_supply_at_height(BlockHeight::new(0), total_blocks).unwrap();
     assert_eq!(s0, Amount::ZERO);
 
-    let s_mid = MonetaryCurve::cumulative_supply_at_height(
-        BlockHeight::new(500_000),
-        total_blocks,
-    )
-    .unwrap();
+    // Mitad del periodo: Día 4.350 => Altura 4.350 * 17.280 = 75.168.000 bloques
+    let mid_height = BlockHeight::new(4_350 * 17_280);
+    let s_mid = MonetaryCurve::cumulative_supply_at_height(mid_height, total_blocks).unwrap();
     let mid_tokens = s_mid.as_atomic() / ATOMIC_UNITS_PER_TOKEN;
     assert_eq!(mid_tokens, 86_602_540);
 
-    let s_end = MonetaryCurve::cumulative_supply_at_height(
-        BlockHeight::new(1_000_000),
-        total_blocks,
-    )
-    .unwrap();
+    // Final del periodo: Día 8.700 => Altura 150.336.000 bloques
+    let s_end = MonetaryCurve::cumulative_supply_at_height(total_blocks, total_blocks).unwrap();
     assert_eq!(s_end.as_atomic(), MAX_SUPPLY_ATOMIC);
 
     // Recompensa para bloque más allá del final
     let r_after = BlockRewardCalculator::block_reward(
-        BlockHeight::new(1_000_001),
+        BlockHeight::new(150_336_001),
         total_blocks,
     )
     .unwrap();

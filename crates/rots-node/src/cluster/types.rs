@@ -10,8 +10,8 @@ pub struct ClusterNodeConfig {
     pub node_id: usize,
     /// Dirección de escucha TCP para el protocolo P2P (ej. 0.0.0.0:9001).
     pub listen_addr: SocketAddr,
-    /// Direcciones de los nodos pares (peers) a los que conectarse.
-    pub peers: Vec<SocketAddr>,
+    /// Direcciones de los nodos pares (peers) a los que conectarse (soporta IP, DNS y .onion).
+    pub peers: Vec<String>,
     /// Ruta al directorio local de la base de datos de la cadena de bloques.
     pub data_dir: PathBuf,
     /// Ruta al archivo que contiene la clave privada del validador (ML-DSA-87).
@@ -24,6 +24,10 @@ pub struct ClusterNodeConfig {
     pub rpc_addr: Option<SocketAddr>,
     /// Límite máximo de peers concurrentes conectados a nivel P2P.
     pub max_peers: usize,
+    /// URL de auto-descubrimiento HTTP/HTTPS de peers (ej. Cloudflare Pages /peers.json o API Worker).
+    pub discovery_url: Option<String>,
+    /// Intervalo en segundos para refrescar la lista de peers desde discovery_url (ej. 300 segundos = 5 minutos).
+    pub discovery_interval_secs: u64,
     /// Número máximo de rondas a ejecutar (None para ejecución continua como daemon).
     pub max_rounds: Option<u64>,
 }
@@ -40,6 +44,8 @@ impl Default for ClusterNodeConfig {
             block_time_secs: 5,
             rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),
             max_peers: 50,
+            discovery_url: None,
+            discovery_interval_secs: 300,
             max_rounds: None,
         }
     }

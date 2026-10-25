@@ -13,8 +13,8 @@ use crate::error::StorageError;
 pub const UTXO_SNAPSHOT_MAGIC_V2: u32 = 0x55545832; // "UTX2"
 
 /// Tamaño base en bytes de una entrada UTXO explícita en formato v2 (sin compromiso ni range proof):
-/// 64 (TxId) + 4 (Index) + 8 (Amount) + 64 (Recipient) + 8 (Height) + 1 (IsCoinbase) + 1 (HasComm) + 1 (HasRp) = 151 bytes.
-pub const UTXO_ENTRY_BASE_SIZE_V2: usize = 64 + 4 + 8 + 64 + 8 + 1 + 1 + 1;
+/// 64 (TxId) + 4 (Index) + 16 (Amount Allianz u128) + 64 (Recipient) + 8 (Height) + 1 (IsCoinbase) + 1 (HasComm) + 1 (HasRp) = 159 bytes.
+pub const UTXO_ENTRY_BASE_SIZE_V2: usize = 64 + 4 + 16 + 64 + 8 + 1 + 1 + 1;
 
 /// Tamaño exacto en bytes de una entrada UTXO serializada en formato legado v1 (sin confidencialidad):
 /// 64 (TxId) + 4 (Index) + 8 (Amount) + 64 (Recipient) + 8 (Height) + 1 (IsCoinbase) = 149 bytes.
@@ -112,7 +112,7 @@ impl UtxoStore {
             for _ in 0..count {
                 let tx_id = crate::codec::read_hash512(&raw, &mut offset)?;
                 let index = crate::codec::read_u32_le(&raw, &mut offset)?;
-                let amount = Amount::from_atomic(crate::codec::read_u64_le(&raw, &mut offset)?);
+                let amount = Amount::from_allianz(crate::codec::read_u128_le(&raw, &mut offset)?);
                 let recipient = crate::codec::read_hash512(&raw, &mut offset)?;
                 let height = BlockHeight::new(crate::codec::read_u64_le(&raw, &mut offset)?);
 
@@ -203,7 +203,7 @@ impl UtxoStore {
             for _ in 0..count {
                 let tx_id = crate::codec::read_hash512(&raw, &mut offset)?;
                 let index = crate::codec::read_u32_le(&raw, &mut offset)?;
-                let amount = Amount::from_atomic(crate::codec::read_u64_le(&raw, &mut offset)?);
+                let amount = Amount::from_allianz(crate::codec::read_u128_le(&raw, &mut offset)?);
                 let recipient = crate::codec::read_hash512(&raw, &mut offset)?;
                 let height = BlockHeight::new(crate::codec::read_u64_le(&raw, &mut offset)?);
 

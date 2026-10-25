@@ -9,8 +9,8 @@ use rots_wallet::UnlockedWallet;
 pub struct WalletTxBuilder;
 
 impl WalletTxBuilder {
-    /// Comisión mínima estándar por transacción (0.001 Rots = 100.000 unidades atómicas).
-    pub const DEFAULT_TX_FEE: Amount = Amount::from_atomic(100_000);
+    /// Comisión mínima estándar por transacción (0.001 ROTS = 1.000 Sudaka = 10^15 Allianz).
+    pub const DEFAULT_TX_FEE: Amount = Amount::from_allianz(1_000_000_000_000_000);
 
     /// Construye y firma criptográficamente una transacción de envío completa.
     pub fn build_and_sign(

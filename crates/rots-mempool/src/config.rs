@@ -10,8 +10,8 @@ pub struct MempoolConfig {
     pub max_transactions: usize,
     /// Límite total de bytes admitidos en memoria.
     pub max_memory_bytes: usize,
-    /// Tasa mínima de comisión requerida (unidades atómicas por byte).
-    pub min_fee_rate_per_byte: u64,
+    /// Tasa mínima de comisión requerida (unidades Allianz por byte).
+    pub min_fee_rate_per_byte: u128,
     /// Tamaño máximo en bytes de las transacciones seleccionadas para un bloque.
     pub max_block_weight_bytes: usize,
     /// Tiempo de vida máximo de una transacción en la mempool antes de expirar (en segundos).

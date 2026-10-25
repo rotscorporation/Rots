@@ -54,7 +54,7 @@ impl RecycledSupplyPool {
         }
 
         let to_release = if h <= total {
-            let remaining_blocks = total - h + 1;
+            let remaining_blocks = (total - h + 1) as u128;
             let atomic = self.unreleased_recycled.as_atomic() / remaining_blocks;
             Amount::from_atomic(atomic)
         } else {

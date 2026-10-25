@@ -18,12 +18,13 @@ impl ConfigLoader {
 
         let content = fs::read_to_string(path)
             .map_err(|e| format!("Error al leer configuración {}: {}", path.display(), e))?;
+        let content = content.trim_start_matches('\u{feff}');
 
         let base_dir = path.parent().unwrap_or(Path::new("."));
         let mut config = ClusterNodeConfig::default();
 
         for line in content.lines() {
-            let trimmed = line.trim();
+            let trimmed = line.trim().trim_start_matches('\u{feff}');
             // Ignorar comentarios y líneas vacías
             if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
                 continue;
@@ -50,11 +51,9 @@ impl ConfigLoader {
                     config.listen_addr = addr;
                 }
                 "peer" => {
-                    let addr: SocketAddr = val
-                        .parse()
-                        .map_err(|e| format!("Dirección de peer inválida '{}': {}", val, e))?;
-                    if !config.peers.contains(&addr) {
-                        config.peers.push(addr);
+                    let peer_str = val.trim().to_string();
+                    if !peer_str.is_empty() && !config.peers.contains(&peer_str) {
+                        config.peers.push(peer_str);
                     }
                 }
                 "data_dir" => {
@@ -100,6 +99,19 @@ impl ConfigLoader {
                 "max_peers" => {
                     if let Ok(m) = val.parse::<usize>() {
                         config.max_peers = m;
+                    }
+                }
+                "discovery_url" | "seed_url" | "peer_discovery_url" => {
+                    let u = val.trim().to_string();
+                    if !u.is_empty() {
+                        config.discovery_url = Some(u);
+                    }
+                }
+                "discovery_interval_secs" | "discovery_interval" => {
+                    if let Ok(secs) = val.parse::<u64>() {
+                        if secs > 0 {
+                            config.discovery_interval_secs = secs;
+                        }
                     }
                 }
                 "max_rounds" => {

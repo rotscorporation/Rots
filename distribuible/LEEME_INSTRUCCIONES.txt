@@ -41,9 +41,12 @@ GUÍA DE SCRIPTS NUMERADOS (1 CLIC PARA CADA TAREA)
   • Abre 'app_billetera.html' en tu navegador para ver la altura de bloques en vivo,
     el suministro emitido y los validadores activos.
 
-[7] MODO SOBERANO CON TOR (.ONION V3):
+[7] MODO SOBERANO Y RED DISTRIBUIDA CON TOR (.ONION V3):
   • Haz doble clic en: '7_conectar_con_tor.bat'
-  • Guía para interactuar con nodos a través de Tor con anonimato absoluto.
+  • Verifica tu cliente Tor local y muestra las instrucciones para conectar
+    múltiples validadores remotos a través de direcciones .onion sin abrir puertos.
+  • Permite conectar nodos en cualquier parte del mundo de forma anónima y tolerante
+    a fallos bizantinos (BFT HotStuff).
 
 [8] INICIALIZAR CLÚSTER LOCAL DE 10 NODOS (PRUEBAS BFT):
   • Haz doble clic en: '8_iniciar_cluster_10_nodos.bat'
@@ -54,9 +57,34 @@ GUÍA DE SCRIPTS NUMERADOS (1 CLIC PARA CADA TAREA)
   • Abre 10 ventanas para probar en vivo la tolerancia a 3 caídas bizantinas.
 
 --------------------------------------------------------------------------------
+CÓMO LEVANTAR UNA RED DE VARIAS COMPUTADORAS POR TOR (SIN SERVIDORES CENTRALES)
+--------------------------------------------------------------------------------
+1. Cada participante instala Tor en su PC o VPS:
+   - Linux: 'sudo bash deploy/tor/configurar_tor.sh'
+   - Windows: Agrega 'HiddenServicePort 9001 127.0.0.1:9001' a su 'torrc'.
+2. Cada participante obtiene su dirección .onion (ej: rotsnodo1xxxxxx.onion).
+3. En 'rots.conf', cada validador agrega las direcciones .onion de los demás:
+     peer = rotsnodo2yyyyyy.onion:9001
+     peer = rotsnodo3zzzzzz.onion:9001
+4. En 'committee.txt', todos los nodos comparten las mismas claves públicas
+   de los validadores miembros (se copia el contenido de cada 'validator.key').
+5. Cada operador ejecuta '1_iniciar_nodo_validador.bat'.
+   El nodo se conecta automáticamente mediante Tor SOCKS5, sincroniza los bloques
+   y participa en el consenso BFT. Si cualquier nodo se desconecta, la red sigue viva.
+
+6. MÉTODO AUTOMÁTICO VÍA CLOUDFLARE (SIN EDITAR PEERS A MANO):
+   - Entra en la página de Cloudflare (sección "Comité BFT & Seguridad").
+   - En el apartado "Alistar Mi Validador", pega tu dirección .onion:9001 y tu clave.
+   - En tu 'rots.conf', descomenta o añade la directiva:
+       discovery_url = https://tu-dominio.pages.dev/api/peers
+   - Al arrancar '1_iniciar_nodo_validador.bat', el nodo descarga en segundos
+     la lista de todos los validadores activos y se conecta a ellos por Tor.
+     Si se alista un nuevo validador más tarde, el nodo lo detecta en segundo plano.
+
+--------------------------------------------------------------------------------
 ARCHIVOS DE CONFIGURACIÓN
 --------------------------------------------------------------------------------
-• rots.conf       : Configuración del nodo (puerto P2P 9001, RPC 8545, cadencia 5s).
+• rots.conf       : Configuración del nodo (puerto P2P 9001, RPC 8545, cadencia 5s, peers).
 • committee.txt   : Claves públicas y ponderación de los miembros del comité BFT.
 • validator.key   : Clave privada de validación del nodo.
 • app_billetera.html: Panel visual y explorador de bloques non-custodial.

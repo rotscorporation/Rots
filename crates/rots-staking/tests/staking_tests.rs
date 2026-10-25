@@ -63,8 +63,8 @@ fn test_add_stake_overflow_returns_err() {
         MINIMUM_VALIDATOR_STAKE.checked_add(add_amount).unwrap()
     );
 
-    // 2. Intentar agregar un monto que cause overflow (u64::MAX)
-    let overflow_amount = Amount::from_atomic(u64::MAX);
+    // 2. Intentar agregar un monto que cause overflow (u128::MAX)
+    let overflow_amount = Amount::from_allianz(u128::MAX);
     let overflow_res = pool.add_stake(&v1.validator_id, overflow_amount);
     assert!(
         matches!(overflow_res, Err(StakingError::ArithmeticOverflow)),

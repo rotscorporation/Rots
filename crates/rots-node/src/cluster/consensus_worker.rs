@@ -243,8 +243,14 @@ impl ConsensusWorker {
             signature: signature.as_bytes().to_vec(),
         };
 
-        // Registramos nuestro propio voto en el motor
-        let _ = self.engine.handle_vote(my_vote.clone());
+        // Registramos nuestro propio voto en el motor y procesamos el QC si se alcanza quórum
+        let qc_opt = self.handle_vote(my_vote.clone())?;
+        if let Some(ref qc) = qc_opt {
+            println!(
+                "  [BFT Quórum] Certificado QC obtenido para Bloque #{} [Hash: {}]",
+                block.header.height, qc.block_hash
+            );
+        }
 
         Ok((block, my_vote))
     }
@@ -280,8 +286,14 @@ impl ConsensusWorker {
             .handle_proposal(block, &crlist, 2_000_000)
             .map_err(|e| format!("Propuesta inválida: {}", e))?;
 
-        // Registramos también nuestro propio voto
-        let _ = self.engine.handle_vote(vote.clone());
+        // Registramos también nuestro propio voto y procesamos el QC si se alcanza quórum
+        let qc_opt = self.handle_vote(vote.clone())?;
+        if let Some(ref qc) = qc_opt {
+            println!(
+                "  [BFT Quórum] Certificado QC obtenido para Bloque #{} [Hash: {}]",
+                block.header.height, qc.block_hash
+            );
+        }
 
         Ok(vote)
     }
@@ -295,6 +307,9 @@ impl ConsensusWorker {
             .map_err(|e| format!("Error al procesar voto: {}", e))?;
 
         if let Some(ref qc) = qc_opt {
+            if qc.view > self.engine.state.highest_qc.view {
+                self.engine.state.highest_qc = qc.clone();
+            }
             self.persist_committed_blocks()?;
             self.db.lock().unwrap().put_qc(qc).map_err(|e| format!("Fallo al guardar QC: {}", e))?;
         }
@@ -379,6 +394,20 @@ impl ConsensusWorker {
                 db.save_metadata(&meta)
                     .map_err(|e| format!("Fallo al actualizar metadatos tras commit: {}", e))?;
             }
+
+            let coinbase_reward = block
+                .coinbase()
+                .outputs
+                .first()
+                .map(|out| out.amount.to_string())
+                .unwrap_or_else(|| "0".to_string());
+
+            println!(
+                "  [BFT Finalidad] Bloque #{} confirmado y sellado en disco | Hash: {} | Minado: {} ROTS",
+                block.header.height,
+                block.block_hash(),
+                coinbase_reward
+            );
 
             self.last_committed_height = block.header.height;
         }

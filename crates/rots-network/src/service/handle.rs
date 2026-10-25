@@ -78,6 +78,14 @@ impl NetworkHandle {
             .map_err(|_| NetworkError::ChannelClosed)
     }
 
+    /// Solicita conectar a un endpoint remoto (IP, nombre de dominio o servicio oculto .onion por Tor).
+    pub async fn connect_endpoint(&self, endpoint: String) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::ConnectEndpoint { endpoint })
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
     /// Solicita desconectar a un peer remoto.
     pub async fn disconnect_peer(&self, addr: SocketAddr) -> Result<(), NetworkError> {
         self.command_tx

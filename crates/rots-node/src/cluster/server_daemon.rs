@@ -35,9 +35,38 @@ impl ServerDaemon {
         println!("  • Base de datos:     {}", config.data_dir.display());
         println!("  • Clave validador:   {}", config.key_path.display());
         println!("  • Archivo comité:    {}", config.committee_path.display());
+        if let Some(ref url) = config.discovery_url {
+            println!("  • Semilla Cloudflare:{}", url);
+            println!("  • Refresco discovery:cada {}s", config.discovery_interval_secs);
+        }
         println!("  • Peers objetivo:    {} nodo(s)", config.peers.len());
         for peer in &config.peers {
             println!("      → {}", peer);
+        }
+
+        // Descubrimiento inicial de peers desde Cloudflare si discovery_url está configurado
+        let mut initial_peers = config.peers.clone();
+        if let Some(ref discovery_url) = config.discovery_url {
+            let url_clone = discovery_url.clone();
+            match tokio::task::spawn_blocking(move || {
+                super::discovery::PeerDiscovery::fetch_peers(&url_clone)
+            }).await {
+                Ok(Ok(discovered)) => {
+                    println!("[Rots Discovery] Descargados {} peer(s) desde Cloudflare:", discovered.len());
+                    for p in &discovered {
+                        println!("      ★ {}", p);
+                        if !initial_peers.contains(p) {
+                            initial_peers.push(p.clone());
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    println!("[Rots Discovery] Advertencia: No se pudieron descargar peers desde {}: {}. Continuando con peers locales...", discovery_url, e);
+                }
+                Err(e) => {
+                    println!("[Rots Discovery] Error en tarea asíncrona de descubrimiento: {}", e);
+                }
+            }
         }
 
         // 1. Cargar o generar clave del validador
@@ -95,12 +124,57 @@ impl ServerDaemon {
             }
         });
 
-        // 6. Conectar a los peers configurados
-        for peer in &config.peers {
-            let _ = net_handle.connect_peer(*peer).await;
+        // 6. Conectar a los peers configurados y descubiertos (soporta IP directa, DNS y servicios Tor .onion)
+        for peer in &initial_peers {
+            let _ = net_handle.connect_endpoint(peer.clone()).await;
         }
 
         let is_running = Arc::new(AtomicBool::new(true));
+
+        // Tarea en segundo plano para refrescar periódicamente nuevos peers desde Cloudflare
+        if let Some(discovery_url) = config.discovery_url.clone() {
+            let disc_handle = net_handle.clone();
+            let disc_running = Arc::clone(&is_running);
+            let disc_interval = config.discovery_interval_secs.max(15);
+            let known_peers = Arc::new(Mutex::new(initial_peers.clone()));
+
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(disc_interval));
+                // Descartar el primer tick inmediato
+                interval.tick().await;
+
+                while disc_running.load(Ordering::Relaxed) {
+                    interval.tick().await;
+                    if !disc_running.load(Ordering::Relaxed) {
+                        break;
+                    }
+
+                    let url_clone = discovery_url.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        super::discovery::PeerDiscovery::fetch_peers(&url_clone)
+                    }).await;
+
+                    if let Ok(Ok(new_peers)) = res {
+                        let to_connect: Vec<String> = {
+                            let mut known = known_peers.lock().unwrap();
+                            let mut list = Vec::new();
+                            for p in new_peers {
+                                if !known.contains(&p) {
+                                    println!("[Rots Discovery] Nuevo validador/peer detectado en Cloudflare: {}. Conectando...", p);
+                                    known.push(p.clone());
+                                    list.push(p);
+                                }
+                            }
+                            list
+                        };
+
+                        for p in to_connect {
+                            let _ = disc_handle.connect_endpoint(p).await;
+                        }
+                    }
+                }
+            });
+        }
 
         // 7. Si se configuró servidor RPC, iniciarlo en segundo plano
         if let Some(rpc_addr) = config.rpc_addr {

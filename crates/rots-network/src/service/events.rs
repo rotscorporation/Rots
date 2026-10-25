@@ -80,6 +80,10 @@ pub enum NetworkCommand {
     ConnectPeer {
         addr: SocketAddr,
     },
+    /// Inicia una conexión de salida hacia un endpoint remoto (IP, DNS o servicio oculto .onion).
+    ConnectEndpoint {
+        endpoint: String,
+    },
     /// Desconecta a un peer específico.
     DisconnectPeer {
         addr: SocketAddr,

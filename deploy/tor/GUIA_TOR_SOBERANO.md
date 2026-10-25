@@ -73,3 +73,61 @@ rots-node wallet send ./mi_billetera.rots <DESTINO_HASH512> 10.5 MiClaveSecreta 
 │     Cliente Tor      │ ◄───────────────────────► │ Demonio Tor (Onion)  │
 └──────────────────────┘                           └──────────────────────┘
 ```
+
+---
+
+## 6. Consenso P2P Distribuido entre Múltiples Validadores sobre Tor
+
+Para que la red sea completamente descentralizada y no dependa de un solo servidor o PC, varios validadores independientes pueden conectarse entre sí a través de sus servicios `.onion`.
+
+### Tolerancia a Fallos BFT (HotStuff)
+El consenso de Rots opera bajo la regla clásica bizantina:
+$$\text{Total Nodos } N = 3f + 1 \quad\implies\quad \text{Quórum } Q > \frac{2}{3} N$$
+
+* **1 Validador:** Quórum = 1. Minado individual soberano.
+* **4 Validadores:** Quórum = 3 votos. Tolera **1 nodo caído** o malicioso sin detener la red.
+* **7 Validadores:** Quórum = 5 votos. Tolera **2 nodos caídos**.
+* **10 Validadores:** Quórum = 7 votos. Tolera **3 nodos caídos**.
+
+Si un validador se apaga, pierde internet o sufre un corte de energía, los restantes continúan proponiendo y sellando bloques ininterrumpidamente cada 5 segundos.
+
+### Paso a Paso para Conectar Múltiples Validadores:
+
+#### 1. Cada participante levanta su Servicio Oculto Tor
+En cada máquina (Linux o Windows):
+- Se expone el puerto `9001` hacia el nodo local `127.0.0.1:9001`.
+- Tor genera la dirección `.onion` única del nodo (por ejemplo: `validadorA.onion`).
+
+#### 2. Configurar `rots.conf` en cada máquina
+Cada operador edita su archivo `rots.conf` e ingresa las direcciones `.onion` de los otros validadores:
+
+```ini
+# En el Nodo A:
+node_id = 1
+listen = 0.0.0.0:9001
+peer = validadorB.onion:9001
+peer = validadorC.onion:9001
+peer = validadorD.onion:9001
+
+# En el Nodo B:
+node_id = 2
+listen = 0.0.0.0:9001
+peer = validadorA.onion:9001
+peer = validadorC.onion:9001
+peer = validadorD.onion:9001
+```
+
+#### 3. Compartir las Claves Públicas en `committee.txt`
+Cada validador obtiene su ID de validador (clave pública Falcon-1024 / ML-DSA) al arrancar o inspeccionar `validator.key`.
+Todos los validadores deben tener el mismo archivo `committee.txt` con la lista de participantes:
+
+```text
+# Claves públicas de los 4 validadores fundadores (peso de voto: 1)
+77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4...:1
+33902f84918e77281bc89a64f33190ab77281bc89a64f33190ab77281bc89a64...:1
+a84918e77281bc89a64f33190ab77281bc89a64f33190ab77281bc89a64f3319...:1
+d81bc89a64f33190ab77281bc89a64f33190ab77281bc89a64f33190ab77281b...:1
+```
+
+#### 4. Arrancar los Nodos
+`rots-node` detecta automáticamente que los peers son direcciones `.onion`, se conecta a través del proxy local SOCKS5 (puerto 9050 o 9150), realiza el apretón de manos (*handshake*) P2P criptográfico y los validadores comienzan a coordinar el consenso BFT a través de los circuitos cifrados de Tor.

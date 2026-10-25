@@ -99,7 +99,7 @@ impl ClusterBootstrap {
             for j in 1..=num_nodes {
                 if i != j {
                     let peer_port = base_port + (j as u16) - 1;
-                    let peer_addr: SocketAddr = format!("127.0.0.1:{}", peer_port).parse().unwrap();
+                    let peer_addr = format!("127.0.0.1:{}", peer_port);
                     peers.push(peer_addr);
                 }
             }
@@ -117,6 +117,8 @@ impl ClusterBootstrap {
                 block_time_secs: 5,
                 rpc_addr: Some(rpc_addr),
                 max_peers: 50,
+                discovery_url: None,
+                discovery_interval_secs: 300,
                 max_rounds: None,
             };
 

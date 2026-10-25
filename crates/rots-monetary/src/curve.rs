@@ -5,7 +5,7 @@
 //!      = (S_max * sqrt(t * (2*T - t))) / T
 //!
 //! Propiedades:
-//! - t = 0   => S(0)   = 0 tokens (pendiente vertical / impulso inicial de emisión)
+//! - t = 0   => S(0)   = 0 Allianz (pendiente vertical / impulso inicial de emisión)
 //! - t = 145 => S(145) = 100M * sqrt(0.75) ≈ 86.602.540 tokens (86.6%)
 //! - t = 290 => S(290) = 100M tokens (100%, tangente horizontal suave)
 //! - t > 290 => S(t)   = 100M tokens (crecimiento cesado, subsidio = 0)
@@ -13,7 +13,8 @@
 use rots_types::{Amount, BlockHeight, Month, U256};
 
 use crate::constants::{
-    MAX_SUPPLY_ATOMIC, MAX_SUPPLY_TOKENS, TOTAL_MONTHS,
+    BLOCKS_PER_DAY, MAX_SUPPLY_ALLIANZ, MAX_SUPPLY_ATOMIC, MAX_SUPPLY_TOKENS, TOTAL_DAYS,
+    TOTAL_MONTHS,
 };
 use crate::error::MonetaryError;
 
@@ -21,8 +22,50 @@ use crate::error::MonetaryError;
 pub struct MonetaryCurve;
 
 impl MonetaryCurve {
+    /// Evalúa la oferta acumulada exacta para un día dado d ∈ [0, 8700].
+    /// Retorna el Amount exacto en unidades Allianz (1 token ROTS = 10^18 Allianz).
+    pub fn cumulative_supply_at_day(day: u32) -> Amount {
+        let d = day as u128;
+        let total_d = TOTAL_DAYS as u128;
+
+        if d == 0 {
+            return Amount::ZERO;
+        }
+
+        if d >= total_d {
+            return Amount::from_allianz(MAX_SUPPLY_ALLIANZ);
+        }
+
+        let two_d = 2 * total_d;
+        let factor = d * (two_d - d);
+
+        // s_max = 10^26 Allianz => s_max^2 = 10^52 (evaluado con U256)
+        let s_max_u256 = U256::from_u128(MAX_SUPPLY_ALLIANZ);
+        let s_max_squared = s_max_u256.mul_u128(MAX_SUPPLY_ALLIANZ).unwrap();
+
+        // radicand = factor * s_max_squared (en U256, sin overflow)
+        let radicand = s_max_squared.mul_u128(factor).unwrap();
+        let sqrt_val = radicand.isqrt();
+
+        let allianz_result = sqrt_val / total_d;
+        let clamped = allianz_result.min(MAX_SUPPLY_ALLIANZ);
+        Amount::from_allianz(clamped)
+    }
+
+    /// Retorna el día de emisión al que pertenece una altura de bloque dada (1-indexado).
+    /// Altura 1..=17280 => Día 1
+    /// Altura 17281..=34560 => Día 2, etc.
+    #[inline]
+    pub fn day_for_height(height: BlockHeight) -> u32 {
+        let h = height.as_u64();
+        if h == 0 {
+            return 0;
+        }
+        ((h - 1) / BLOCKS_PER_DAY + 1) as u32
+    }
+
     /// Evalúa la oferta acumulada exacta para un mes dado t ∈ [0, 290].
-    /// Retorna el Amount exacto en unidades atómicas (1 token = 10^8 unidades).
+    /// Retorna el Amount exacto en unidades Allianz (1 token ROTS = 10^18 Allianz).
     pub fn cumulative_supply_at_month(month: Month) -> Amount {
         let t = month.as_u32() as u128;
         let total_t = TOTAL_MONTHS as u128;
@@ -32,40 +75,32 @@ impl MonetaryCurve {
         }
 
         if t >= total_t {
-            return Amount::from_atomic(MAX_SUPPLY_ATOMIC);
+            return Amount::from_allianz(MAX_SUPPLY_ALLIANZ);
         }
 
-        // t * (2*T - t)
         let two_t = 2 * total_t;
         let factor = t * (two_t - t);
 
-        // Multiplicamos por S_max^2 para calcular la raíz con precisión completa en u128
-        // S_max = 10^16 => S_max^2 = 10^32
-        // Para t=145, factor = 145 * 435 = 63075
-        // factor * 10^32 = 6.3075 * 10^36 < u128::MAX (3.4 * 10^38), no desborda.
-        let s_max = MAX_SUPPLY_ATOMIC as u128;
-        let s_max_squared = s_max * s_max;
+        let s_max_u256 = U256::from_u128(MAX_SUPPLY_ALLIANZ);
+        let s_max_squared = s_max_u256.mul_u128(MAX_SUPPLY_ALLIANZ).unwrap();
 
-        let radicand = factor * s_max_squared;
+        let radicand = s_max_squared.mul_u128(factor).unwrap();
         let sqrt_val = radicand.isqrt();
 
-        let atomic_result = sqrt_val / total_t;
-
-        // Garantizar el límite incondicional de 100M tokens
-        let clamped = (atomic_result as u64).min(MAX_SUPPLY_ATOMIC);
-        Amount::from_atomic(clamped)
+        let allianz_result = sqrt_val / total_t;
+        let clamped = allianz_result.min(MAX_SUPPLY_ALLIANZ);
+        Amount::from_allianz(clamped)
     }
 
-    /// Evalúa la oferta acumulada para una altura de bloque específica h ∈ [0, H_max].
-    /// Usa aritmética U256 para prevenir cualquier desbordamiento para millones de bloques.
+    /// Evalúa la oferta acumulada exacta S(h) para una altura de bloque dada h con calibración diaria.
     pub fn cumulative_supply_at_height(
         height: BlockHeight,
         total_blocks: BlockHeight,
     ) -> Result<Amount, MonetaryError> {
         let h = height.as_u64();
-        let total_h = total_blocks.as_u64();
+        let total = total_blocks.as_u64();
 
-        if total_h == 0 {
+        if total == 0 {
             return Err(MonetaryError::InvalidBlockParameters);
         }
 
@@ -73,35 +108,49 @@ impl MonetaryCurve {
             return Ok(Amount::ZERO);
         }
 
-        if h >= total_h {
-            return Ok(Amount::from_atomic(MAX_SUPPLY_ATOMIC));
+        if h >= total {
+            return Ok(Amount::from_allianz(MAX_SUPPLY_ALLIANZ));
         }
 
-        // factor = h * (2*H - h)
-        let two_h = (total_h as u128) * 2;
-        let factor = (h as u128) * (two_h - (h as u128));
+        let day = Self::day_for_height(height);
+        if day > TOTAL_DAYS {
+            return Ok(Amount::from_allianz(MAX_SUPPLY_ALLIANZ));
+        }
 
-        // radicand = factor * S_max^2 en U256
-        let s_max = MAX_SUPPLY_ATOMIC as u128;
-        let s_max_sq = s_max * s_max;
+        let s_curr_day = Self::cumulative_supply_at_day(day);
+        let s_prev_day = if day > 1 {
+            Self::cumulative_supply_at_day(day - 1)
+        } else {
+            Amount::ZERO
+        };
 
-        let radicand = U256::from_mul_u128(factor, s_max_sq);
-        let sqrt_val = radicand.isqrt();
+        let day_emission = s_curr_day.as_allianz().saturating_sub(s_prev_day.as_allianz());
+        let reward_per_block = day_emission / (BLOCKS_PER_DAY as u128);
 
-        let total_h_u128 = total_h as u128;
-        let atomic_result = sqrt_val / total_h_u128;
+        let blocks_today = ((h - 1) % BLOCKS_PER_DAY + 1) as u128;
+        let accumulated = s_prev_day
+            .as_allianz()
+            .saturating_add(blocks_today * reward_per_block);
 
-        let clamped = (atomic_result as u64).min(MAX_SUPPLY_ATOMIC);
-        Ok(Amount::from_atomic(clamped))
+        let clamped = accumulated.min(MAX_SUPPLY_ALLIANZ);
+        Ok(Amount::from_allianz(clamped))
     }
 
-    /// Retorna el límite absoluto de suministro en tokens completos (100.000.000).
+    /// Retorna el límite máximo canónico de emisión en tokens completos (100 millones).
+    #[inline]
     pub const fn max_supply_tokens() -> u64 {
         MAX_SUPPLY_TOKENS
     }
 
-    /// Retorna el límite absoluto en unidades atómicas (10^16).
-    pub const fn max_supply_atomic() -> u64 {
+    /// Retorna el límite máximo canónico de emisión en unidades Allianz (10^26 Allianz).
+    #[inline]
+    pub const fn max_supply_allianz() -> u128 {
+        MAX_SUPPLY_ALLIANZ
+    }
+
+    /// Alias compatible con max_supply_allianz.
+    #[inline]
+    pub const fn max_supply_atomic() -> u128 {
         MAX_SUPPLY_ATOMIC
     }
 }

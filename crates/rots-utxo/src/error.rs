@@ -10,11 +10,11 @@ pub enum UtxoError {
     /// Intento de doble gasto en la misma transacción o bloque.
     DoubleSpendAttempt(OutPoint),
     /// Los fondos de las entradas son menores que las salidas.
-    InsufficientFunds { total_inputs: u64, total_outputs: u64 },
+    InsufficientFunds { total_inputs: u128, total_outputs: u128 },
     /// Tarifa negativa o desbordamiento aritmético en balance.
     InvalidFeeCalculation,
     /// La transacción Coinbase reclama más subsidio o comisiones de las autorizadas.
-    InvalidCoinbaseSubsidy { claimed: u64, allowed: u64 },
+    InvalidCoinbaseSubsidy { claimed: u128, allowed: u128 },
     /// La clave pública del input no corresponde al hash de la dirección del UTXO.
     PublicKeyHashMismatch,
     /// Fallo criptográfico en la verificación de firma post-cuántica.

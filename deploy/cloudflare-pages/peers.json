@@ -1,0 +1,14 @@
+{
+  "network": "rots-mainnet",
+  "updated_at": "2026-10-25T13:30:00Z",
+  "peers": [
+    "rotsval177523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e3.onion:9001"
+  ],
+  "validators": [
+    {
+      "onion": "rotsval177523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e3.onion:9001",
+      "validator_key": "77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4d2c058d1ccdb662c86694d9d18c45983b6b0484571e7730f4bd0a70b101ead1d",
+      "weight": 1
+    }
+  ]
+}

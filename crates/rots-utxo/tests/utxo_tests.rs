@@ -248,19 +248,19 @@ fn test_confidential_utxo_validation_and_tamper_rejection() {
     let bob_kp = MlDsa87KeyPair::generate().unwrap();
     let bob_addr = hash512(bob_kp.public_key().as_bytes());
 
-    // UTXO inicial de Alice: 100 tokens explícitos
+    // UTXO inicial de Alice: 100 Kellys explícitos
     let genesis_txid = hash512(b"alice_genesis");
     let alice_outpoint = OutPoint::new(genesis_txid, 0);
-    let alice_amount = Amount::from_tokens(100).unwrap();
+    let alice_amount = Amount::from_kelly(100).unwrap();
 
     utxo_set.insert(
         alice_outpoint,
         UtxoEntry::new_regular(TxOutput::new(alice_amount, alice_addr), BlockHeight::new(0)),
     );
 
-    // Salidas confidenciales: 60 tokens para Bob, 39 tokens de vuelto para Alice (1 token fee)
-    let val_bob = Amount::from_tokens(60).unwrap().as_atomic();
-    let val_change = Amount::from_tokens(39).unwrap().as_atomic();
+    // Salidas confidenciales: 60 Kellys para Bob, 39 Kellys de vuelto para Alice (1 Kelly fee)
+    let val_bob = Amount::from_kelly(60).unwrap().as_allianz() as u64;
+    let val_change = Amount::from_kelly(39).unwrap().as_allianz() as u64;
 
     let r_bob = Scalar::random(&mut rng);
     let r_change = Scalar::random(&mut rng);
@@ -273,7 +273,7 @@ fn test_confidential_utxo_validation_and_tamper_rejection() {
 
     let out_bob = TxOutput::new_confidential(bob_addr, comm_bob, proof_bob);
     let out_change = TxOutput::new_confidential(alice_addr, comm_change, proof_change);
-    let out_fee = TxOutput::new(Amount::from_tokens(1).unwrap(), Hash512::ZERO);
+    let out_fee = TxOutput::new(Amount::from_kelly(1).unwrap(), Hash512::ZERO);
 
     // Delta blinding = r_in - r_out = 0 - (r_bob + r_change)
     let delta_blinding = -(r_bob + r_change);
@@ -298,7 +298,7 @@ fn test_confidential_utxo_validation_and_tamper_rejection() {
     let fee = utxo_set
         .validate_transaction(&tx, BlockHeight::new(1))
         .expect("Validación confidencial honesta exitosa");
-    assert_eq!(fee, Amount::from_tokens(1).unwrap());
+    assert_eq!(fee, Amount::from_kelly(1).unwrap());
 
     // 2. Intento de inflación o firma de exceso inválida
     let bad_delta = delta_blinding + Scalar::ONE;

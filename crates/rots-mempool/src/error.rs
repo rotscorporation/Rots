@@ -14,7 +14,7 @@ pub enum MempoolError {
     /// La mempool ha alcanzado su capacidad máxima en número o memoria.
     MempoolFull,
     /// La tasa de comisión (fee rate) es inferior a la tasa mínima requerida por la red.
-    FeeRateTooLow { fee_rate: u64, min_required: u64 },
+    FeeRateTooLow { fee_rate: u128, min_required: u128 },
     /// Fallo de validación en el estado UTXO subyacente.
     UtxoValidationFailed(UtxoError),
     /// Violación de censura: el bloque propuesto omitió una transacción obligatoria de la crList sin estar lleno.

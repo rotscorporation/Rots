@@ -138,7 +138,7 @@ impl StakeWeightedElection {
 
         for (_, _, candidate) in scored_candidates.into_iter().take(committee_size) {
             // Peso de voto proporcional al stake en bloques BFT: 1 punto de voto por cada unidad mínima de stake (10.000 Rots)
-            let weight = (candidate.bonded_amount.as_atomic() / MINIMUM_VALIDATOR_STAKE.as_atomic()).max(1);
+            let weight = (candidate.bonded_amount.as_allianz() / MINIMUM_VALIDATOR_STAKE.as_allianz()).max(1) as u64;
 
             validator_infos.push(ValidatorInfo {
                 validator_id: candidate.validator_id,

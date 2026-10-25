@@ -66,6 +66,28 @@ impl BlockRewardCalculator {
             .map_err(|_| MonetaryError::MathOverflow)
     }
 
+    /// Calcula la emisión neta correspondiente a un día dado d ∈ [1, 8700].
+    /// E(d) = S(d) - S(d-1).
+    pub fn day_emission(day: u32) -> Result<Amount, MonetaryError> {
+        if day == 0 {
+            return Ok(Amount::ZERO);
+        }
+
+        let s_current = MonetaryCurve::cumulative_supply_at_day(day);
+        let s_prev = MonetaryCurve::cumulative_supply_at_day(day - 1);
+
+        if s_current < s_prev {
+            return Err(MonetaryError::NonMonotonicSupply {
+                previous: s_prev.as_atomic(),
+                current: s_current.as_atomic(),
+            });
+        }
+
+        s_current
+            .checked_sub(s_prev)
+            .map_err(|_| MonetaryError::MathOverflow)
+    }
+
     /// Calcula la emisión neta correspondiente a un mes dado t ∈ [1, 290].
     /// E(t) = S(t) - S(t-1).
     pub fn month_emission(month: Month) -> Result<Amount, MonetaryError> {

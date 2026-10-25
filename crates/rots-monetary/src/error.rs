@@ -9,9 +9,9 @@ pub enum MonetaryError {
     /// Desbordamiento aritmético en el cálculo de la curva.
     MathOverflow,
     /// Violación de invariante: la oferta acumulada excede el límite de 100M.
-    SupplyCeilingExceeded { current: u64, max: u64 },
+    SupplyCeilingExceeded { current: u128, max: u128 },
     /// Violación de monotonía: la oferta acumulada disminuyó en un bloque posterior.
-    NonMonotonicSupply { previous: u64, current: u64 },
+    NonMonotonicSupply { previous: u128, current: u128 },
     /// Altura de bloque inválida o nula donde se requiere un total positivo.
     InvalidBlockParameters,
 }

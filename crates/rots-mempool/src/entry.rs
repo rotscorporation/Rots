@@ -27,8 +27,8 @@ pub struct MempoolEntry {
     pub fee: Amount,
     /// Tamaño serializado en bytes.
     pub size_bytes: usize,
-    /// Tasa de comisión: unidades atómicas por byte (`fee / size_bytes`).
-    pub fee_rate: u64,
+    /// Tasa de comisión: unidades Allianz por byte (`fee / size_bytes`).
+    pub fee_rate: u128,
     /// Timestamp Unix en segundos en que fue recibida por el nodo.
     pub received_timestamp: u64,
     /// Lista de outpoints que consume esta transacción.
@@ -40,7 +40,7 @@ impl MempoolEntry {
     pub fn new(transaction: Transaction, fee: Amount, received_timestamp: u64) -> Self {
         let tx_id = transaction.tx_id();
         let size_bytes = transaction.size_bytes().max(1);
-        let fee_rate = fee.as_atomic() / (size_bytes as u64);
+        let fee_rate = fee.as_allianz() / (size_bytes as u128);
 
         let spent_outpoints = transaction
             .inputs
@@ -126,8 +126,8 @@ pub struct EncryptedMempoolEntry {
     pub declared_fee: Amount,
     /// Tamaño serializado en bytes.
     pub size_bytes: usize,
-    /// Tasa de comisión: unidades atómicas por byte (`declared_fee / size_bytes`).
-    pub fee_rate: u64,
+    /// Tasa de comisión: unidades Allianz por byte (`declared_fee / size_bytes`).
+    pub fee_rate: u128,
     /// Timestamp Unix en segundos en que fue recibida por el nodo.
     pub received_timestamp: u64,
     /// Lista de outpoints declarados para detección temprana de conflictos de doble gasto.
@@ -147,7 +147,7 @@ impl EncryptedMempoolEntry {
         let serialized = payload.to_bytes();
         let blind_id = hash512_with_domain(DOMAIN_BLIND_TX, &serialized);
         let size_bytes = serialized.len().max(1);
-        let fee_rate = declared_fee.as_atomic() / (size_bytes as u64);
+        let fee_rate = declared_fee.as_allianz() / (size_bytes as u128);
 
         Self {
             blind_id,

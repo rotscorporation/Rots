@@ -54,17 +54,14 @@ impl WalletSendCmd {
             }
         };
 
-        // Parsear monto
-        let amount_tokens: f64 = match amount_tokens_str.parse() {
-            Ok(a) if a > 0.0 => a,
+        // Parsear monto canónico con 18 decimales
+        let send_amount: Amount = match amount_tokens_str.parse::<Amount>() {
+            Ok(amt) if !amt.is_zero() => amt,
             _ => {
                 println!("Error: Monto inválido '{}'", amount_tokens_str);
                 return;
             }
         };
-
-        let atomic_units = (amount_tokens * (Amount::ATOMIC_UNITS_PER_TOKEN as f64)) as u64;
-        let send_amount = Amount::from_atomic(atomic_units);
 
         let rpc_target = rpc_url_opt
             .as_deref()
@@ -72,7 +69,7 @@ impl WalletSendCmd {
 
         println!("  • Remitente:         {}", unlocked.address());
         println!("  • Destinatario:      {}", recipient_address);
-        println!("  • Monto:             {} tokens", amount_tokens_str);
+        println!("  • Monto:             {} ROTS ({} Allianz)", send_amount, send_amount.as_allianz());
         println!("  • Nodo RPC:          {}", rpc_target);
         println!("--------------------------------------------------------------------------------");
         println!(">> Consultando UTXOs disponibles en la red...");
@@ -202,10 +199,10 @@ impl WalletSendCmd {
             };
             remaining = &remaining[amt_pos..];
             let amt_end = remaining.find('}').unwrap_or(remaining.len());
-            let amount_u64: u64 = remaining[..amt_end].trim().parse().unwrap_or(0);
+            let amount_u128: u128 = remaining[..amt_end].trim().parse().unwrap_or(0);
             remaining = &remaining[amt_end..];
 
-            results.push((OutPoint::new(tx_id, index), Amount::from_atomic(amount_u64)));
+            results.push((OutPoint::new(tx_id, index), Amount::from_allianz(amount_u128)));
         }
 
         results

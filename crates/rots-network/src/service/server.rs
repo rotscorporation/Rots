@@ -18,7 +18,7 @@ use crate::error::NetworkError;
 use crate::gossip::GossipEngine;
 use crate::message::types::NetworkMessage;
 use crate::peer::PeerBook;
-use crate::transport::FramedConnection;
+use crate::transport::{FramedConnection, PeerConnector};
 
 /// Versión del protocolo de red ROTS.
 pub const NETWORK_PROTOCOL_VERSION: u32 = 1;
@@ -228,6 +228,48 @@ impl NetworkServer {
                                     max_peers,
                                 )
                                 .await;
+                            }
+                        }
+                    });
+                }
+                NetworkCommand::ConnectEndpoint { endpoint } => {
+                    let p_book = Arc::clone(&self.peer_book);
+                    let g_engine = Arc::clone(&self.gossip_engine);
+                    let p_senders = Arc::clone(&self.peer_senders);
+                    let ev_tx = self.event_tx.clone();
+                    let height_arc = Arc::clone(&self.best_height);
+                    let gen_hash = self.config.genesis_hash;
+                    let l_port = actual_addr.port();
+                    let max_peers = self.config.max_peers;
+
+                    tokio::spawn(async move {
+                        let current_peers = p_senders.lock().await.len();
+                        if current_peers >= max_peers {
+                            return;
+                        }
+
+                        match PeerConnector::connect(&endpoint).await {
+                            Ok((stream, peer_addr)) => {
+                                let is_banned = p_book.lock().unwrap().is_banned(&peer_addr);
+                                if !is_banned {
+                                    let conn = FramedConnection::new(stream, peer_addr);
+                                    let _ = Self::handle_outbound_connection(
+                                        conn,
+                                        peer_addr,
+                                        gen_hash,
+                                        l_port,
+                                        height_arc,
+                                        p_book,
+                                        g_engine,
+                                        p_senders,
+                                        ev_tx,
+                                        max_peers,
+                                    )
+                                    .await;
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!("  [P2P Tor/IP] No se pudo conectar al peer {}: {}", endpoint, e);
                             }
                         }
                     });

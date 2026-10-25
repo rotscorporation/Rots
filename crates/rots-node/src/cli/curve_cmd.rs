@@ -10,8 +10,9 @@ impl CurveCmd {
         println!("[Rots] Curva Monetaria Determinista (2026 - 2050)");
         println!("--------------------------------------------------------------------------------");
         println!("Fórmula Canónica de Suministro: S(t) = 100.000.000 * sqrt(1 - (1 - t/290)^2)");
-        println!("Límite Inmutable Absoluto: {} tokens (10^16 unidades atómicas)", MAX_SUPPLY_TOKENS);
-        println!("Regla Financiera: CERO LOOK-AHEAD BIAS (Aritmética entera pura de 64/256 bits)");
+        println!("Límite Inmutable Absoluto: {} ROTS (10^26 Allianz)", MAX_SUPPLY_TOKENS);
+        println!("Jerarquía: 1 ROTS = 1.000.000 Sudaka | 1 Sudaka = 1.000.000 Kelly | 1 Kelly = 1.000.000 Allianz");
+        println!("Regla Financiera: CERO LOOK-AHEAD BIAS (Aritmética entera pura de 128/256 bits)");
         println!("--------------------------------------------------------------------------------");
 
         let m0 = Month::new(0).unwrap();
