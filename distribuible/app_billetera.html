@@ -7,22 +7,21 @@
     <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400&family=Montserrat:wght@300;400&display=swap" rel="stylesheet">
     <style>
         :root {
-            --bg-black: #000000;
-            --bg-panel: #0e0e0e;
-            --bg-subtle: #080808;
-            --gold-primary: #d8b977;
-            --gold-light: #f5df9f;
-            --gold-muted: #8e7748;
-            --border-gold: rgba(216, 185, 119, 0.22);
-            --border-gold-focus: #d8b977;
-            --text-pure: #ffffff;
-            --text-warm: #ece8df;
-            --text-muted: #8f887b;
-            --text-dim: #5c564c;
-            --danger-color: #c94a4a;
+            --bg-deep: #000000;
+            --bg-card: #0e0e0e;
+            --bg-card-subtle: #080808;
+            --gold-accent: #d8b977;
+            --gold-subtle: rgba(216, 185, 119, 0.18);
+            --gold-hairline: rgba(216, 185, 119, 0.28);
+            --border-subtle: rgba(255, 255, 255, 0.07);
+            --text-main: #f2f2f2;
+            --text-secondary: #9a9a9a;
+            --text-dim: #555555;
+            --danger-color: #d65555;
+            --success-color: #55c477;
         }
 
         * {
@@ -31,500 +30,478 @@
             padding: 0;
             -webkit-font-smoothing: antialiased;
             -moz-osx-font-smoothing: grayscale;
+            font-weight: 300;
         }
 
         body {
-            background-color: var(--bg-black);
-            color: var(--text-warm);
-            font-family: 'Plus Jakarta Sans', sans-serif;
-            font-size: 14px;
+            background-color: var(--bg-deep);
+            color: var(--text-main);
+            font-family: 'Montserrat', sans-serif;
+            font-size: 13.5px;
             line-height: 1.6;
             min-height: 100vh;
-            padding: 40px 48px;
+            padding: 36px 44px;
             position: relative;
-        }
-
-        /* Trama geométrica de fondo ultra-tenue institucional */
-        body::before {
-            content: '';
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100%;
-            height: 100%;
-            background-image: 
-                linear-gradient(to right, rgba(216, 185, 119, 0.03) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(216, 185, 119, 0.03) 1px, transparent 1px);
-            background-size: 64px 64px;
-            pointer-events: none;
-            z-index: 0;
         }
 
         .container {
-            position: relative;
-            z-index: 1;
             max-width: 1320px;
             margin: 0 auto;
+            position: relative;
+            z-index: 1;
         }
 
-        /* Cabecera Monumental */
-        header.vault-header {
+        /* Cabecera Minimalista Moderna */
+        header.app-header {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding-bottom: 28px;
-            border-bottom: 1px solid var(--border-gold);
-            margin-bottom: 36px;
+            padding-bottom: 24px;
+            border-bottom: 1px solid var(--border-subtle);
+            margin-bottom: 32px;
             flex-wrap: wrap;
-            gap: 24px;
+            gap: 20px;
         }
 
-        .brand-section {
+        .brand-block {
             display: flex;
             align-items: center;
-            gap: 22px;
+            gap: 18px;
         }
 
-        .brand-emblem {
-            width: 60px;
-            height: 60px;
+        .brand-logo {
+            width: 48px;
+            height: 48px;
             object-fit: cover;
-            border: 1px solid var(--gold-primary);
-            background: #000000;
+            border: 1px solid var(--gold-hairline);
+            background: var(--bg-card);
             padding: 2px;
-            box-shadow: 0 0 0 1px rgba(216, 185, 119, 0.2);
         }
 
-        .brand-titles {
+        .brand-meta {
             display: flex;
             flex-direction: column;
-            gap: 4px;
+            gap: 3px;
         }
 
-        .brand-name {
-            font-family: 'Cinzel', serif;
-            font-size: 26px;
-            font-weight: 700;
-            letter-spacing: 0.18em;
+        .brand-title {
+            font-family: 'Montserrat', sans-serif;
+            font-size: 20px;
+            font-weight: 300;
+            letter-spacing: 0.16em;
             color: #ffffff;
             text-transform: uppercase;
         }
 
-        .brand-legend {
-            font-family: 'Cinzel', serif;
+        .brand-subtitle {
             font-size: 10px;
-            letter-spacing: 0.22em;
+            font-weight: 300;
+            letter-spacing: 0.18em;
             text-transform: uppercase;
-            color: var(--gold-primary);
-            font-weight: 500;
+            color: var(--gold-accent);
         }
 
-        .network-bar {
+        .controls-block {
             display: flex;
             align-items: center;
-            gap: 20px;
+            gap: 14px;
             flex-wrap: wrap;
         }
 
-        .rpc-box {
+        .rpc-wrapper {
             display: flex;
             align-items: center;
-            border: 1px solid var(--border-gold);
-            background: var(--bg-panel);
-            padding: 8px 14px;
+            border: 1px solid var(--border-subtle);
+            background: var(--bg-card);
+            padding: 7px 12px;
+            transition: border-color 0.2s;
         }
 
-        .rpc-label {
-            font-family: 'Cinzel', serif;
+        .rpc-wrapper:focus-within {
+            border-color: var(--gold-accent);
+        }
+
+        .rpc-prefix {
             font-size: 10px;
-            letter-spacing: 0.15em;
+            letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: var(--gold-primary);
-            margin-right: 12px;
+            color: var(--text-secondary);
+            margin-right: 10px;
             white-space: nowrap;
         }
 
-        .rpc-input {
+        .rpc-field {
             background: transparent;
             border: none;
-            color: var(--text-pure);
+            color: #ffffff;
             font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
+            font-size: 11.5px;
+            font-weight: 300;
             outline: none;
-            width: 220px;
+            width: 200px;
         }
 
-        .status-indicator {
+        .node-pill {
             display: flex;
             align-items: center;
-            gap: 10px;
-            border: 1px solid var(--border-gold);
-            background: var(--bg-panel);
-            padding: 9px 18px;
+            gap: 8px;
+            border: 1px solid var(--border-subtle);
+            background: var(--bg-card);
+            padding: 7px 14px;
         }
 
         .status-dot {
-            width: 7px;
-            height: 7px;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
             background-color: var(--danger-color);
             transition: all 0.3s;
         }
 
         .status-dot.online {
-            background-color: var(--gold-primary);
-            box-shadow: 0 0 8px rgba(216, 185, 119, 0.6);
+            background-color: var(--gold-accent);
+            box-shadow: 0 0 6px rgba(216, 185, 119, 0.5);
         }
 
-        .status-text {
-            font-family: 'Cinzel', serif;
-            font-size: 11px;
-            letter-spacing: 0.14em;
+        .status-label {
+            font-size: 10.5px;
+            letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: var(--text-muted);
-            font-weight: 500;
+            color: var(--text-secondary);
         }
 
-        /* Panel de Métricas de Precisión */
+        /* Panel de Métricas Horizontales */
         .metrics-strip {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-            gap: 1px;
-            background: var(--border-gold);
-            border: 1px solid var(--border-gold);
-            margin-bottom: 40px;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 12px;
+            margin-bottom: 32px;
         }
 
-        .metric-cell {
-            background: var(--bg-panel);
-            padding: 26px 28px;
+        .metric-card {
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            padding: 22px 24px;
             position: relative;
+            transition: border-color 0.2s;
         }
 
-        .metric-tag {
-            font-family: 'Cinzel', serif;
-            font-size: 10.5px;
-            font-weight: 600;
-            letter-spacing: 0.18em;
+        .metric-card:hover {
+            border-color: var(--gold-subtle);
+        }
+
+        .metric-name {
+            font-size: 10px;
+            letter-spacing: 0.16em;
             text-transform: uppercase;
-            color: var(--gold-primary);
-            margin-bottom: 12px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
+            color: var(--text-secondary);
+            margin-bottom: 10px;
         }
 
-        .metric-tag::before {
-            content: '◆';
-            font-size: 8px;
-            color: var(--gold-muted);
-        }
-
-        .metric-value {
-            font-family: 'Cinzel', serif;
-            font-size: 30px;
-            font-weight: 600;
+        .metric-data {
+            font-size: 26px;
+            font-weight: 300;
             color: #ffffff;
-            letter-spacing: 0.04em;
-            line-height: 1.1;
+            letter-spacing: 0.02em;
+            line-height: 1.15;
         }
 
-        .metric-value.highlight {
-            color: var(--gold-light);
+        .metric-data.accent {
+            color: var(--gold-accent);
         }
 
-        .metric-detail {
-            font-size: 11.5px;
-            color: var(--text-muted);
+        .metric-sub {
+            font-size: 11px;
+            color: var(--text-dim);
             margin-top: 8px;
             letter-spacing: 0.02em;
         }
 
-        /* Pestañas de Navegación Arquitectónica */
-        nav.vault-nav {
+        /* Barra de Navegación */
+        nav.nav-bar {
             display: flex;
-            gap: 2px;
-            border-bottom: 1px solid var(--border-gold);
-            margin-bottom: 32px;
+            gap: 6px;
+            border-bottom: 1px solid var(--border-subtle);
+            margin-bottom: 28px;
             overflow-x: auto;
         }
 
-        .nav-btn {
+        .nav-item {
             background: transparent;
             border: none;
-            font-family: 'Cinzel', serif;
-            font-size: 11px;
-            font-weight: 600;
-            letter-spacing: 0.16em;
+            font-family: 'Montserrat', sans-serif;
+            font-size: 11.5px;
+            font-weight: 300;
+            letter-spacing: 0.12em;
             text-transform: uppercase;
-            color: var(--text-muted);
-            padding: 14px 24px;
+            color: var(--text-secondary);
+            padding: 12px 20px;
             cursor: pointer;
             position: relative;
-            transition: all 0.2s ease;
+            transition: color 0.2s;
             white-space: nowrap;
-        }
-
-        .nav-btn:hover {
-            color: #ffffff;
-        }
-
-        .nav-btn.active {
-            color: var(--gold-primary);
-            background: var(--bg-panel);
-            border-top: 1px solid var(--gold-primary);
-            border-left: 1px solid var(--border-gold);
-            border-right: 1px solid var(--border-gold);
-            border-bottom: 1px solid var(--bg-panel);
+            border-bottom: 2px solid transparent;
             margin-bottom: -1px;
         }
 
-        /* Módulos de Contenido */
-        .vault-view {
-            display: none;
-            background: var(--bg-panel);
-            border: 1px solid var(--border-gold);
-            padding: 36px 40px;
+        .nav-item:hover {
+            color: #ffffff;
         }
 
-        .vault-view.active {
+        .nav-item.active {
+            color: var(--gold-accent);
+            border-bottom: 2px solid var(--gold-accent);
+            background: transparent;
+        }
+
+        /* Contenedores de Vista */
+        .content-panel {
+            display: none;
+            background: var(--bg-card);
+            border: 1px solid var(--border-subtle);
+            padding: 32px 36px;
+        }
+
+        .content-panel.active {
             display: block;
         }
 
-        .view-header {
+        .panel-header {
             display: flex;
             justify-content: space-between;
             align-items: baseline;
-            border-bottom: 1px solid rgba(216, 185, 119, 0.14);
-            padding-bottom: 18px;
-            margin-bottom: 28px;
+            border-bottom: 1px solid var(--border-subtle);
+            padding-bottom: 16px;
+            margin-bottom: 24px;
             flex-wrap: wrap;
             gap: 12px;
         }
 
-        .view-title {
-            font-family: 'Cinzel', serif;
-            font-size: 20px;
-            font-weight: 600;
-            letter-spacing: 0.12em;
+        .panel-title {
+            font-size: 16px;
+            font-weight: 300;
+            letter-spacing: 0.1em;
             text-transform: uppercase;
             color: #ffffff;
         }
 
-        .view-subtitle {
-            font-size: 12px;
-            color: var(--text-muted);
-            letter-spacing: 0.05em;
+        .panel-desc {
+            font-size: 11.5px;
+            color: var(--text-secondary);
         }
 
-        .view-prose {
-            font-size: 13.5px;
-            color: var(--text-warm);
-            max-width: 860px;
-            line-height: 1.8;
-            margin-bottom: 30px;
+        .panel-text {
+            font-size: 13px;
+            color: var(--text-secondary);
+            max-width: 820px;
+            line-height: 1.7;
+            margin-bottom: 26px;
         }
 
-        /* Formularios y Botones de Orfebrería */
-        .form-row {
-            margin-bottom: 24px;
-            max-width: 720px;
+        /* Formularios Modernos */
+        .field-group {
+            margin-bottom: 20px;
+            max-width: 680px;
         }
 
-        .form-label {
+        .field-label {
             display: block;
-            font-family: 'Cinzel', serif;
-            font-size: 10.5px;
-            font-weight: 600;
-            letter-spacing: 0.15em;
+            font-size: 10px;
+            letter-spacing: 0.14em;
             text-transform: uppercase;
-            color: var(--gold-primary);
+            color: var(--text-secondary);
             margin-bottom: 8px;
         }
 
-        .form-input {
+        .field-input {
             width: 100%;
-            background: var(--bg-subtle);
-            border: 1px solid var(--border-gold);
-            padding: 13px 16px;
-            color: var(--text-pure);
+            background: var(--bg-card-subtle);
+            border: 1px solid var(--border-subtle);
+            padding: 11px 14px;
+            color: #ffffff;
             font-family: 'JetBrains Mono', monospace;
-            font-size: 13px;
+            font-size: 12.5px;
+            font-weight: 300;
             outline: none;
             transition: border-color 0.2s;
         }
 
-        .form-input:focus {
-            border-color: var(--border-gold-focus);
+        .field-input:focus {
+            border-color: var(--gold-accent);
         }
 
-        .btn-action {
-            background: var(--gold-primary);
-            color: #000000;
-            font-family: 'Cinzel', serif;
-            font-weight: 700;
-            font-size: 11px;
-            letter-spacing: 0.18em;
+        /* Botones Elegantes Minimalistas */
+        .btn-prime {
+            background: transparent;
+            color: var(--gold-accent);
+            font-family: 'Montserrat', sans-serif;
+            font-weight: 400;
+            font-size: 10.5px;
+            letter-spacing: 0.15em;
             text-transform: uppercase;
-            padding: 14px 34px;
-            border: 1px solid var(--gold-primary);
+            padding: 12px 28px;
+            border: 1px solid var(--gold-accent);
             cursor: pointer;
             transition: all 0.2s ease;
             display: inline-flex;
             align-items: center;
             justify-content: center;
-            gap: 10px;
+            gap: 8px;
         }
 
-        .btn-action:hover {
-            background: #000000;
-            color: var(--gold-primary);
+        .btn-prime:hover {
+            background: var(--gold-accent);
+            color: #000000;
         }
 
-        .btn-secondary {
+        .btn-ghost {
             background: transparent;
-            color: var(--gold-primary);
-            font-family: 'Cinzel', serif;
-            font-weight: 600;
+            color: var(--text-secondary);
+            font-family: 'Montserrat', sans-serif;
+            font-weight: 300;
             font-size: 10px;
-            letter-spacing: 0.16em;
+            letter-spacing: 0.14em;
             text-transform: uppercase;
-            padding: 10px 22px;
-            border: 1px solid var(--border-gold);
+            padding: 9px 18px;
+            border: 1px solid var(--border-subtle);
             cursor: pointer;
             transition: all 0.2s ease;
         }
 
-        .btn-secondary:hover {
-            border-color: var(--gold-primary);
+        .btn-ghost:hover {
+            border-color: var(--gold-accent);
             color: #ffffff;
         }
 
-        /* Tabla Ledger de Liquidación */
-        .ledger-table {
+        /* Tablas Limpias */
+        .data-table {
             width: 100%;
             border-collapse: collapse;
-            font-size: 13px;
+            font-size: 12.5px;
         }
 
-        .ledger-table th {
+        .data-table th {
             text-align: left;
-            padding: 14px 18px;
-            font-family: 'Cinzel', serif;
-            font-size: 10px;
-            font-weight: 600;
-            letter-spacing: 0.18em;
+            padding: 12px 16px;
+            font-size: 9.5px;
+            letter-spacing: 0.14em;
             text-transform: uppercase;
-            color: var(--gold-primary);
-            border-bottom: 1px solid var(--border-gold);
-            background: rgba(0, 0, 0, 0.4);
+            color: var(--text-secondary);
+            border-bottom: 1px solid var(--border-subtle);
+            background: rgba(0, 0, 0, 0.3);
         }
 
-        .ledger-table td {
-            padding: 16px 18px;
-            border-bottom: 1px solid rgba(216, 185, 119, 0.08);
-            color: var(--text-warm);
+        .data-table td {
+            padding: 14px 16px;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+            color: var(--text-main);
         }
 
-        .ledger-table tbody tr:hover td {
-            background: rgba(216, 185, 119, 0.03);
+        .data-table tbody tr:hover td {
+            background: rgba(255, 255, 255, 0.02);
         }
 
-        .badge-qc {
+        .chip-tag {
             display: inline-flex;
             align-items: center;
-            gap: 6px;
-            border: 1px solid rgba(216, 185, 119, 0.3);
-            padding: 3px 10px;
-            font-family: 'Cinzel', serif;
-            font-size: 9.5px;
-            letter-spacing: 0.12em;
+            border: 1px solid var(--border-subtle);
+            padding: 2px 8px;
+            font-size: 9px;
+            letter-spacing: 0.1em;
             text-transform: uppercase;
-            color: var(--gold-light);
-            background: #000000;
+            color: var(--text-secondary);
+            background: var(--bg-deep);
         }
 
-        .mono-hash {
+        .chip-tag.active {
+            border-color: var(--gold-subtle);
+            color: var(--gold-accent);
+        }
+
+        .mono-code {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11.5px;
+            font-weight: 300;
+            color: var(--text-main);
+        }
+
+        .terminal-box {
+            background: var(--bg-deep);
+            border: 1px solid var(--border-subtle);
+            padding: 16px 20px;
             font-family: 'JetBrains Mono', monospace;
             font-size: 12px;
-            color: var(--text-warm);
-            letter-spacing: 0.02em;
-        }
-
-        .spec-box {
-            background: #040404;
-            border: 1px solid var(--border-gold);
-            padding: 20px 24px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 12.5px;
-            line-height: 1.7;
-            color: var(--gold-light);
+            font-weight: 300;
+            line-height: 1.6;
+            color: var(--gold-accent);
             word-break: break-all;
-            margin-top: 14px;
+            margin-top: 12px;
         }
 
         /* Cuadrícula de Validadores */
-        .committee-grid {
+        .committee-cards {
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-            gap: 18px;
+            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+            gap: 14px;
         }
 
-        .validator-card {
-            background: #080808;
-            border: 1px solid var(--border-gold);
-            padding: 20px;
+        .validator-item {
+            background: var(--bg-card-subtle);
+            border: 1px solid var(--border-subtle);
+            padding: 18px 20px;
+            transition: border-color 0.2s;
         }
 
-        .validator-header {
+        .validator-item:hover {
+            border-color: var(--gold-subtle);
+        }
+
+        .val-top {
             display: flex;
             justify-content: space-between;
             align-items: center;
-            margin-bottom: 12px;
+            margin-bottom: 10px;
             padding-bottom: 8px;
-            border-bottom: 1px solid rgba(216, 185, 119, 0.1);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
         }
 
-        .validator-name {
-            font-family: 'Cinzel', serif;
-            font-size: 13px;
-            letter-spacing: 0.12em;
-            font-weight: 600;
+        .val-id {
+            font-size: 11.5px;
+            letter-spacing: 0.1em;
             color: #ffffff;
         }
 
-        .validator-type {
-            font-size: 11.5px;
-            color: var(--text-muted);
+        .val-desc {
+            font-size: 11px;
+            color: var(--text-secondary);
             margin-bottom: 4px;
         }
 
-        .validator-crypto {
-            font-family: 'Cinzel', serif;
-            font-size: 10px;
-            letter-spacing: 0.1em;
-            color: var(--gold-primary);
+        .val-algo {
+            font-size: 9.5px;
+            letter-spacing: 0.08em;
+            color: var(--gold-accent);
         }
 
-        /* Pie de página sobrio */
-        footer.vault-footer {
-            margin-top: 60px;
-            padding-top: 24px;
-            border-top: 1px solid var(--border-gold);
+        /* Pie de Página */
+        footer.app-footer {
+            margin-top: 48px;
+            padding-top: 20px;
+            border-top: 1px solid var(--border-subtle);
             display: flex;
             justify-content: space-between;
             align-items: center;
             flex-wrap: wrap;
-            gap: 16px;
-            font-size: 11px;
+            gap: 14px;
+            font-size: 10.5px;
             color: var(--text-dim);
-            letter-spacing: 0.05em;
+            letter-spacing: 0.06em;
         }
 
-        footer .corp-mark {
-            font-family: 'Cinzel', serif;
-            color: var(--gold-primary);
-            letter-spacing: 0.15em;
+        footer .footer-brand {
+            color: var(--text-secondary);
             text-transform: uppercase;
+            letter-spacing: 0.12em;
         }
     </style>
 </head>
@@ -532,148 +509,147 @@
 
 <div class="container">
 
-    <!-- Cabecera Institucional -->
-    <header class="vault-header">
-        <div class="brand-section">
-            <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS" class="brand-emblem" onerror="this.style.display='none'">
-            <div class="brand-titles">
-                <h1 class="brand-name">ROTS NETWORK</h1>
-                <span class="brand-legend">CAPA 1 SOBERANA · CRIPTOGRAFÍA POST-CUÁNTICA NIST NIVEL 5</span>
+    <!-- Cabecera -->
+    <header class="app-header">
+        <div class="brand-block">
+            <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS" class="brand-logo" onerror="this.style.display='none'">
+            <div class="brand-meta">
+                <h1 class="brand-title">ROTS NETWORK</h1>
+                <span class="brand-subtitle">Capa 1 Soberana · Criptografía Post-Cuántica NIST Nivel 5</span>
             </div>
         </div>
 
-        <div class="network-bar">
-            <div class="rpc-box">
-                <span class="rpc-label">NODO RPC:</span>
-                <input type="text" id="rpcEndpointInput" class="rpc-input" value="http://127.0.0.1:8545" onchange="updateRpcUrl(this.value)" spellcheck="false">
+        <div class="controls-block">
+            <div class="rpc-wrapper">
+                <span class="rpc-prefix">RPC</span>
+                <input type="text" id="rpcEndpointInput" class="rpc-field" value="http://127.0.0.1:8545" onchange="updateRpcUrl(this.value)" spellcheck="false">
             </div>
 
-            <div class="status-indicator">
+            <div class="node-pill">
                 <div id="statusDot" class="status-dot"></div>
-                <span id="statusMessage" class="status-text">CONECTANDO</span>
+                <span id="statusMessage" class="status-label">Conectando</span>
             </div>
         </div>
     </header>
 
-    <!-- Cinta de Métricas Canónicas -->
+    <!-- Métricas Principales (Sin sobrecargar) -->
     <section class="metrics-strip">
-        <div class="metric-cell">
-            <div class="metric-tag">ALTURA DE BLOQUE</div>
-            <div class="metric-value" id="statHeight">—</div>
-            <div class="metric-detail">Finalidad BFT Inmutable</div>
+        <div class="metric-card">
+            <div class="metric-name">Altura de Bloque</div>
+            <div class="metric-data" id="statHeight">—</div>
+            <div class="metric-sub">Finalidad BFT Inmutable</div>
         </div>
 
-        <div class="metric-cell">
-            <div class="metric-tag">SUMINISTRO CANÓNICO</div>
-            <div class="metric-value highlight" id="statSupply">— ROTS</div>
-            <div class="metric-detail">Límite Absoluto: 100.000.000 ROTS</div>
+        <div class="metric-card">
+            <div class="metric-name">Suministro Canónico</div>
+            <div class="metric-data accent" id="statSupply">— ROTS</div>
+            <div class="metric-sub">Límite Absoluto: 100.000.000 ROTS</div>
         </div>
 
-        <div class="metric-cell">
-            <div class="metric-tag">COMITÉ VALIDADOR</div>
-            <div class="metric-value" id="statValidators">10 / 10</div>
-            <div class="metric-detail">Tolerancia Bizantina f = 3 (Quórum 7/10)</div>
+        <div class="metric-card">
+            <div class="metric-name">Comité Validador</div>
+            <div class="metric-data" id="statValidators">10 / 10</div>
+            <div class="metric-sub">Quórum BFT 7/10 (f = 3)</div>
         </div>
 
-        <div class="metric-cell">
-            <div class="metric-tag">CADENCIA TEMPORAL</div>
-            <div class="metric-value" style="color: var(--gold-primary);">5.0 s</div>
-            <div class="metric-detail">Sincronización Tor v3 & P2P Soberano</div>
+        <div class="metric-card">
+            <div class="metric-name">Cadencia de Bloque</div>
+            <div class="metric-data">5.0 s</div>
+            <div class="metric-sub">Red Tor v3 & P2P Nativo</div>
         </div>
 
-        <div class="metric-cell">
-            <div class="metric-tag">MEMPOOL CIFRADA</div>
-            <div class="metric-value" id="statMempool">0 Tx</div>
-            <div class="metric-detail">Inmunidad Anti-MEV por Umbral VSS</div>
+        <div class="metric-card">
+            <div class="metric-name">Mempool Cifrada</div>
+            <div class="metric-data" id="statMempool">0 Tx</div>
+            <div class="metric-sub">Protección Anti-MEV VSS</div>
         </div>
     </section>
 
-    <!-- Navegación Principal -->
-    <nav class="vault-nav">
-        <button class="nav-btn active" onclick="activateView('explorer', this)">Explorador de Cadena</button>
-        <button class="nav-btn" onclick="activateView('committee', this)">Comité BFT & Seguridad</button>
-        <button class="nav-btn" onclick="activateView('balance', this)">Consultar Depósito</button>
-        <button class="nav-btn" onclick="activateView('transfer', this)">Orden de Transferencia</button>
-        <button class="nav-btn" onclick="activateView('monetary', this)">Política Monetaria</button>
+    <!-- Barra de Navegación -->
+    <nav class="nav-bar">
+        <button class="nav-item active" onclick="activateView('explorer', this)">Explorador de Cadena</button>
+        <button class="nav-item" onclick="activateView('committee', this)">Comité BFT & Seguridad</button>
+        <button class="nav-item" onclick="activateView('balance', this)">Consultar Saldo</button>
+        <button class="nav-item" onclick="activateView('transfer', this)">Orden de Transferencia</button>
+        <button class="nav-item" onclick="activateView('monetary', this)">Política Monetaria</button>
     </nav>
 
-    <!-- Vista 1: Explorador de Cadena -->
-    <main id="view-explorer" class="vault-view active">
-        <div class="view-header">
-            <h2 class="view-title">Registro Canónico de Bloques</h2>
-            <span class="view-subtitle">Consenso HotStuff BFT de dos cadenas · Cadencia de 5 segundos</span>
+    <!-- Vista 1: Explorador de Cadena (Pantalla Principal Limpia) -->
+    <main id="view-explorer" class="content-panel active">
+        <div class="panel-header">
+            <h2 class="panel-title">Registro Canónico de Bloques</h2>
+            <span class="panel-desc">Consenso HotStuff BFT de dos cadenas · Cadencia 5s</span>
         </div>
 
-        <table class="ledger-table">
+        <table class="data-table">
             <thead>
                 <tr>
                     <th style="width: 110px;">Altura</th>
                     <th>Hash BLAKE3-512</th>
                     <th style="width: 120px;">Ronda BFT</th>
-                    <th style="width: 110px;">Carga</th>
-                    <th style="width: 180px;">Certificación</th>
+                    <th style="width: 100px;">Carga</th>
+                    <th style="width: 160px;">Certificación</th>
                 </tr>
             </thead>
             <tbody id="blocksTableBody">
-                <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 50px;">Consultando libro mayor con el comité validador...</td></tr>
+                <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 40px;">Sincronizando con el nodo RPC local...</td></tr>
             </tbody>
         </table>
     </main>
 
-    <!-- Vista 2: Comité BFT -->
-    <section id="view-committee" class="vault-view">
-        <div class="view-header">
-            <h2 class="view-title">Topología de Validadores</h2>
-            <span class="view-subtitle">Firma híbrida dual ML-DSA-87 + Falcon-1024</span>
+    <!-- Vista 2: Comité BFT & Descubrimiento de Pares -->
+    <section id="view-committee" class="content-panel">
+        <div class="panel-header">
+            <h2 class="panel-title">Topología de Validadores</h2>
+            <span class="panel-desc">Firma dual ML-DSA-87 + Falcon-1024</span>
         </div>
 
-        <p class="view-prose">
-            El consenso de ROTS Network descansa en un comité activo con tolerancia a fallas bizantinas ($3f + 1 = 10$, $f = 3$). 
-            Cada propuesta de bloque requiere la certificación criptográfica de al menos 7 validadores independientes, 
-            garantizando inmutabilidad matemática absoluta contra colusión o ataques de computación cuántica.
+        <p class="panel-text">
+            El consenso de ROTS Network descansa en un comité activo con tolerancia a fallas bizantinas (3f + 1 = 10, f = 3).
+            Cada propuesta de bloque requiere la certificación criptográfica de al menos 7 validadores independientes.
         </p>
 
-        <div class="committee-grid" id="committeeGrid">
+        <div class="committee-cards" id="committeeGrid">
             <!-- Renderizado dinámico -->
         </div>
 
-        <!-- Directorio de Auto-Descubrimiento Cloudflare -->
-        <div style="margin-top: 48px; border-top: 1px solid var(--border-gold); padding-top: 36px;">
-            <div class="view-header">
-                <h2 class="view-title">Directorio de Descubrimiento P2P (Cloudflare Seed)</h2>
-                <span class="view-subtitle">Alista tu nodo para que otros validadores se conecten a ti de forma automática</span>
+        <!-- Descubrimiento Cloudflare -->
+        <div style="margin-top: 40px; border-top: 1px solid var(--border-subtle); padding-top: 28px;">
+            <div class="panel-header">
+                <h2 class="panel-title">Directorio de Descubrimiento P2P</h2>
+                <span class="panel-desc">Cloudflare Seed para sincronización automática</span>
             </div>
 
-            <p class="view-prose">
+            <p class="panel-text">
                 Los nodos validadores ROTS descargan automáticamente la lista de pares activos al arrancar configurando la directiva <code>discovery_url</code>.
-                Completa el formulario para publicar tu dirección Tor (.onion) o IP en el directorio global.
+                Publica tu dirección Tor (.onion) o IP para integrarte a la red.
             </p>
 
-            <div style="background: var(--bg-panel); border: 1px solid var(--border-gold); padding: 24px; margin-bottom: 28px;">
-                <h3 style="font-family: 'Cinzel', serif; font-size: 13px; color: var(--gold-light); letter-spacing: 0.1em; margin-bottom: 16px;">
-                    ✦ ALISTAR MI NODO VALIDADOR
-                </h3>
-                <div class="form-row">
-                    <label class="form-label">Dirección Tor Onion / Host P2P (Puerto 9001)</label>
-                    <input type="text" id="regOnionInput" class="form-input" placeholder="rotsval2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion:9001" spellcheck="false">
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px; margin-bottom: 24px;">
+                <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 14px;">
+                    Alistar Nodo Validador
                 </div>
-                <div class="form-row">
-                    <label class="form-label">ID de Validador o Clave Pública (Hash512)</label>
-                    <input type="text" id="regKeyInput" class="form-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
+                <div class="field-group">
+                    <label class="field-label">Dirección Tor Onion / Host P2P (Puerto 9001)</label>
+                    <input type="text" id="regOnionInput" class="field-input" placeholder="rotsval2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion:9001" spellcheck="false">
                 </div>
-                <button class="btn-action" onclick="registerValidatorNode()">Alistar Nodo en Cloudflare</button>
-                <div id="regFeedback" style="display: none; margin-top: 14px; font-size: 12px; padding: 10px; border-left: 3px solid var(--gold-primary); background: #000;"></div>
+                <div class="field-group">
+                    <label class="field-label">ID de Validador o Clave Pública (Hash512)</label>
+                    <input type="text" id="regKeyInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
+                </div>
+                <button class="btn-prime" onclick="registerValidatorNode()">Alistar Nodo en Directorio</button>
+                <div id="regFeedback" style="display: none; margin-top: 12px; font-size: 11.5px; padding: 10px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
             </div>
 
-            <div style="background: var(--bg-subtle); border: 1px solid var(--border-gold); padding: 24px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
-                    <h3 style="font-family: 'Cinzel', serif; font-size: 13px; color: var(--gold-primary); letter-spacing: 0.1em;">
-                        ✦ NODOS REGISTRADOS PARA AUTO-DESCARGA (<span id="totalPeersCount">0</span>)
-                    </h3>
-                    <button class="btn-action" style="padding: 6px 14px; font-size: 10px;" onclick="copyDiscoveryDirective()">Copiar Directiva para rots.conf</button>
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+                    <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase;">
+                        Nodos Registrados (<span id="totalPeersCount">0</span>)
+                    </div>
+                    <button class="btn-ghost" onclick="copyDiscoveryDirective()">Copiar Directiva para rots.conf</button>
                 </div>
                 <div style="overflow-x: auto;">
-                    <table class="vault-table" style="margin-top: 0;">
+                    <table class="data-table">
                         <thead>
                             <tr>
                                 <th>Endpoint P2P (Tor Onion)</th>
@@ -691,131 +667,131 @@
         </div>
     </section>
 
-    <!-- Vista 3: Consultar Depósito -->
-    <section id="view-balance" class="vault-view">
-        <div class="view-header">
-            <h2 class="view-title">Auditoría de Activos en Cadena</h2>
-            <span class="view-subtitle">Verificación directa del conjunto UTXO soberano</span>
+    <!-- Vista 3: Consultar Saldo -->
+    <section id="view-balance" class="content-panel">
+        <div class="panel-header">
+            <h2 class="panel-title">Auditoría de Activos en Cadena</h2>
+            <span class="panel-desc">Verificación directa del conjunto UTXO soberano</span>
         </div>
 
-        <p class="view-prose">
-            Introduce la dirección pública (Hash512 de 128 caracteres hexadecimales) para consultar el saldo consolidado y disponible en el registro inmutable.
+        <p class="panel-text">
+            Introduce la dirección pública (Hash512 de 128 caracteres hexadecimales) para consultar el saldo disponible en el registro.
         </p>
 
-        <div class="form-row">
-            <label class="form-label">Dirección Pública Canónica (Hash512)</label>
-            <input type="text" id="checkAddressInput" class="form-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
+        <div class="field-group">
+            <label class="field-label">Dirección Pública (Hash512)</label>
+            <input type="text" id="checkAddressInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
         </div>
 
-        <button class="btn-action" onclick="queryBalance()">Auditar Saldo</button>
+        <button class="btn-prime" onclick="queryBalance()">Auditar Saldo</button>
 
-        <div id="balanceDisplayCard" style="display: none; margin-top: 32px; border: 1px solid var(--border-gold); background: #000000; padding: 26px 30px;">
-            <div style="font-family: 'Cinzel', serif; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--gold-primary);">Saldo Total Confirmado</div>
-            <div id="balanceAmountText" style="font-family: 'Cinzel', serif; font-size: 32px; font-weight: 600; color: #ffffff; margin-top: 8px;">0.00 ROTS</div>
+        <div id="balanceDisplayCard" style="display: none; margin-top: 26px; border: 1px solid var(--border-subtle); background: var(--bg-deep); padding: 22px 26px;">
+            <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-secondary);">Saldo Total Confirmado</div>
+            <div id="balanceAmountText" style="font-size: 28px; font-weight: 300; color: #ffffff; margin-top: 6px;">0.00 ROTS</div>
         </div>
     </section>
 
     <!-- Vista 4: Orden de Transferencia -->
-    <section id="view-transfer" class="vault-view">
-        <div class="view-header">
-            <h2 class="view-title">Orden de Liquidación Soberana</h2>
-            <span class="view-subtitle">Protocolo de firma air-gapped con cliente nativo en Rust</span>
+    <section id="view-transfer" class="content-panel">
+        <div class="panel-header">
+            <h2 class="panel-title">Orden de Liquidación Soberana</h2>
+            <span class="panel-desc">Firma en cliente local air-gapped compilado en Rust</span>
         </div>
 
-        <p class="view-prose">
-            Por estrictos principios de soberanía criptográfica, las claves privadas nunca se procesan en un navegador web. 
-            Estructura aquí tu orden de transferencia para firmarla y propagarla mediante tu cliente compilado en Rust (<code>rots-node.exe</code>).
+        <p class="panel-text">
+            Por seguridad criptográfica, las claves privadas nunca se ingresan en un explorador web. 
+            Estructura aquí tu orden de transferencia para firmarla y propagarla mediante tu cliente nativo (<code>rots-node.exe</code>).
         </p>
 
-        <div class="form-row">
-            <label class="form-label">Identificador de Keystore Local</label>
-            <input type="text" id="walletFileInput" class="form-input" value="mi_billetera.rots" spellcheck="false">
+        <div class="field-group">
+            <label class="field-label">Identificador de Keystore Local</label>
+            <input type="text" id="walletFileInput" class="field-input" value="mi_billetera.rots" spellcheck="false">
         </div>
 
-        <div class="form-row">
-            <label class="form-label">Dirección Pública de Destino (Hash512)</label>
-            <input type="text" id="destAddressInput" class="form-input" placeholder="Dirección del receptor" spellcheck="false">
+        <div class="field-group">
+            <label class="field-label">Dirección Pública de Destino (Hash512)</label>
+            <input type="text" id="destAddressInput" class="field-input" placeholder="Dirección del receptor" spellcheck="false">
         </div>
 
-        <div class="form-row">
-            <label class="form-label">Monto a Liquidar (ROTS)</label>
-            <input type="number" id="transferAmountInput" class="form-input" placeholder="0.00000000" step="0.00000001">
+        <div class="field-group">
+            <label class="field-label">Monto a Liquidar (ROTS)</label>
+            <input type="number" id="transferAmountInput" class="field-input" placeholder="0.00000000" step="0.00000001">
         </div>
 
-        <button class="btn-action" onclick="generateTransferOrder()">Generar Orden de Liquidación</button>
+        <button class="btn-prime" onclick="generateTransferOrder()">Generar Orden</button>
 
-        <div id="transferResultArea" style="display: none; margin-top: 30px;">
-            <div style="font-family: 'Cinzel', serif; font-size: 10.5px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--gold-primary); margin-bottom: 8px;">Instrucción de Ejecución Local</div>
-            <div id="terminalCommandOutput" class="spec-box"></div>
-            <div style="margin-top: 14px;">
-                <button class="btn-secondary" onclick="copyCommand()">Copiar al Portapapeles</button>
+        <div id="transferResultArea" style="display: none; margin-top: 26px;">
+            <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px;">Instrucción de Ejecución Local</div>
+            <div id="terminalCommandOutput" class="terminal-box"></div>
+            <div style="margin-top: 12px;">
+                <button class="btn-ghost" onclick="copyCommand()">Copiar al Portapapeles</button>
             </div>
         </div>
     </section>
 
-    <!-- Vista 5: Política Monetaria -->
-    <section id="view-monetary" class="vault-view">
-        <div class="view-header">
-            <h2 class="view-title">Emisión Canónica & Preservación de Escasez</h2>
-            <span class="view-subtitle">Límite matemático absoluto: 100.000.000 ROTS (Octubre 2026 – Diciembre 2050)</span>
+    <!-- Vista 5: Política Monetaria & Sub-unidades -->
+    <section id="view-monetary" class="content-panel">
+        <div class="panel-header">
+            <h2 class="panel-title">Emisión Canónica & Preservación de Escasez</h2>
+            <span class="panel-desc">Límite absoluto: 100.000.000 ROTS (Octubre 2026 – Diciembre 2050)</span>
         </div>
 
-        <div class="view-prose" style="max-width: 900px;">
-            <div style="border-left: 2px solid var(--gold-primary); padding-left: 20px; margin-bottom: 28px;">
-                <div style="font-family: 'Cinzel', serif; font-size: 15px; color: var(--gold-light); margin-bottom: 6px;">Ecuación Fundamental de Emisión Suave</div>
-                <div style="font-family: 'JetBrains Mono', monospace; font-size: 13px; color: #ffffff;">S(t) = S_max · √(1 - (1 - t / T)²)</div>
+        <div class="panel-text" style="max-width: 860px;">
+            <div style="border-left: 2px solid var(--gold-accent); padding-left: 18px; margin-bottom: 24px;">
+                <div style="font-size: 12px; color: var(--gold-accent); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.1em;">Ecuación de Emisión Suave</div>
+                <div style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #ffffff;">S(t) = S_max · √(1 - (1 - t / T)²)</div>
             </div>
 
-            <p style="margin-bottom: 16px;">
+            <p style="margin-bottom: 12px;">
                 • <strong>Cero Preminado & Cero Asignación Privada:</strong> La totalidad de las 100.000.000 unidades es emitida exclusivamente a través de la producción de bloques válidos por parte de validadores que aportan seguridad matemática.
             </p>
-            <p style="margin-bottom: 16px;">
+            <p style="margin-bottom: 12px;">
                 • <strong>Cadencia Temporal Canónica:</strong> Bloques fijados cada 5.0 segundos. En 290 meses de emisión programada se generarán exactamente 150.336.000 bloques.
             </p>
-            <p style="margin-bottom: 16px;">
-                • <strong>Piscina de Reciclaje Automática:</strong> Cualquier penalización (slashing) aplicada por conducta maliciosa o bizantina no se destruye arbitrariamente; se reintegra a la curva de recompensa futura, asegurando que el suministro final no se distorsione.
+            <p style="margin-bottom: 12px;">
+                • <strong>Piscina de Reciclaje Automática:</strong> Cualquier penalización (slashing) aplicada por conducta bizantina se reintegra a la curva de recompensa futura, asegurando que el suministro final sea constante.
             </p>
-            <p>
+            <p style="margin-bottom: 24px;">
                 • <strong>Resistencia PQC Universal:</strong> Cada unidad de valor está protegida contra computación cuántica desde el génesis mediante esquemas cristalográficos de retículos basados en estándares NIST FIPS 204 y FIPS 206.
             </p>
 
-            <div style="background: var(--bg-panel); border: 1px solid var(--border-gold); padding: 24px; margin-top: 28px;">
-                <div style="font-family: 'Cinzel', serif; font-size: 13px; color: var(--gold-light); margin-bottom: 12px; letter-spacing: 0.1em;">
-                    JERARQUÍA CANÓNICA DE SUB-UNIDADES (18 DECIMALES)
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px;">
+                <div style="font-size: 11px; color: var(--gold-accent); margin-bottom: 14px; letter-spacing: 0.12em; text-transform: uppercase;">
+                    Jerarquía Canónica de Denominaciones (18 Decimales)
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 14px;">
-                    <div style="border-left: 2px solid var(--gold-primary); padding-left: 12px;">
-                        <div style="color: var(--gold-primary); font-family: 'Cinzel', serif; font-size: 11px;">ROTS (TOKEN MACRO)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px;">1 ROTS</div>
-                        <div style="color: var(--text-muted); font-size: 11px;">10<sup>18</sup> Allianz = 1.000.000 Sudaka</div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px;">
+                    <div style="border-left: 2px solid var(--gold-accent); padding-left: 12px;">
+                        <div style="color: var(--gold-accent); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">ROTS (Token Macro)</div>
+                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 ROTS</div>
+                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>18</sup> Allianz = 1.000.000 Sudaka</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-gold); padding-left: 12px;">
-                        <div style="color: var(--gold-primary); font-family: 'Cinzel', serif; font-size: 11px;">SUDAKA (MILI-UNIDAD)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px;">1 Sudaka</div>
-                        <div style="color: var(--text-muted); font-size: 11px;">10<sup>12</sup> Allianz = 1.000.000 Kelly</div>
+                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
+                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Sudaka (Mili-Unidad)</div>
+                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Sudaka</div>
+                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>12</sup> Allianz = 1.000.000 Kelly</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-gold); padding-left: 12px;">
-                        <div style="color: var(--gold-primary); font-family: 'Cinzel', serif; font-size: 11px;">KELLY (MICRO-UNIDAD)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px;">1 Kelly</div>
-                        <div style="color: var(--text-muted); font-size: 11px;">10<sup>6</sup> Allianz = 1.000.000 Allianz</div>
+                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
+                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Kelly (Micro-Unidad)</div>
+                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Kelly</div>
+                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>6</sup> Allianz = 1.000.000 Allianz</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-gold); padding-left: 12px;">
-                        <div style="color: var(--gold-primary); font-family: 'Cinzel', serif; font-size: 11px;">ALLIANZ (UNIDAD BASE)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px;">1 Allianz</div>
-                        <div style="color: var(--text-muted); font-size: 11px;">Unidad atómica indivisible (10<sup>-18</sup> ROTS)</div>
+                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
+                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Allianz (Unidad Base)</div>
+                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Allianz</div>
+                        <div style="color: var(--text-dim); font-size: 10.5px;">Unidad atómica indivisible (10<sup>-18</sup> ROTS)</div>
                     </div>
                 </div>
             </div>
         </div>
     </section>
 
-    <!-- Pie Institucional -->
-    <footer class="vault-footer">
+    <!-- Pie de Página -->
+    <footer class="app-footer">
         <div>
-            <span class="corp-mark">ROTS CORPORATION</span> · PROTOCOLO DE LIQUIDACIÓN SOBERANA
+            <span class="footer-brand">ROTS Corporation</span> · Protocolo de Liquidación Soberana
         </div>
         <div>
-            RED INDEPENDIENTE POST-CUÁNTICA · TOR ONION SERVICES V3
+            Red Independiente Post-Cuántica · Tor Onion Services v3
         </div>
     </footer>
 
@@ -895,8 +871,8 @@
 
         if (height !== null) {
             dot.className = "status-dot online";
-            statusMsg.innerText = `ACTIVO · BLOQUE #${height}`;
-            statusMsg.style.color = "var(--gold-primary)";
+            statusMsg.innerText = `Activo · #${height}`;
+            statusMsg.style.color = "var(--gold-accent)";
             document.getElementById("statHeight").innerText = `#${height}`;
             document.getElementById("statSupply").innerText = `${computeCanonicalSupply(height)} ROTS`;
 
@@ -917,7 +893,7 @@
             }
         } else {
             dot.className = "status-dot";
-            statusMsg.innerText = "DESCONECTADO";
+            statusMsg.innerText = "Desconectado";
             statusMsg.style.color = "var(--text-dim)";
         }
     }
@@ -932,11 +908,11 @@
             const hash = b.hash || b.header?.parent_hash || "99f4f9749d0f16349971ab399815cbb707bf103095daaa2257f43a83755039ef...";
             const shortHash = hash.length > 24 ? hash.substring(0, 14) + "..." + hash.substring(hash.length - 14) : hash;
             tr.innerHTML = `
-                <td style="font-family: 'Cinzel', serif; font-weight: 600; color: var(--gold-light);">#${b.header?.height || b.height || 0}</td>
-                <td><span class="mono-hash" title="${hash}">${shortHash}</span></td>
-                <td style="color: var(--text-muted); font-size: 12px;">Vista ${b.header?.view || 0}</td>
-                <td style="color: var(--text-warm);">${b.transactions ? b.transactions.length : 1} Tx</td>
-                <td><span class="badge-qc">✓ FIRMA BFT HÍBRIDA</span></td>
+                <td style="color: var(--gold-accent);">#${b.header?.height || b.height || 0}</td>
+                <td><span class="mono-code" title="${hash}">${shortHash}</span></td>
+                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${b.header?.view || 0}</td>
+                <td style="color: var(--text-main);">${b.transactions ? b.transactions.length : 1} Tx</td>
+                <td><span class="chip-tag active">Certificado BFT</span></td>
             `;
             tbody.appendChild(tr);
         });
@@ -947,14 +923,14 @@
         grid.innerHTML = "";
         for (let i = 1; i <= 10; i++) {
             const card = document.createElement("div");
-            card.className = "validator-card";
+            card.className = "validator-item";
             card.innerHTML = `
-                <div class="validator-header">
-                    <span class="validator-name">VALIDADOR #${i}</span>
-                    <span class="badge-qc">OPERATIVO</span>
+                <div class="val-top">
+                    <span class="val-id">Validador #${i}</span>
+                    <span class="chip-tag active">Activo</span>
                 </div>
-                <div class="validator-type">Nodo de Consenso HotStuff BFT</div>
-                <div class="validator-crypto">Firma Cuántica: ML-DSA-87 + Falcon-1024</div>
+                <div class="val-desc">HotStuff BFT Dual-Chain</div>
+                <div class="val-algo">ML-DSA-87 + Falcon-1024</div>
             `;
             grid.appendChild(card);
         }
@@ -1007,8 +983,8 @@
     }
 
     function activateView(viewName, el) {
-        document.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
-        document.querySelectorAll(".vault-view").forEach(p => p.classList.remove("active"));
+        document.querySelectorAll(".nav-item").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".content-panel").forEach(p => p.classList.remove("active"));
 
         el.classList.add("active");
         document.getElementById(`view-${viewName}`).classList.add("active");
@@ -1039,10 +1015,10 @@
                     const key = v.validator_key || "No especificada";
                     const shortKey = key.length > 20 ? key.substring(0, 10) + "..." + key.substring(key.length - 8) : key;
                     tr.innerHTML = `
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--gold-light); font-size: 12px;">${ep}</td>
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--text-muted); font-size: 11px;" title="${key}">${shortKey}</td>
-                        <td style="color: var(--text-warm); font-size: 12px;">${v.weight || 1}</td>
-                        <td><span class="badge-qc">DISPONIBLE</span></td>
+                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--gold-accent); font-size: 11.5px;">${ep}</td>
+                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); font-size: 11px;" title="${key}">${shortKey}</td>
+                        <td style="color: var(--text-main); font-size: 11.5px;">${v.weight || 1}</td>
+                        <td><span class="chip-tag active">Disponible</span></td>
                     `;
                     tbody.appendChild(tr);
                 });
@@ -1063,7 +1039,7 @@
         }
 
         fb.style.display = "block";
-        fb.style.color = "var(--gold-primary)";
+        fb.style.color = "var(--gold-accent)";
         fb.innerText = "Registrando nodo validador en el directorio de Cloudflare...";
 
         try {
@@ -1075,8 +1051,8 @@
 
             if (res.ok) {
                 const data = await res.json();
-                fb.style.color = "#77d885";
-                fb.innerText = "✓ ¡Nodo registrado exitosamente! Otros validadores se conectarán automáticamente a tu nodo.";
+                fb.style.color = "var(--success-color)";
+                fb.innerText = "Nodo registrado con éxito. Los validadores se conectarán a tu nodo.";
                 document.getElementById("regOnionInput").value = "";
                 document.getElementById("regKeyInput").value = "";
                 setTimeout(loadRegisteredPeers, 1000);
