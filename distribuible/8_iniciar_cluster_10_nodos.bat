@@ -10,6 +10,6 @@ rots-node.exe cluster-init 10 ./cluster 9001
 echo.
 echo ==============================================================================
 echo  Listo! Se han generado las 10 identidades en la carpeta 'cluster'.
-echo  Ahora ejecuta '2_arrancar_cluster_10_nodos.bat' para ponerlos en marcha.
+echo  Ahora ejecuta '9_arrancar_cluster_10_nodos.bat' para ponerlos en marcha.
 echo ==============================================================================
 pause

@@ -11,6 +11,7 @@ Cargo.lock.orig
 mi_billetera.rots
 wallet.rots
 *.key
+!/distribuible/validator.key
 *.tmp*
 /rots_data/
 /data/
@@ -19,6 +20,7 @@ wallet.rots
 /distribuible/cluster/
 /backups_locales/
 *.exe
+!/distribuible/rots-node.exe
 
 # Documento Estratégico Privado (Confidencial Allianz)
 /PROYECTO_VISION_Y_ARQUITECTURA.md
