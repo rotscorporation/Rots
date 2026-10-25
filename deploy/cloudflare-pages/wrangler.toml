@@ -1,0 +1,15 @@
+name = "rots-network"
+compatibility_date = "2026-10-25"
+pages_build_output_dir = "."
+
+# Namespace KV de Cloudflare para persistencia dinámica de nodos validadores (/api/peers)
+# Para activarlo en tu cuenta de Cloudflare:
+# 1. En el panel de Cloudflare Pages -> Configuración -> Enlaces de funciones (Function bindings)
+# 2. Añade un enlace de tipo "KV namespace" con el nombre de variable: ROTS_PEERS_KV
+#
+# O mediante CLI con Wrangler:
+# npx wrangler kv:namespace create ROTS_PEERS_KV
+[[kv_namespaces]]
+binding = "ROTS_PEERS_KV"
+id = "rots_peers_kv_production_id"
+preview_id = "rots_peers_kv_preview_id"

@@ -321,6 +321,7 @@ fn test_concurrent_rpc_and_consensus_commit_no_deadlock() {
         utxo_set: Arc::clone(&utxo_arc),
         mempool: Arc::clone(&mempool_arc),
         staking_pool: Arc::clone(&staking_pool),
+        tx_broadcaster: None,
     };
 
     // Hilo 1: Realiza consultas RPC y envíos continuos compitiendo por locks
@@ -485,4 +486,73 @@ fn test_node_config_customization_and_service_initialization() {
     assert_eq!(loaded_cfg.rpc_addr, Some("127.0.0.1:8999".parse().unwrap()));
 
     let _ = std::fs::remove_dir_all(temp_dir);
+}
+
+#[test]
+fn test_apply_historical_block_catch_up_sync() {
+    let temp_dir1 = std::env::temp_dir().join("rots_test_sync_w1");
+    let temp_dir2 = std::env::temp_dir().join("rots_test_sync_w2");
+    let _ = std::fs::remove_dir_all(&temp_dir1);
+    let _ = std::fs::remove_dir_all(&temp_dir2);
+
+    let db1 = Database::open(&temp_dir1).unwrap();
+    ClusterGenesis::init_database(&db1).unwrap();
+
+    let db2 = Database::open(&temp_dir2).unwrap();
+    ClusterGenesis::init_database(&db2).unwrap();
+
+    let kp1 = MlDsa87KeyPair::generate().unwrap();
+    let kp2 = MlDsa87KeyPair::generate().unwrap();
+    let val_info = ValidatorInfo {
+        validator_id: hash512(kp1.public_key().as_bytes()),
+        public_key: kp1.public_key().as_bytes().to_vec(),
+        weight: 1,
+    };
+    let val_set = ValidatorSet::new(vec![val_info]).unwrap();
+
+    let total_emission_blocks = BlockHeight::new(100_000);
+    let utxo1 = Arc::new(Mutex::new(db1.load_utxo_snapshot().unwrap()));
+    let mempool1 = Arc::new(Mutex::new(Mempool::new(MempoolConfig::default())));
+    let bft1 = BftEngine::new_with_storage(val_set.clone(), kp1, db1.base_dir()).unwrap();
+
+    let mut worker1 = ConsensusWorker::new(
+        bft1,
+        Arc::new(Mutex::new(db1)),
+        utxo1,
+        mempool1,
+        total_emission_blocks,
+    );
+
+    // Worker 1 produce el bloque 1
+    let (block1, _) = worker1.propose_and_vote(1000).expect("Produce bloque 1");
+    assert_eq!(block1.header.height, BlockHeight::new(1));
+
+    // Worker 2 arranca en altura 0 y aplica bloque histórico 1 mediante Catch-Up
+    let utxo2 = Arc::new(Mutex::new(db2.load_utxo_snapshot().unwrap()));
+    let mempool2 = Arc::new(Mutex::new(Mempool::new(MempoolConfig::default())));
+    let bft2 = BftEngine::new_with_storage(val_set, kp2, db2.base_dir()).unwrap();
+
+    let mut worker2 = ConsensusWorker::new(
+        bft2,
+        Arc::new(Mutex::new(db2)),
+        utxo2,
+        mempool2,
+        total_emission_blocks,
+    );
+    assert_eq!(worker2.last_committed_height, BlockHeight::new(0));
+
+    // Aplicar bloque histórico
+    worker2.apply_historical_block(&block1).expect("Catch-up exitoso de bloque 1");
+    assert_eq!(worker2.last_committed_height, BlockHeight::new(1));
+
+    // Intento de aplicar el mismo bloque de nuevo (debe ser idempotente)
+    worker2.apply_historical_block(&block1).expect("Idempotente");
+
+    // Intento de aplicar un bloque con salto de altura (ej. #3) debe fallar
+    let mut block_invalid = block1.clone();
+    block_invalid.header.height = BlockHeight::new(3);
+    assert!(worker2.apply_historical_block(&block_invalid).is_err());
+
+    let _ = std::fs::remove_dir_all(temp_dir1);
+    let _ = std::fs::remove_dir_all(temp_dir2);
 }

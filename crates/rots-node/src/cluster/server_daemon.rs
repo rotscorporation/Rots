@@ -124,6 +124,37 @@ impl ServerDaemon {
             }
         });
 
+        // 5b. Intento de provisión autónoma de Servicio Oculto Tor v3 vía puerto de control 9051
+        let onion_key_path = config.data_dir.join("onion_service.key");
+        let saved_onion_key = if onion_key_path.exists() {
+            std::fs::read_to_string(&onion_key_path).ok()
+        } else {
+            None
+        };
+        let tor_control_addr = std::env::var("TOR_CONTROL_ADDR")
+            .unwrap_or_else(|_| rots_network::DEFAULT_TOR_CONTROL_PORT.to_string());
+
+        let p2p_target = config.listen_addr;
+        let virtual_p2p_port = config.listen_addr.port();
+
+        match rots_network::TorControlClient::setup_hidden_service(
+            &tor_control_addr,
+            None,
+            saved_onion_key.as_deref().map(|s| s.trim()),
+            virtual_p2p_port,
+            p2p_target,
+        ).await {
+            Ok(onion_info) => {
+                println!("  ★ Tor Onion v3:      {}:{}", onion_info.onion_address, onion_info.virtual_port);
+                if !onion_info.private_key.is_empty() {
+                    let _ = std::fs::write(&onion_key_path, &onion_info.private_key);
+                }
+            }
+            Err(_) => {
+                println!("  • Tor Control (9051):Inactivo o no detectado (nodo operando en modo P2P/Tor saliente)");
+            }
+        }
+
         // 6. Conectar a los peers configurados y descubiertos (soporta IP directa, DNS y servicios Tor .onion)
         for peer in &initial_peers {
             let _ = net_handle.connect_endpoint(peer.clone()).await;
@@ -178,12 +209,23 @@ impl ServerDaemon {
 
         // 7. Si se configuró servidor RPC, iniciarlo en segundo plano
         if let Some(rpc_addr) = config.rpc_addr {
+            let net_broadcaster = net_handle.clone();
+            let tx_broadcaster: rots_rpc::TxBroadcaster = Arc::new(move |tx| {
+                let net = net_broadcaster.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = net.broadcast_tx(tx).await {
+                        eprintln!("[GossipTx Broadcast] Error al difundir transacción: {}", e);
+                    }
+                });
+            });
+
             let rpc_ctx = RpcContext {
                 chain_id: "rots-mainnet-1".into(),
                 db: Arc::clone(&db_arc),
                 utxo_set: Arc::clone(&utxo_arc),
                 mempool: Arc::clone(&mempool_arc),
                 staking_pool: Arc::clone(&staking_pool),
+                tx_broadcaster: Some(tx_broadcaster),
             };
             let rpc_server = RpcServer::new(rpc_addr, rpc_ctx);
             let rpc_running = Arc::clone(&is_running);

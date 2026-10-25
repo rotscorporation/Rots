@@ -12,6 +12,9 @@ use rots_utxo::UtxoSet;
 
 use super::types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 
+/// Tipo de función callback para difundir transacciones a la red P2P tras ser aceptadas por RPC.
+pub type TxBroadcaster = Arc<dyn Fn(rots_tx::Transaction) + Send + Sync>;
+
 /// Estado compartido accesible para el servidor RPC.
 #[derive(Clone)]
 pub struct RpcContext {
@@ -20,6 +23,7 @@ pub struct RpcContext {
     pub utxo_set: Arc<Mutex<UtxoSet>>,
     pub mempool: Arc<Mutex<Mempool>>,
     pub staking_pool: Arc<Mutex<StakingPool>>,
+    pub tx_broadcaster: Option<TxBroadcaster>,
 }
 
 /// Ejecutor de métodos JSON-RPC.
@@ -269,8 +273,14 @@ impl RpcDispatcher {
                 let utxo = ctx.utxo_set.lock().unwrap();
                 let mut mempool = ctx.mempool.lock().unwrap();
 
+                let tx_clone = tx.clone();
                 match mempool.insert(tx, &utxo, height, now) {
-                    Ok(_) => JsonRpcResponse::success(req.id, format!("\"{}\"", tx_id)),
+                    Ok(_) => {
+                        if let Some(ref broadcaster) = ctx.tx_broadcaster {
+                            broadcaster(tx_clone);
+                        }
+                        JsonRpcResponse::success(req.id, format!("\"{}\"", tx_id))
+                    }
                     Err(e) => JsonRpcResponse::error(
                         req.id,
                         JsonRpcError::internal_error(&format!("Mempool rechazada: {}", e)),

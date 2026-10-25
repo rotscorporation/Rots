@@ -57,6 +57,7 @@ fn setup_test_context() -> RpcContext {
         utxo_set: Arc::new(std::sync::Mutex::new(utxo_set)),
         mempool: Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default()))),
         staking_pool: Arc::new(std::sync::Mutex::new(staking_pool)),
+        tx_broadcaster: None,
     }
 }
 
@@ -264,4 +265,50 @@ fn hex_encode(bytes: &[u8]) -> String {
         s.push_str(&format!("{:02x}", b));
     }
     s
+}
+
+#[test]
+fn test_tx_broadcaster_invoked_on_send_raw_transaction() {
+    let mut ctx = setup_test_context();
+    let broadcasted_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let b_count = Arc::clone(&broadcasted_count);
+
+    ctx.tx_broadcaster = Some(Arc::new(move |_tx| {
+        b_count.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let kp = rots_crypto_pqc::MlDsa87KeyPair::generate().unwrap();
+    let addr = hash512(kp.public_key().as_bytes());
+    let op = rots_tx::OutPoint::new(hash512(b"funded_seed"), 0);
+    let entry = rots_utxo::UtxoEntry::new_regular(
+        rots_tx::TxOutput::new(Amount::from_tokens(10).unwrap(), addr),
+        rots_types::BlockHeight::new(0),
+    );
+    ctx.utxo_set.lock().unwrap().add_utxo(op, entry).unwrap();
+
+    let mut tx = rots_tx::Transaction::new(
+        1,
+        vec![rots_tx::TxInput::new(op, vec![], kp.public_key().as_bytes().to_vec())],
+        vec![rots_tx::TxOutput::new(Amount::from_tokens(9).unwrap(), hash512(b"recipient"))],
+        rots_types::BlockHeight::new(0),
+    )
+    .unwrap();
+
+    let sighash = tx.sighash(0).unwrap();
+    let sig = kp.sign(sighash.as_bytes()).unwrap();
+    tx.inputs[0].signature = sig.as_bytes().to_vec();
+
+    let encoded_bytes = rots_storage::StorageCodec::encode_transaction(&tx);
+    let hex_tx = hex_encode(&encoded_bytes);
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_sendRawTransaction".into(),
+        params: vec![hex_tx],
+        id: 42,
+    };
+
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    assert!(resp.result.is_some(), "Error en respuesta: {:?}", resp.error);
+    assert_eq!(broadcasted_count.load(Ordering::SeqCst), 1);
 }

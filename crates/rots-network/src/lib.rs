@@ -27,4 +27,4 @@ pub use service::{
     NetworkCommand, NetworkConfig, NetworkEvent, NetworkHandle, NetworkServer,
     NETWORK_PROTOCOL_VERSION,
 };
-pub use transport::FramedConnection;
+pub use transport::{FramedConnection, OnionServiceInfo, PeerConnector, TorControlClient, DEFAULT_TOR_CONTROL_PORT};

@@ -859,6 +859,7 @@ version = "0.1.0"
 dependencies = [
  "rots-consensus-types",
  "rots-crypto-hash",
+ "rots-crypto-pqc",
  "rots-mempool",
  "rots-staking",
  "rots-storage",

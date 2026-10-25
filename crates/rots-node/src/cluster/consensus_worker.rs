@@ -413,6 +413,77 @@ impl ConsensusWorker {
         }
         Ok(())
     }
+
+    /// Aplica y persiste un bloque histórico validado durante la sincronización rápida (Catch-Up).
+    pub fn apply_historical_block(&mut self, block: &Block) -> Result<(), String> {
+        if block.header.height <= self.last_committed_height {
+            return Ok(()); // Ya aplicado
+        }
+        let expected_height = BlockHeight::from(self.last_committed_height.as_u64() + 1);
+        if block.header.height != expected_height {
+            return Err(format!(
+                "Bloque fuera de secuencia: esperado {}, recibido {}",
+                expected_height,
+                block.header.height
+            ));
+        }
+
+        // 1. Validar y aplicar al conjunto UTXO
+        let utxo_snapshot = {
+            let mut utxo_set = self.utxo_set.lock().unwrap();
+            BlockApplicator::apply_block(
+                &mut utxo_set,
+                block.coinbase(),
+                block.regular_transactions(),
+                block.header.height,
+                self.total_emission_blocks,
+            )
+            .map_err(|e| format!("Fallo al aplicar bloque histórico {}: {}", block.header.height, e))?;
+            utxo_set.clone()
+        };
+
+        // 2. Remover transacciones minadas de la mempool
+        {
+            let mut mempool = self.mempool.lock().unwrap();
+            for tx in block.regular_transactions() {
+                mempool.remove(&tx.tx_id());
+            }
+        }
+
+        // 3. Persistir bloque en disco, guardar instantánea UTXO y actualizar metadatos
+        {
+            let db = self.db.lock().unwrap();
+            db.put_block(block)
+                .map_err(|e| format!("Fallo al persistir bloque histórico en disco: {}", e))?;
+
+            db.save_utxo_snapshot(&utxo_snapshot)
+                .map_err(|e| format!("Fallo al guardar instantánea UTXO: {}", e))?;
+
+            let genesis_hash = db
+                .load_metadata()
+                .ok()
+                .flatten()
+                .map(|m| m.genesis_hash)
+                .unwrap_or(Hash512::ZERO);
+
+            let meta = ChainMetadata {
+                genesis_hash,
+                highest_height: block.header.height,
+                highest_view: block.header.view,
+                highest_qc: block.header.justify_qc.clone(),
+            };
+            db.save_metadata(&meta)
+                .map_err(|e| format!("Fallo al actualizar metadatos tras sincronización: {}", e))?;
+        }
+
+        self.last_committed_height = block.header.height;
+        if block.header.justify_qc.view > self.engine.state.highest_qc.view {
+            self.engine.state.highest_qc = block.header.justify_qc.clone();
+            self.engine.pacemaker.advance_to(block.header.justify_qc.view.next());
+        }
+
+        Ok(())
+    }
 }
 
 pub type SharedConsensusWorker = Arc<Mutex<ConsensusWorker>>;

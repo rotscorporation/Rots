@@ -7,7 +7,7 @@ pub mod server;
 pub mod types;
 
 pub use http::HttpProcessor;
-pub use methods::{RpcContext, RpcDispatcher};
+pub use methods::{RpcContext, RpcDispatcher, TxBroadcaster};
 pub use parser::JsonRpcParser;
 pub use server::{RpcServer, MAX_HEADERS_SIZE, MAX_REQUEST_SIZE, READ_TIMEOUT};
 pub use types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};

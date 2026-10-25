@@ -193,3 +193,51 @@ async fn test_max_peers_limit_enforcement() {
     let second_event = timeout(Duration::from_millis(600), event_rx_server.recv()).await;
     assert!(second_event.is_err(), "El servidor no debe aceptar más conexiones al alcanzar max_peers");
 }
+
+#[tokio::test]
+async fn test_tor_control_add_onion_negotiation() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // Crear servidor simulador de puerto de control de Tor (9051)
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        // 1. Recibir AUTHENTICATE ""
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("AUTHENTICATE"));
+        write_half.write_all(b"250 OK\r\n").await.unwrap();
+
+        // 2. Recibir ADD_ONION
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("ADD_ONION"));
+
+        let resp = b"250-ServiceID=rotsval2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n250-PrivateKey=ED25519-V3:mock_secret_key_bytes_1234567890\r\n250 OK\r\n";
+        write_half.write_all(resp).await.unwrap();
+    });
+
+    let target: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+    let info = rots_network::TorControlClient::setup_hidden_service(
+        &control_addr.to_string(),
+        None,
+        None,
+        9001,
+        target,
+    )
+    .await
+    .expect("setup_hidden_service exitoso");
+
+    assert_eq!(
+        info.onion_address,
+        "rotsval2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion"
+    );
+    assert_eq!(info.private_key, "ED25519-V3:mock_secret_key_bytes_1234567890");
+    assert_eq!(info.virtual_port, 9001);
+    assert_eq!(info.local_target, target);
+}
