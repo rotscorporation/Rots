@@ -52,6 +52,10 @@ a tu servidor JSON-RPC local (http://127.0.0.1:8545) mostrando tu estado en vivo
   • rots.conf:
     Archivo de configuración del nodo (puertos, tiempos de bloque y semillas).
 
+  • committee.txt:
+    Lista del comité de validadores BFT. Se auto-genera automáticamente
+    con tu propia clave para minar en solitario (quórum 1/1).
+
   • ./data/onion_service.key:
     Contiene la clave de tu dirección .onion privada para mantener siempre
     el mismo identificador en la red Tor.

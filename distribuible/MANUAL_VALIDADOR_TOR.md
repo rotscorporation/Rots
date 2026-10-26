@@ -33,7 +33,7 @@ flowchart TD
 - **Memoria RAM:** Mínimo 2 GB (Recomendado 4 GB).
 - **Almacenamiento:** Mínimo 1 GB de espacio libre para la base de datos crash-safe.
 - **Conectividad:** Conexión a Internet estándar. **No se requiere abrir puertos en el router (NAT)** ni poseer una dirección IP pública fija, ya que Tor establece túneles bidireccionales cifrados de extremo a extremo.
-- **Tor:** Se recomienda tener instalado **Tor Browser** (descargable libremente desde [torproject.org](https://www.torproject.org/download/)).
+- **Tor:** Se recomienda tener instalado **Tor Browser** (descargable libremente desde [torproject.org](https://www.torproject.org/download/)). El script de inicio lo detecta y abre automáticamente.
 
 ---
 
@@ -41,52 +41,65 @@ flowchart TD
 
 | Archivo / Carpeta | Propósito |
 | :--- | :--- |
-| `rots-node.exe` | Binario de producción del nodo compilado en Rust nativo. |
-| `1_iniciar_nodo_validador.bat` | Script principal para levantar el nodo y Tor automáticamente. |
-| `2_crear_billetera.bat` | Crea una nueva billetera criptográfica local post-cuántica. |
-| `3_consultar_saldo.bat` | Consulta tu saldo de monedas Rots en la base de datos local / RPC. |
-| `4_transferir_tokens.bat` | Envía transacciones con pruebas de rango y firmas seguras. |
+| `rots-node.exe` | Binario de producción del nodo compilado en Rust nativo optimizado. |
+| `1_iniciar_nodo_validador.bat` | Script principal para verificar Tor, provisionar el servicio `.onion` e iniciar el nodo. |
+| `2_crear_billetera.bat` | Crea una nueva billetera criptográfica local post-cuántica desde consola. |
+| `3_consultar_saldo.bat` | Consulta tu saldo de monedas Rots en el conjunto UTXO confirmado. |
+| `4_transferir_tokens.bat` | Envía transacciones firmadas con ML-DSA-87 + Falcon-1024 vía CLI. |
 | `5_ver_curva_monetaria.bat` | Tabla técnica de la curva de emisión y política monetaria 2027-2050. |
 | `7_conectar_con_tor.bat` | Diagnóstico interactivo del estado de los puertos Tor y consenso. |
-| `rots.conf` | Archivo de configuración general (tiempos de bloque, semillas y puertos). |
-| `validator.key` | Clave privada maestra de tu nodo validador. **¡Mantener en secreto!** |
-| `committee_soberano.txt` | Lista de validadores autorizados para minado local (quórum 1/1). |
-| `committee.txt` | Lista de validadores autorizados para consenso multi-nodo distribuido. |
-| `data/` | Directorio con la base de datos de bloques, estado UTXO y clave del servicio `.onion`. |
+| `rots.conf` | Archivo de configuración general (puertos, tiempos de bloque y semillas). |
+| `validator.key` | Clave privada maestra de tu nodo validador. **¡Mantener en secreto absoluto!** |
+| `committee.txt` | Lista única del comité BFT (se auto-inicializa para minado soberano 1/1). |
+| `data/` | Base de datos de bloques, estado UTXO y clave privada del servicio `.onion`. |
+| `LEEME_PRIMERO.txt` | Guía rápida en texto plano de 1 paso para usuarios novatos. |
 
 ---
 
-## 5. Modos de Operación
+## 5. Gestión Ágil del Comité de Validadores (`committee.txt`)
 
-### Modo 1: Minado y Validación Soberana Individual (Predeterminado)
-- **Configuración:** `committee_file = ./committee_soberano.txt` en `rots.conf`.
-- **Comportamiento:** Tu nodo opera como único sellador autorizado (quórum 1/1). Cada 5 segundos genera y valida un bloque, acumulando las recompensas de emisión de acuerdo con la curva monetaria preestablecida.
+Rots unifica la administración del consenso en un único archivo: **`committee.txt`**.
+
+### Modo 1: Minado Soberano Individual (Predeterminado)
+- Si `committee.txt` no existe o está vacío, el nodo **se auto-agrega a sí mismo con peso 1** al arrancar.
+- Tu nodo opera como único sellador autorizado (**Quórum 1/1**). Cada 5 segundos forja y valida un bloque, acumulando las recompensas de emisión de forma autónoma.
 
 ### Modo 2: Red Distribuida Global de Múltiples Validadores
-- **Configuración:** `committee_file = ./committee.txt` en `rots.conf`.
-- **Comportamiento:** Los validadores intercambian votos y propuestas de bloques cifradas a través de la red Tor.
-- **Quórum BFT:** Requiere estrictamente más de dos tercios (> 2/3) de los votos del comité activo para consolidar cada bloque:
-  - 1 validador: 1 voto necesario.
-  - 4 validadores: 3 votos necesarios (tolera 1 nodo desconectado o malicioso).
-  - 10 validadores: 7 votos necesarios (tolera 3 nodos caídos simultáneos).
+- Para incorporar a un amigo o colega al comité, **únicamente pegas su clave pública en una nueva línea** dentro de `committee.txt`:
+  ```text
+  # Validador 1 (Tu nodo)
+  <tu_clave_publica_hex>
+
+  # Validador 2 (Amigo)
+  <clave_publica_de_tu_amigo_hex>
+  ```
+- **Quórum BFT Dinámico:** El protocolo calcula automáticamente el umbral (> 2/3 de votos):
+  - 1 validador: 1 voto necesario (100%).
+  - 2 validadores: 2 votos necesarios.
+  - 4 validadores: 3 votos necesarios (tolera 1 nodo caído).
+  - 10 validadores: 7 votos necesarios (tolera 3 caídas simultáneas).
 
 ---
 
-## 6. Integración con la App Visual en Cloudflare
+## 6. Billetera Web y Aplicación Remota (Cloudflare Pages)
 
-La aplicación web alojada en **Cloudflare Pages** ([rots-network.pages.dev](https://rots-network.pages.dev)) ofrece:
-1. **Billetera en tiempo real:** Visualización de saldo, creación de direcciones y envío de fondos.
-2. **Explorador de bloques:** Búsqueda por altura o hash criptográfico, visor detallado de transacciones y comisiones.
-3. **Directorio de Validadores:** Mapa y listado dinámico de los nodos activos en la red Tor conectados a la semilla.
+Puedes acceder a la red desde cualquier dispositivo (PC, tablet o smartphone) ingresando a:  
+👉 **[https://rots-network.pages.dev](https://rots-network.pages.dev)**
 
-La aplicación web utiliza encabezados de red privada (`Access-Control-Allow-Private-Network`) para comunicarse de forma segura desde el navegador HTTPS hacia tu nodo local en `http://127.0.0.1:8545`.
+### Funcionalidades Web Integradas:
+1. **Billetera Web Descentralizada (Web3 PQC):**
+   - **Desbloquear:** Ingresas tu Dirección pública (128 hex chars), tu Contraseña y tu Clave Encriptada. El navegador descifra la clave privada en memoria mediante Web Crypto (**PBKDF2 SHA-512 + AES-GCM 256**).
+   - **Crear Billetera:** Genera un par de claves post-cuánticas directamente en el navegador con opción de descargar tu respaldo `.json`.
+   - **Transferencias Remotas:** Puedes enviar transferencias sin tener la consola abierta; la página firma la transacción y la difunde mediante el gateway global de Cloudflare (`/api/tx`).
+2. **Explorador en Tiempo Real:** Visualización de bloques forjados, transacciones y emisión monetaria.
+3. **Directorio P2P:** Lista en vivo de los nodos validadores activos sobre la red Tor.
 
 ---
 
 ## 7. Preguntas Frecuentes y Diagnóstico
 
 ### ¿Por qué aparece `Tor Control: Inactivo`?
-Ocurre si Tor Browser no está instalado o fue cerrado. El nodo continuará funcionando en modo P2P directo por IP, pero para obtener anonimato y dirección `.onion`, abre Tor Browser o deja que `1_iniciar_nodo_validador.bat` lo inicie por ti.
+Ocurre si Tor Browser no está instalado o fue cerrado. El script `1_iniciar_nodo_validador.bat` intenta abrirlo automáticamente en segundo plano. Si no lo tienes, descárgalo libremente desde [torproject.org](https://www.torproject.org/download/).
 
 ### ¿Puedo cambiar de equipo sin perder mi dirección `.onion`?
 Sí. Copia el archivo `data/onion_service.key` a tu nueva computadora dentro de la carpeta `data/`. Tor restaurará exactamente la misma dirección `.onion`.
