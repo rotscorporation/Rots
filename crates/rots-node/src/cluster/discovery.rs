@@ -127,6 +127,33 @@ impl PeerDiscovery {
             ep
         }
     }
+
+    /// Registra el endpoint (.onion o IP) de este nodo en el directorio central de Cloudflare.
+    pub fn register_peer(
+        url: &str,
+        onion: &str,
+        validator_key: Option<&str>,
+        weight: u64,
+    ) -> Result<(), String> {
+        let payload = serde_json::json!({
+            "onion": onion,
+            "validator_key": validator_key.unwrap_or(""),
+            "weight": weight
+        });
+
+        let response = ureq::post(url)
+            .timeout(Duration::from_secs(10))
+            .set("User-Agent", "Rots-Node-Discovery/1.0")
+            .set("Content-Type", "application/json")
+            .send_json(payload)
+            .map_err(|e| format!("Fallo en petición POST de registro a {}: {}", url, e))?;
+
+        if response.status() >= 200 && response.status() < 300 {
+            Ok(())
+        } else {
+            Err(format!("Error HTTP al registrar nodo (código {})", response.status()))
+        }
+    }
 }
 
 #[cfg(test)]

@@ -21,28 +21,25 @@ echo.
 echo ==============================================================================
 echo COMO CONECTARTE A OTROS VALIDADORES POR TOR (.ONION):
 echo ==============================================================================
-echo 1. Obtener la direccion .onion de tu nodo:
-echo    - En Linux (VPS o PC): ejecuta 'sudo bash deploy/tor/configurar_tor.sh'
-echo      El script crea tu HiddenService y te da tu direccion:
-echo      Ejemplo: rotsval1abcdef...xyz.onion
+echo 1. PROVISION 100%% AUTOMATICA:
+echo    - Ya no necesitas configurar archivos 'torrc' ni rutas complejas.
+echo    - Solo ten Tor Browser abierto (o ejecuta 1_iniciar_nodo_validador.bat).
+echo    - Tu nodo detecta la cookie de Tor, genera su direccion .onion v3
+echo      y la registra automaticamente en la semilla Cloudflare.
 echo.
-echo    - En Windows: En el archivo 'torrc' de tu instalacion de Tor, agrega:
-echo        SOCKSPort 127.0.0.1:9050
-echo        HiddenServiceDir C:\tor\rots_service\
-echo        HiddenServiceVersion 3
-echo        HiddenServicePort 9001 127.0.0.1:9001
-echo        HiddenServicePort 8545 127.0.0.1:8545
-echo      Al reiniciar Tor, tu direccion aparecera en 'C:\tor\rots_service\hostname'.
+echo 2. DESCUBRIMIENTO AUTOMATICO DE PEERS:
+echo    - En 'rots.conf', la opcion 'discovery_url' sincroniza a todos los
+echo      validadores activos cada 60 segundos sin intervencion manual.
+echo    - Para ver la red en tiempo real, abre https://rots-network.pages.dev
 echo.
-echo 2. Agregar los peers en 'rots.conf':
-echo    Abre 'rots.conf' y pon las direcciones de los otros validadores:
+echo 3. CONEXION MANUAL (OPCIONAL):
+echo    Si deseas conectar directamente con un amigo sin usar Cloudflare:
 echo      peer = rotsval2abcdefghijklmnopqrstuvwxyz0123456789.onion:9001
-echo      peer = rotsval3abcdefghijklmnopqrstuvwxyz0123456789.onion:9001
 echo.
-echo 3. Sincronizar el comite en 'committee.txt':
-echo    Cada validador copia su clave publica (de 'validator.key') y la anota
-echo    en 'committee.txt' de todos los nodos.
-echo    - Con 1 validador: Quorum = 1 voto (minado individual soberano).
+echo 4. COMITE DE CONSENSO BFT:
+echo    - Minado Soberano (1 nodo): usa './committee_soberano.txt' (Quorum 1/1).
+echo    - Red Distribuida: comparte la clave publica de 'validator.key'
+echo      con los miembros del comite en './committee.txt'.
 echo    - Con 4 validadores: Quorum = 3 votos (tolera 1 nodo caido).
 echo    - Con 10 validadores: Quorum = 7 votos (tolera 3 nodos caidos).
 echo.

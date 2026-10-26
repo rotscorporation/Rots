@@ -23,11 +23,9 @@ export async function onRequestGet(context) {
         try {
             const stored = await env.ROTS_PEERS_KV.get("registered_validators", { type: "json" });
             if (stored && Array.isArray(stored) && stored.length > 0) {
-                // Combinar sin duplicados
-                const map = new Map();
-                for (const v of defaultValidators) map.set(v.onion, v);
-                for (const v of stored) map.set(v.onion, v);
-                validators = Array.from(map.values());
+                // Filtrar nodos de ejemplo si hay validadores reales
+                const realValidators = stored.filter(v => !v.onion.startsWith("rotsval1775"));
+                validators = realValidators.length > 0 ? realValidators : stored;
             }
         } catch (e) {
             console.error("Error leyendo ROTS_PEERS_KV:", e);
@@ -92,6 +90,15 @@ export async function onRequestPost(context) {
             list.push(newEntry);
 
             await env.ROTS_PEERS_KV.put("registered_validators", JSON.stringify(list));
+
+            if (body.height !== undefined) {
+                const status = {
+                    height: Number(body.height) || 1,
+                    block_hash: body.block_hash || "",
+                    updated_at: new Date().toISOString()
+                };
+                await env.ROTS_PEERS_KV.put("latest_network_status", JSON.stringify(status));
+            }
         }
 
         return new Response(JSON.stringify({

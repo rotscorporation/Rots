@@ -56,34 +56,54 @@ impl CommitteeManager {
             }
 
             let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() < 3 {
+            if parts.is_empty() {
                 continue;
             }
 
-            let id_bytes = hex_decode(parts[0])
-                .map_err(|e| format!("ID de validador inválido en comité: {}", e))?;
-            if id_bytes.len() != 64 {
-                return Err("Longitud de ID de validador debe ser de 64 bytes (Hash512)".into());
-            }
-            let mut id_arr = [0u8; 64];
-            id_arr.copy_from_slice(&id_bytes);
-            let validator_id = Hash512::from_bytes(id_arr);
+            let (validator_id, weight, public_key) = if parts.len() == 1 {
+                // Formato ultra-simplificado (1 columna): solo la clave pública hex
+                let pk = hex_decode(parts[0])
+                    .map_err(|e| format!("Clave pública inválida en comité: {}", e))?;
+                let id = hash512(&pk);
+                (id, 1u64, pk)
+            } else if parts.len() == 2 {
+                // Formato simplificado (2 columnas): <peso> <clave_publica_hex>
+                let w: u64 = parts[0]
+                    .parse()
+                    .map_err(|e| format!("Peso de validador inválido '{}': {}", parts[0], e))?;
+                let pk = hex_decode(parts[1])
+                    .map_err(|e| format!("Clave pública inválida en comité: {}", e))?;
+                let id = hash512(&pk);
+                (id, w, pk)
+            } else {
+                // Formato canónico clásico (3 columnas): <hex_id> <peso> <hex_public_key>
+                let id_bytes = hex_decode(parts[0])
+                    .map_err(|e| format!("ID de validador inválido en comité: {}", e))?;
+                if id_bytes.len() != 64 {
+                    return Err("Longitud de ID de validador debe ser de 64 bytes (Hash512)".into());
+                }
+                let mut id_arr = [0u8; 64];
+                id_arr.copy_from_slice(&id_bytes);
+                let validator_id = Hash512::from_bytes(id_arr);
 
-            let weight: u64 = parts[1]
-                .parse()
-                .map_err(|e| format!("Peso de validador inválido '{}': {}", parts[1], e))?;
+                let weight: u64 = parts[1]
+                    .parse()
+                    .map_err(|e| format!("Peso de validador inválido '{}': {}", parts[1], e))?;
 
-            let public_key = hex_decode(parts[2])
-                .map_err(|e| format!("Clave pública de validador inválida en comité: {}", e))?;
+                let public_key = hex_decode(parts[2])
+                    .map_err(|e| format!("Clave pública de validador inválida en comité: {}", e))?;
 
-            // Verificamos que el ID coincida con el hash de la clave pública
-            let computed_id = hash512(&public_key);
-            if computed_id != validator_id {
-                return Err(format!(
-                    "Discrepancia en comité: ID {} no coincide con Hash(PK) {}",
-                    validator_id, computed_id
-                ));
-            }
+                // Verificamos que el ID coincida con el hash de la clave pública
+                let computed_id = hash512(&public_key);
+                if computed_id != validator_id {
+                    return Err(format!(
+                        "Discrepancia en comité: ID {} no coincide con Hash(PK) {}",
+                        validator_id, computed_id
+                    ));
+                }
+
+                (validator_id, weight, public_key)
+            };
 
             validators.push(ValidatorInfo {
                 validator_id,
@@ -97,5 +117,45 @@ impl CommitteeManager {
         }
 
         ValidatorSet::new(validators).map_err(|e| format!("Error al crear ValidatorSet: {}", e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_committee_formats_flexibility() {
+        let dummy_pk = vec![42u8; 32];
+        let dummy_pk_hex = hex_encode(&dummy_pk);
+        let computed_id = hash512(&dummy_pk);
+        let id_hex = hex_encode(computed_id.as_bytes());
+
+        let temp_dir = std::env::temp_dir();
+
+        // 1. Probar formato 1 columna: solo la clave pública
+        let path1 = temp_dir.join("test_comm_1.txt");
+        let content_1 = format!("# Comentario\n{}\n", dummy_pk_hex);
+        fs::write(&path1, content_1).unwrap();
+        let val_set1 = CommitteeManager::load_committee(&path1).unwrap();
+        assert_eq!(val_set1.total_weight(), 1);
+        assert_eq!(val_set1.validators()[0].validator_id, computed_id);
+        let _ = fs::remove_file(&path1);
+
+        // 2. Probar formato 2 columnas: <peso> <pk>
+        let path2 = temp_dir.join("test_comm_2.txt");
+        let content_2 = format!("5 {}\n", dummy_pk_hex);
+        fs::write(&path2, content_2).unwrap();
+        let val_set2 = CommitteeManager::load_committee(&path2).unwrap();
+        assert_eq!(val_set2.total_weight(), 5);
+        let _ = fs::remove_file(&path2);
+
+        // 3. Probar formato clásico 3 columnas: <id> <peso> <pk>
+        let path3 = temp_dir.join("test_comm_3.txt");
+        let content_3 = format!("{} 1 {}\n", id_hex, dummy_pk_hex);
+        fs::write(&path3, content_3).unwrap();
+        let val_set3 = CommitteeManager::load_committee(&path3).unwrap();
+        assert_eq!(val_set3.total_weight(), 1);
+        let _ = fs::remove_file(&path3);
     }
 }

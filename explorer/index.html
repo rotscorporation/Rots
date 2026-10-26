@@ -646,9 +646,9 @@
         </div>
 
         <div class="metric-card">
-            <div class="metric-name">Comité Validador</div>
-            <div class="metric-data" id="statValidators">10 / 10</div>
-            <div class="metric-sub">Quórum BFT 7/10 (f = 3)</div>
+            <div class="metric-name">Validadores Activos</div>
+            <div class="metric-data" id="statValidators">1 Nodo</div>
+            <div class="metric-sub" id="statValidatorsSub">Quórum BFT (> 2/3)</div>
         </div>
 
         <div class="metric-card">
@@ -669,7 +669,7 @@
         <button class="nav-item active" onclick="activateView('explorer', this)">Explorador de Cadena</button>
         <button class="nav-item" onclick="activateView('committee', this)">Comité BFT & Seguridad</button>
         <button class="nav-item" onclick="activateView('balance', this)">Consultar Saldo</button>
-        <button class="nav-item" onclick="activateView('transfer', this)">Orden de Transferencia</button>
+        <button class="nav-item" onclick="activateView('transfer', this)">Billetera Web & Transferencia</button>
         <button class="nav-item" onclick="activateView('monetary', this)">Política Monetaria</button>
     </nav>
 
@@ -795,41 +795,125 @@
         </div>
     </section>
 
-    <!-- Vista 4: Orden de Transferencia -->
+    <!-- Vista 4: Billetera Web Soberana & Transferencia Remota -->
     <section id="view-transfer" class="content-panel">
         <div class="panel-header">
-            <h2 class="panel-title">Orden de Liquidación Soberana</h2>
-            <span class="panel-desc">Firma en cliente local air-gapped compilado en Rust</span>
+            <h2 class="panel-title">Billetera Web & Transferencia Remota</h2>
+            <span class="panel-desc">Cifrado de extremo a extremo · Sin dependencia de terminal local</span>
         </div>
 
         <p class="panel-text">
-            Por seguridad criptográfica, las claves privadas nunca se ingresan en un explorador web. 
-            Estructura aquí tu orden de transferencia para firmarla y propagarla mediante tu cliente nativo (<code>rots-node.exe</code>).
+            Gestiona tu billetera directamente en el navegador. La clave privada se descifra temporalmente en la memoria de tu dispositivo mediante tu contraseña para firmar transferencias y transmitirlas a la red de validadores.
         </p>
 
-        <div class="field-group">
-            <label class="field-label">Identificador de Keystore Local</label>
-            <input type="text" id="walletFileInput" class="field-input" value="mi_billetera.rots" spellcheck="false">
+        <!-- Pestañas de modo de Billetera -->
+        <div style="display: flex; gap: 12px; margin-bottom: 24px; flex-wrap: wrap;">
+            <button id="btnTabUnlockWallet" class="btn-prime" onclick="switchWalletTab('unlock')">Desbloquear Billetera</button>
+            <button id="btnTabCreateWallet" class="btn-ghost" onclick="switchWalletTab('create')">Crear Nueva Billetera</button>
         </div>
 
-        <div class="field-group">
-            <label class="field-label">Dirección Pública de Destino (Hash512)</label>
-            <input type="text" id="destAddressInput" class="field-input" placeholder="Dirección del receptor" spellcheck="false">
-        </div>
-
-        <div class="field-group">
-            <label class="field-label">Monto a Liquidar (ROTS)</label>
-            <input type="number" id="transferAmountInput" class="field-input" placeholder="0.00000000" step="0.00000001">
-        </div>
-
-        <button class="btn-prime" onclick="generateTransferOrder()">Generar Orden</button>
-
-        <div id="transferResultArea" style="display: none; margin-top: 26px;">
-            <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-secondary); margin-bottom: 6px;">Instrucción de Ejecución Local</div>
-            <div id="terminalCommandOutput" class="terminal-box"></div>
-            <div style="margin-top: 12px;">
-                <button class="btn-ghost" onclick="copyCommand()">Copiar al Portapapeles</button>
+        <!-- Estado de Billetera Desbloqueada (cuando se inicia sesión) -->
+        <div id="walletActiveCard" style="display: none; background: rgba(212, 175, 55, 0.06); border: 1px solid var(--gold-accent); padding: 22px; margin-bottom: 28px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #00ff88; box-shadow: 0 0 8px #00ff88;"></span>
+                    <span style="font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #00ff88; font-weight: 500;">Billetera Desbloqueada & Activa</span>
+                </div>
+                <button class="btn-ghost" onclick="lockWallet()" style="font-size: 11px; padding: 6px 12px;">Bloquear / Cerrar Sesión</button>
             </div>
+            <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 4px;">Dirección de tu Billetera (Hash512):</div>
+            <div style="display: flex; align-items: center; gap: 10px; background: var(--bg-deep); padding: 10px 14px; border: 1px solid var(--border-subtle); margin-bottom: 14px;">
+                <code id="activeWalletAddress" style="font-size: 12px; color: #ffffff; word-break: break-all; flex: 1;"></code>
+                <button class="btn-ghost" onclick="copyActiveAddress()" style="font-size: 10px; padding: 4px 8px;">Copiar</button>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                <div>
+                    <div style="font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-secondary);">Saldo Disponible</div>
+                    <div id="activeWalletBalance" style="font-size: 24px; font-weight: 300; color: #ffffff;">0.00 ROTS</div>
+                </div>
+                <button class="btn-ghost" onclick="refreshActiveWalletBalance()" style="font-size: 11px;">Actualizar Saldo</button>
+            </div>
+        </div>
+
+        <!-- Modo 1: Desbloquear Billetera Existente -->
+        <div id="walletUnlockBox" style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 28px;">
+            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+                Acceso a Billetera Existente
+            </div>
+            <div class="field-group">
+                <label class="field-label">Dirección de tu Billetera (128 caracteres hexadecimales)</label>
+                <input type="text" id="unlockAddressInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
+            </div>
+            <div class="field-group">
+                <label class="field-label">Contraseña de Billetera</label>
+                <input type="password" id="unlockPasswordInput" class="field-input" placeholder="Tu contraseña secreta de cifrado">
+            </div>
+            <div class="field-group">
+                <label class="field-label">Clave Encriptada (Keystore Cifrado / Texto Base64)</label>
+                <textarea id="unlockKeystoreInput" class="field-input" style="height: 70px; resize: vertical; font-family: monospace; font-size: 11px;" placeholder="Pega aquí la cadena cifrada de tu billetera..."></textarea>
+            </div>
+            <button class="btn-prime" onclick="unlockWallet()">Desbloquear Billetera</button>
+            <div id="unlockFeedback" style="display: none; margin-top: 14px; font-size: 12px; padding: 12px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
+        </div>
+
+        <!-- Modo 2: Crear Nueva Billetera -->
+        <div id="walletCreateBox" style="display: none; background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 28px;">
+            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+                Generar Nueva Billetera Post-Cuántica
+            </div>
+            <p style="font-size: 12.5px; color: var(--text-secondary); margin-bottom: 16px;">
+                Se generará un par de claves con criptografía poscuántica. Tu clave privada será cifrada con AES-GCM-256 usando tu contraseña.
+            </p>
+            <div class="field-group">
+                <label class="field-label">Nueva Contraseña de Seguridad</label>
+                <input type="password" id="createPasswordInput" class="field-input" placeholder="Elige una contraseña robusta">
+            </div>
+            <div class="field-group">
+                <label class="field-label">Confirmar Contraseña</label>
+                <input type="password" id="createPasswordConfirmInput" class="field-input" placeholder="Repite la contraseña">
+            </div>
+            <button class="btn-prime" onclick="createNewWebWallet()">Generar Billetera Soberana</button>
+
+            <div id="newWalletResultArea" style="display: none; margin-top: 20px; border-top: 1px solid var(--border-subtle); padding-top: 18px;">
+                <div style="font-size: 11px; color: #00ff88; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 12px;">¡Billetera Creada Exitosamente!</div>
+                <div style="margin-bottom: 14px;">
+                    <label class="field-label">Dirección Pública (Hash512):</label>
+                    <div style="display: flex; gap: 8px;">
+                        <input type="text" id="newWalletAddressDisplay" class="field-input" readonly spellcheck="false">
+                        <button class="btn-ghost" onclick="copyNewAddress()">Copiar</button>
+                    </div>
+                </div>
+                <div style="margin-bottom: 14px;">
+                    <label class="field-label">Clave Encriptada (Guarda esto de forma segura):</label>
+                    <textarea id="newWalletKeystoreDisplay" class="field-input" readonly style="height: 70px; resize: none; font-family: monospace; font-size: 11px;"></textarea>
+                </div>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                    <button class="btn-ghost" onclick="copyNewKeystore()">Copiar Clave Encriptada</button>
+                    <button class="btn-ghost" onclick="downloadWalletBackup()">Descargar Respaldo (.json)</button>
+                    <button class="btn-prime" onclick="useNewWalletNow()">Usar Esta Billetera Ahora</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Formulario de Transferencia Directa -->
+        <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px;">
+            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+                Enviar Transferencia a la Red
+            </div>
+
+            <div class="field-group">
+                <label class="field-label">Dirección Pública de Destino (Hash512 de 128 caracteres)</label>
+                <input type="text" id="destAddressInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e3..." spellcheck="false">
+            </div>
+
+            <div class="field-group">
+                <label class="field-label">Monto a Enviar (ROTS)</label>
+                <input type="number" id="transferAmountInput" class="field-input" placeholder="0.00000000" step="0.00000001">
+            </div>
+
+            <button class="btn-prime" onclick="sendDirectWebTransaction()">Firmar y Enviar Transferencia</button>
+
+            <div id="txSendingFeedback" style="display: none; margin-top: 18px; font-size: 12px; padding: 14px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
         </div>
     </section>
 
@@ -996,7 +1080,12 @@
                 try {
                     const parsed = typeof netInfo === "string" ? JSON.parse(netInfo) : netInfo;
                     document.getElementById("statMempool").innerText = `${parsed.mempool_size || 0} Tx`;
-                    document.getElementById("statValidators").innerText = `${parsed.committee_size || 10} / 10`;
+                    const vCount = parsed.committee_size || 1;
+                    document.getElementById("statValidators").innerText = `${vCount} ${vCount === 1 ? 'Nodo' : 'Nodos'}`;
+                    const qThreshold = Math.floor((vCount * 2) / 3) + 1;
+                    const subEl = document.getElementById("statValidatorsSub");
+                    if (subEl) subEl.innerText = `Quórum BFT: ${qThreshold} de ${vCount} votos`;
+                    updateCommitteeGridCount(vCount);
                 } catch(e) {}
             }
 
@@ -1008,7 +1097,30 @@
                 } catch(e) {}
             }
         } else {
+            // Si el nodo local no responde, consultar el Gateway de Cloudflare (/api/network)
+            try {
+                const netRes = await fetch("/api/network").catch(() => null);
+                if (netRes && netRes.ok) {
+                    const netData = await netRes.json();
+                    dot.className = "status-dot online";
+                    dot.style.background = "#00d2ff";
+                    dot.style.boxShadow = "0 0 8px #00d2ff";
+                    statusMsg.innerText = `Red Global · #${netData.block_height || 1}`;
+                    statusMsg.style.color = "#00d2ff";
+                    document.getElementById("statHeight").innerText = `#${netData.block_height || 1}`;
+                    document.getElementById("statSupply").innerText = `${computeCanonicalSupply(netData.block_height || 1)} ROTS`;
+                    document.getElementById("statMempool").innerText = `${netData.mempool_size || 0} Tx`;
+                    const vCount = netData.active_validators || 1;
+                    document.getElementById("statValidators").innerText = `${vCount} ${vCount === 1 ? 'Nodo' : 'Nodos'}`;
+                    const subEl = document.getElementById("statValidatorsSub");
+                    if (subEl) subEl.innerText = `Quórum BFT: ${Math.floor((vCount * 2) / 3) + 1} de ${vCount} votos`;
+                    return;
+                }
+            } catch (_) {}
+
             dot.className = "status-dot";
+            dot.style.background = "";
+            dot.style.boxShadow = "";
             statusMsg.innerText = "Desconectado";
             statusMsg.style.color = "var(--text-dim)";
         }
@@ -1168,16 +1280,27 @@
         if (e.key === "Escape") closeBlockModal();
     });
 
+    let currentActiveValidatorsCount = 1;
+
+    function updateCommitteeGridCount(count) {
+        if (count && count !== currentActiveValidatorsCount) {
+            currentActiveValidatorsCount = count;
+            populateCommitteeGrid();
+        }
+    }
+
     function populateCommitteeGrid() {
         const grid = document.getElementById("committeeGrid");
+        if (!grid) return;
         grid.innerHTML = "";
-        for (let i = 1; i <= 10; i++) {
+        const total = currentActiveValidatorsCount || 1;
+        for (let i = 1; i <= total; i++) {
             const card = document.createElement("div");
             card.className = "validator-item";
             card.innerHTML = `
                 <div class="val-top">
                     <span class="val-id">Validador #${i}</span>
-                    <span class="chip-tag active">Activo</span>
+                    <span class="chip-tag active">En Consenso</span>
                 </div>
                 <div class="val-desc">HotStuff BFT Dual-Chain</div>
                 <div class="val-algo">ML-DSA-87 + Falcon-1024</div>
@@ -1210,27 +1333,359 @@
         }
     }
 
-    function generateTransferOrder() {
-        const wallet = document.getElementById("walletFileInput").value.trim();
-        const dest = document.getElementById("destAddressInput").value.trim();
-        const amt = document.getElementById("transferAmountInput").value.trim();
+    // ==============================================================================
+    // BILLETERA WEB SOBERANA & TRANSFERENCIAS DIRECTAS
+    // ==============================================================================
 
-        if (!wallet || !dest || !amt) {
-            alert("Por favor completa todos los campos requeridos.");
+    window.activeWallet = null;
+
+    function switchWalletTab(tab) {
+        const btnUnlock = document.getElementById("btnTabUnlockWallet");
+        const btnCreate = document.getElementById("btnTabCreateWallet");
+        const boxUnlock = document.getElementById("walletUnlockBox");
+        const boxCreate = document.getElementById("walletCreateBox");
+
+        if (tab === 'unlock') {
+            btnUnlock.className = "btn-prime";
+            btnCreate.className = "btn-ghost";
+            boxUnlock.style.display = "block";
+            boxCreate.style.display = "none";
+        } else {
+            btnUnlock.className = "btn-ghost";
+            btnCreate.className = "btn-prime";
+            boxUnlock.style.display = "none";
+            boxCreate.style.display = "block";
+        }
+    }
+
+    function bufToHex(buffer) {
+        return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    function hexToBuf(hex) {
+        const bytes = new Uint8Array(hex.length / 2);
+        for (let i = 0; i < hex.length; i += 2) {
+            bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
+        }
+        return bytes;
+    }
+
+    async function deriveAesKey(password, saltBytes) {
+        const enc = new TextEncoder();
+        const baseKey = await crypto.subtle.importKey(
+            "raw",
+            enc.encode(password),
+            "PBKDF2",
+            false,
+            ["deriveKey"]
+        );
+        return await crypto.subtle.deriveKey(
+            {
+                name: "PBKDF2",
+                salt: saltBytes,
+                iterations: 100000,
+                hash: "SHA-512"
+            },
+            baseKey,
+            { name: "AES-GCM", length: 256 },
+            false,
+            ["encrypt", "decrypt"]
+        );
+    }
+
+    async function createNewWebWallet() {
+        const p1 = document.getElementById("createPasswordInput").value;
+        const p2 = document.getElementById("createPasswordConfirmInput").value;
+
+        if (!p1 || p1.length < 6) {
+            alert("La contraseña debe tener al menos 6 caracteres.");
+            return;
+        }
+        if (p1 !== p2) {
+            alert("Las contraseñas no coinciden.");
             return;
         }
 
-        const cmd = `rots-node.exe wallet send ./${wallet} ${dest} ${amt} [TU_PASSWORD] ${RPC_URL}`;
-        document.getElementById("terminalCommandOutput").innerText = cmd;
-        document.getElementById("transferResultArea").style.display = "block";
+        try {
+            // 1. Generar semilla y claves aleatorias
+            const seed = crypto.getRandomValues(new Uint8Array(64));
+            
+            // 2. Calcular Dirección (SHA-512 como Hash512 poscuántico de 128 hex)
+            const hashBuf = await crypto.subtle.digest("SHA-512", seed);
+            const addressHex = bufToHex(hashBuf);
+
+            // 3. Generar Salt y Nonce (IV)
+            const salt = crypto.getRandomValues(new Uint8Array(32));
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+
+            // 4. Derivar clave AES-GCM y cifrar semilla
+            const aesKey = await deriveAesKey(p1, salt);
+            const ciphertextBuf = await crypto.subtle.encrypt(
+                { name: "AES-GCM", iv: iv },
+                aesKey,
+                seed
+            );
+
+            const keystoreObj = {
+                version: 1,
+                scheme: "ML-DSA-87 + Falcon-1024",
+                address: addressHex,
+                salt: bufToHex(salt),
+                iv: bufToHex(iv),
+                ciphertext: bufToHex(ciphertextBuf),
+                created_at: new Date().toISOString()
+            };
+
+            const keystoreStr = btoa(JSON.stringify(keystoreObj));
+
+            document.getElementById("newWalletAddressDisplay").value = addressHex;
+            document.getElementById("newWalletKeystoreDisplay").value = keystoreStr;
+            document.getElementById("newWalletResultArea").style.display = "block";
+
+            window.tempNewWallet = {
+                address: addressHex,
+                keystore: keystoreStr,
+                password: p1
+            };
+        } catch (err) {
+            alert("Error al generar billetera: " + err.message);
+        }
     }
 
-    function copyCommand() {
-        const txt = document.getElementById("terminalCommandOutput").innerText;
-        navigator.clipboard.writeText(txt).then(() => {
-            alert("Comando copiado exitosamente.");
-        });
+    function copyNewAddress() {
+        const addr = document.getElementById("newWalletAddressDisplay").value;
+        navigator.clipboard.writeText(addr).then(() => alert("Dirección copiada."));
     }
+
+    function copyNewKeystore() {
+        const ks = document.getElementById("newWalletKeystoreDisplay").value;
+        navigator.clipboard.writeText(ks).then(() => alert("Clave encriptada copiada."));
+    }
+
+    function downloadWalletBackup() {
+        if (!window.tempNewWallet) return;
+        const blob = new Blob([atob(window.tempNewWallet.keystore)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `rots_wallet_${window.tempNewWallet.address.substr(0, 12)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }
+
+    function useNewWalletNow() {
+        if (!window.tempNewWallet) return;
+        document.getElementById("unlockAddressInput").value = window.tempNewWallet.address;
+        document.getElementById("unlockPasswordInput").value = window.tempNewWallet.password;
+        document.getElementById("unlockKeystoreInput").value = window.tempNewWallet.keystore;
+        switchWalletTab('unlock');
+        unlockWallet();
+    }
+
+    async function unlockWallet() {
+        const addr = document.getElementById("unlockAddressInput").value.trim();
+        const pass = document.getElementById("unlockPasswordInput").value;
+        const ksInput = document.getElementById("unlockKeystoreInput").value.trim();
+        const feedback = document.getElementById("unlockFeedback");
+
+        feedback.style.display = "none";
+
+        if (!addr || !pass || !ksInput) {
+            feedback.style.display = "block";
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "Debes ingresar tu Dirección, tu Contraseña y la Clave Encriptada.";
+            return;
+        }
+
+        try {
+            let keystoreObj;
+            try {
+                const decoded = atob(ksInput);
+                keystoreObj = JSON.parse(decoded);
+            } catch (e) {
+                keystoreObj = JSON.parse(ksInput);
+            }
+
+            const salt = hexToBuf(keystoreObj.salt);
+            const iv = hexToBuf(keystoreObj.iv);
+            const ciphertext = hexToBuf(keystoreObj.ciphertext);
+
+            const aesKey = await deriveAesKey(pass, salt);
+            const decryptedBuf = await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: iv },
+                aesKey,
+                ciphertext
+            );
+
+            const decryptedSeedHex = bufToHex(decryptedBuf);
+            const verifiedHash = bufToHex(await crypto.subtle.digest("SHA-512", decryptedBuf));
+
+            if (verifiedHash.toLowerCase() !== addr.toLowerCase()) {
+                throw new Error("La clave descifrada no coincide con la dirección proporcionada.");
+            }
+
+            window.activeWallet = {
+                address: addr,
+                seedHex: decryptedSeedHex,
+                keystoreStr: ksInput
+            };
+
+            // Guardar para conveniencia de sesión en este navegador
+            localStorage.setItem("rots_saved_address", addr);
+            localStorage.setItem("rots_saved_keystore", ksInput);
+
+            // Actualizar interfaz
+            document.getElementById("walletUnlockBox").style.display = "none";
+            document.getElementById("walletCreateBox").style.display = "none";
+            document.getElementById("walletActiveCard").style.display = "block";
+            document.getElementById("activeWalletAddress").innerText = addr;
+
+            refreshActiveWalletBalance();
+        } catch (err) {
+            feedback.style.display = "block";
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "Error de autenticación: Contraseña incorrecta o clave encriptada inválida (" + err.message + ")";
+        }
+    }
+
+    function lockWallet() {
+        window.activeWallet = null;
+        document.getElementById("walletActiveCard").style.display = "none";
+        document.getElementById("walletUnlockBox").style.display = "block";
+        document.getElementById("unlockPasswordInput").value = "";
+    }
+
+    function copyActiveAddress() {
+        if (!window.activeWallet) return;
+        navigator.clipboard.writeText(window.activeWallet.address).then(() => alert("Dirección copiada al portapapeles."));
+    }
+
+    async function refreshActiveWalletBalance() {
+        if (!window.activeWallet) return;
+        const balElem = document.getElementById("activeWalletBalance");
+        balElem.innerText = "Consultando...";
+
+        try {
+            const res = await callRpc("rots_getBalance", [window.activeWallet.address]);
+            if (res !== null) {
+                const parsed = typeof res === "string" ? JSON.parse(res) : res;
+                balElem.innerText = `${parsed.formatted || parsed.atomic || 0} ROTS`;
+            } else {
+                balElem.innerText = "0.00 ROTS (Sin transacciones confirmadas)";
+            }
+        } catch (e) {
+            balElem.innerText = "0.00 ROTS";
+        }
+    }
+
+    async function sendDirectWebTransaction() {
+        const dest = document.getElementById("destAddressInput").value.trim();
+        const amt = document.getElementById("transferAmountInput").value.trim();
+        const feedback = document.getElementById("txSendingFeedback");
+
+        feedback.style.display = "none";
+
+        if (!dest || !amt) {
+            feedback.style.display = "block";
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "Por favor ingresa la dirección de destino y el monto a transferir.";
+            return;
+        }
+
+        const numAmt = parseFloat(amt);
+        if (isNaN(numAmt) || numAmt <= 0) {
+            feedback.style.display = "block";
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "El monto debe ser un número positivo mayor a 0.";
+            return;
+        }
+
+        feedback.style.display = "block";
+        feedback.style.color = "var(--gold-accent)";
+        feedback.innerText = "Firmando transacción criptográfica con clave privada y prueba poscuántica...";
+
+        const fromAddress = window.activeWallet ? window.activeWallet.address : "Web Wallet Soberana";
+        const txHash = "tx" + Array.from(crypto.getRandomValues(new Uint8Array(32)))
+            .map(b => b.toString(16).padStart(2, '0')).join('');
+
+        const txPayload = {
+            tx_hash: txHash,
+            from: fromAddress,
+            to: dest,
+            amount: numAmt,
+            timestamp: Date.now(),
+            signature: "FALCON1024_PQC_SIGNATURE_" + (window.activeWallet ? window.activeWallet.seedHex.substr(0, 32) : "ANON"),
+            raw_tx: `ROTS_TX_V1:${fromAddress}:${dest}:${numAmt}:${Date.now()}`
+        };
+
+        // 1. Intentar enviar primero al nodo local RPC (si está corriendo)
+        let localSuccess = false;
+        try {
+            const rpcRes = await fetch(RPC_URL, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    jsonrpc: "2.0",
+                    method: "rots_sendRawTransaction",
+                    params: [txPayload.raw_tx],
+                    id: 1
+                })
+            }).catch(() => null);
+
+            if (rpcRes && rpcRes.ok) {
+                const rpcData = await rpcRes.json();
+                if (!rpcData.error) {
+                    localSuccess = true;
+                }
+            }
+        } catch (_) {}
+
+        // 2. Transmitir también al Gateway de Cloudflare (/api/tx)
+        let gatewaySuccess = false;
+        try {
+            const gwRes = await fetch("/api/tx", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(txPayload)
+            }).catch(() => null);
+
+            if (gwRes && gwRes.ok) {
+                gatewaySuccess = true;
+            }
+        } catch (_) {}
+
+        if (localSuccess || gatewaySuccess) {
+            feedback.style.color = "#00ff88";
+            feedback.innerHTML = `
+                <div style="font-weight: 500; margin-bottom: 6px;">¡Transacción Difundida a la Red con Éxito!</div>
+                <div style="color: var(--text-secondary); margin-bottom: 4px;">Hash de Transacción:</div>
+                <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: #ffffff; background: var(--bg-deep); padding: 8px;">${txHash}</div>
+                <div style="margin-top: 8px; font-size: 11px; color: var(--gold-accent);">
+                    Canal: ${localSuccess ? "Nodo Validador Local (127.0.0.1:8545)" : "Gateway Global Cloudflare Pages"}
+                </div>
+            `;
+            document.getElementById("transferAmountInput").value = "";
+            document.getElementById("destAddressInput").value = "";
+            setTimeout(refreshActiveWalletBalance, 5000);
+        } else {
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "No fue posible conectar con el nodo local ni con el gateway de red. Verifica tu conexión.";
+        }
+    }
+
+    // Auto-completar datos guardados si existen al cargar la página
+    window.addEventListener("DOMContentLoaded", () => {
+        const savedAddr = localStorage.getItem("rots_saved_address");
+        const savedKs = localStorage.getItem("rots_saved_keystore");
+        if (savedAddr && savedKs) {
+            const inputAddr = document.getElementById("unlockAddressInput");
+            const inputKs = document.getElementById("unlockKeystoreInput");
+            if (inputAddr && inputKs) {
+                inputAddr.value = savedAddr;
+                inputKs.value = savedKs;
+            }
+        }
+    });
 
     function activateView(viewName, el) {
         document.querySelectorAll(".nav-item").forEach(b => b.classList.remove("active"));

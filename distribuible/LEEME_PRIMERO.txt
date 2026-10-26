@@ -1,0 +1,62 @@
+==============================================================================
+               ROTS NETWORK — GUÍA RÁPIDA DE INICIO (NODO VALIDADOR)
+==============================================================================
+
+¡Bienvenido a la red soberana Rots!
+Este paquete contiene todo lo necesario para ejecutar tu propio nodo validador
+post-cuántico (ML-DSA-87 + Falcon-1024), minar bloques y participar en la red
+descentralizada sobre Tor v3 y HotStuff BFT.
+
+------------------------------------------------------------------------------
+1. INICIO RÁPIDO EN UN SOLO PASO
+------------------------------------------------------------------------------
+Solo haz doble clic en:
+  👉 1_iniciar_nodo_validador.bat
+
+¿Qué ocurrirá automáticamente?
+  1. El script detectará si Tor Browser está instalado o en ejecución.
+     Si no está abierto, intentará iniciarlo automáticamente en segundo plano.
+  2. Tu nodo creará de forma autónoma su servicio oculto Tor v3 (.onion).
+  3. Tu nodo publicará su dirección en la semilla global de Cloudflare
+     (https://rots-network.pages.dev/api/peers) y se conectará con los demás
+     validadores activos.
+  4. Comenzará a forjar y validar bloques cada 5 segundos según el consenso BFT.
+
+------------------------------------------------------------------------------
+2. MENÚ DE SCRIPTS INCLUIDOS
+------------------------------------------------------------------------------
+  • 1_iniciar_nodo_validador.bat  -> Inicia el nodo validador en tiempo real.
+  • 2_crear_billetera.bat         -> Genera una nueva billetera criptográfica.
+  • 3_consultar_saldo.bat         -> Consulta el saldo UTXO de tus monedas Rots.
+  • 4_transferir_tokens.bat       -> Realiza transferencias confidenciales PQC.
+  • 5_ver_curva_monetaria.bat     -> Muestra la tabla de emisión y halving 2027-2050.
+  • 7_conectar_con_tor.bat        -> Diagnóstico y estado de la conexión Tor.
+
+------------------------------------------------------------------------------
+3. APP WEB Y EXPLORADOR DE BLOQUES
+------------------------------------------------------------------------------
+Puedes gestionar tu billetera, explorar la cadena de bloques y ver los
+validadores activos directamente desde:
+  👉 https://rots-network.pages.dev
+
+Si tu nodo local está corriendo, la aplicación web se conectará automáticamente
+a tu servidor JSON-RPC local (http://127.0.0.1:8545) mostrando tu estado en vivo.
+
+------------------------------------------------------------------------------
+4. ARCHIVOS IMPORTANTES Y SEGURIDAD
+------------------------------------------------------------------------------
+  • validator.key:
+    Contiene tu par de claves maestras post-cuánticas de validador.
+    NUNCA compartas este archivo con nadie.
+
+  • rots.conf:
+    Archivo de configuración del nodo (puertos, tiempos de bloque y semillas).
+
+  • ./data/onion_service.key:
+    Contiene la clave de tu dirección .onion privada para mantener siempre
+    el mismo identificador en la red Tor.
+
+------------------------------------------------------------------------------
+¿Dudas o soporte técnico?
+Consulta el manual detallado en MANUAL_VALIDADOR_TOR.md
+==============================================================================

@@ -74,8 +74,24 @@ impl ServerDaemon {
         let my_id = hash512(keypair.public_key().as_bytes());
         println!("  • ID Validador:      {}", my_id);
 
-        // 2. Cargar comité de validadores
-        let val_set = CommitteeManager::load_committee(&config.committee_path)?;
+        // 2. Cargar comité de validadores (auto-inicializa si no existe el archivo)
+        let val_set = match CommitteeManager::load_committee(&config.committee_path) {
+            Ok(set) => set,
+            Err(e) => {
+                if !config.committee_path.exists() {
+                    let my_info = rots_consensus_types::ValidatorInfo {
+                        validator_id: my_id,
+                        public_key: keypair.public_key().as_bytes().to_vec(),
+                        weight: 1,
+                    };
+                    let _ = CommitteeManager::save_committee(&config.committee_path, &[my_info.clone()]);
+                    println!("  ★ Comité BFT:        Auto-creado con tu validador soberano (1/1) en {}", config.committee_path.display());
+                    rots_consensus_types::ValidatorSet::new(vec![my_info]).map_err(|err| err.to_string())?
+                } else {
+                    return Err(format!("Error en archivo de comité: {}", e));
+                }
+            }
+        };
         println!("  • Total validadores: {}", val_set.total_weight());
         println!("  • Umbral quórum:     {} votos (> 2/3)", val_set.quorum_threshold());
 
@@ -124,22 +140,18 @@ impl ServerDaemon {
             }
         });
 
-        // 5b. Intento de provisión autónoma de Servicio Oculto Tor v3 vía puerto de control 9051
+        // 5b. Intento de provisión autónoma de Servicio Oculto Tor v3 vía puerto de control (Tor Browser 9151 o Tor Daemon 9051)
         let onion_key_path = config.data_dir.join("onion_service.key");
         let saved_onion_key = if onion_key_path.exists() {
             std::fs::read_to_string(&onion_key_path).ok()
         } else {
             None
         };
-        let tor_control_addr = std::env::var("TOR_CONTROL_ADDR")
-            .unwrap_or_else(|_| rots_network::DEFAULT_TOR_CONTROL_PORT.to_string());
 
         let p2p_target = config.listen_addr;
         let virtual_p2p_port = config.listen_addr.port();
 
-        match rots_network::TorControlClient::setup_hidden_service(
-            &tor_control_addr,
-            None,
+        match rots_network::TorControlClient::setup_hidden_service_auto(
             saved_onion_key.as_deref().map(|s| s.trim()),
             virtual_p2p_port,
             p2p_target,
@@ -149,9 +161,28 @@ impl ServerDaemon {
                 if !onion_info.private_key.is_empty() {
                     let _ = std::fs::write(&onion_key_path, &onion_info.private_key);
                 }
+
+                // Si hay discovery_url configurado, registrar automáticamente este nodo en Cloudflare
+                if let Some(ref disc_url) = config.discovery_url {
+                    let reg_url = disc_url.clone();
+                    let onion_ep = format!("{}:{}", onion_info.onion_address, onion_info.virtual_port);
+                    let val_key_str = my_id.to_string();
+                    tokio::task::spawn_blocking(move || {
+                        if let Err(e) = super::discovery::PeerDiscovery::register_peer(
+                            &reg_url,
+                            &onion_ep,
+                            Some(&val_key_str),
+                            1,
+                        ) {
+                            eprintln!("  • Cloudflare Seed:   Aviso: no se pudo registrar automáticamente ({})", e);
+                        } else {
+                            println!("  ★ Cloudflare Seed:   Nodo alistado exitosamente en el directorio de red");
+                        }
+                    });
+                }
             }
-            Err(_) => {
-                println!("  • Tor Control (9051):Inactivo o no detectado (nodo operando en modo P2P/Tor saliente)");
+            Err(e) => {
+                println!("  • Tor Control:       Inactivo ({}) (nodo operando en modo P2P directo o Tor saliente)", e);
             }
         }
 
