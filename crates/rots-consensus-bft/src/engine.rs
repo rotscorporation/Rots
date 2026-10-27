@@ -31,6 +31,7 @@ pub struct BftEngine<K: PqcKeyPair = MlDsa87KeyPair> {
     pub validator_set: ValidatorSet,
     pub my_keypair: K,
     pub my_id: Hash512,
+    pub reward_address: Hash512,
     pub pacemaker: Pacemaker,
     pub safety: SafetyRules,
     pub state: ConsensusState,
@@ -47,6 +48,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
             validator_set,
             my_keypair,
             my_id,
+            reward_address: my_id,
             pacemaker: Pacemaker::new(),
             safety: SafetyRules::new(),
             state: ConsensusState::new(),
@@ -71,6 +73,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
             validator_set,
             my_keypair,
             my_id,
+            reward_address: my_id,
             pacemaker,
             safety,
             state: ConsensusState::new(),
@@ -78,6 +81,11 @@ impl<K: PqcKeyPair> BftEngine<K> {
             my_threshold_share: None,
             pqc_decaps_key: None,
         })
+    }
+
+    /// Permite especificar una dirección de billetera personalizada para recibir las recompensas Coinbase de minado.
+    pub fn set_reward_address(&mut self, address: Hash512) {
+        self.reward_address = address;
     }
 
     /// Retorna los bytes de la clave pública post-cuántica completa configurada en este motor BFT.
@@ -227,7 +235,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
     ) -> Result<Block, BftError> {
         let subsidy = BlockRewardCalculator::block_reward(height, total_blocks)
             .map_err(|e| BftError::UtxoError(e.to_string()))?;
-        let coinbase = CoinbaseBuilder::build(height, subsidy, self.my_id, b"rots_bft_block")
+        let coinbase = CoinbaseBuilder::build(height, subsidy, self.reward_address, b"rots_bft_block")
             .map_err(|e| BftError::UtxoError(e.to_string()))?;
 
         self.propose_block_with_coinbase(
@@ -274,7 +282,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 .checked_add(total_fees)
                 .map_err(|e| BftError::UtxoError(e.to_string()))?;
 
-            let coinbase = CoinbaseBuilder::build(height, total_reward, self.my_id, b"rots_bft_block")
+            let coinbase = CoinbaseBuilder::build(height, total_reward, self.reward_address, b"rots_bft_block")
                 .map_err(|e| BftError::UtxoError(e.to_string()))?;
 
             BlockApplicator::apply_block(

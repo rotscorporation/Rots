@@ -1,9 +1,10 @@
-//! Generadores ortogonales $G$ y $H$ para Compromisos de Pedersen sobre Ristretto255.
+//! Generadores ortogonales $G$, $H$ y adaptadores de escalares para Compromisos de Pedersen sobre Ristretto255.
 
 use std::sync::OnceLock;
 use bulletproofs::{BulletproofGens, PedersenGens};
 use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
 use curve25519_dalek::ristretto::RistrettoPoint;
+use curve25519_dalek::scalar::Scalar;
 use rots_crypto_hash::hash512;
 
 /// Etiqueta de dominio para el generador NUMS (Nothing Up My Sleeve) $H$.
@@ -28,6 +29,25 @@ pub fn blinding_generator() -> RistrettoPoint {
         let digest = hash512(DOMAIN_PEDERSEN_GENERATOR_H);
         RistrettoPoint::from_uniform_bytes(digest.as_bytes())
     })
+}
+
+static G_HIGH_GENERATOR: OnceLock<RistrettoPoint> = OnceLock::new();
+
+/// Generador de orden superior $G_{hi} = 2^{64} \cdot G$ adaptado para descomposiciones de rangos de 128 bits.
+pub fn value_generator_high() -> RistrettoPoint {
+    *G_HIGH_GENERATOR.get_or_init(|| {
+        let two_64 = Scalar::from(u64::MAX) + Scalar::ONE;
+        two_64 * value_generator()
+    })
+}
+
+/// Convierte de forma determinista y canónica un entero `u128` a un escalar de Ristretto255 sin pérdida de precisión.
+/// Dado que $2^{128} < \text{orden}(Ristretto255) \approx 2^{252}$, no se produce reducción modular ni colisiones.
+#[inline]
+pub fn scalar_from_u128(value: u128) -> Scalar {
+    let mut bytes = [0u8; 32];
+    bytes[0..16].copy_from_slice(&value.to_le_bytes());
+    Scalar::from_bytes_mod_order(bytes)
 }
 
 /// Retorna los generadores de Pedersen configurados para Bulletproofs utilizando $G$ y $H$ de ROTS.

@@ -44,13 +44,28 @@ contract WrappedRots is IERC20, IERC20Metadata {
     /// Previene ataques de minteo infinito (Infinite Mint) en caso de compromiso de claves del puente.
     uint256 public constant MAX_SUPPLY = 100_000_000 * 10**18;
 
-    /// @notice Factor de conversión de precisión entre unidades EVM (18 decimales) y L1 Rots (8 decimales): 10^(18 - 8) = 10^10.
-    /// Garantiza que todo unwrap sea exactamente divisible por 10^10 para evitar pérdida de polvo por truncamiento entero en L1.
-    uint256 public constant CONVERSION_FACTOR = 10**10;
+    /// @notice Factor de conversión de precisión entre unidades EVM (18 decimales) y L1 Rots (18 decimales nativos en Allianz): 10^0 = 1.
+    /// Garantiza la equivalencia 1:1 exacta sin pérdida de fracciones ni desbalances por truncamiento.
+    uint256 public constant CONVERSION_FACTOR = 1;
 
     uint256 private _totalSupply;
     mapping(address => uint256) private _balances;
     mapping(address => mapping(address => uint256)) private _allowances;
+
+    /// @notice Reserva total depositada en el pool de conversión y respaldo de liquidez.
+    uint256 public conversionPoolReserve;
+
+    /// @notice Límite máximo diario de conversión/unwrap para mitigar ataques de drenaje rápido.
+    uint256 public maxDailyConversionLimit;
+
+    /// @notice Cantidad acumulada convertida en la ventana diaria actual.
+    uint256 public currentDayConvertedAmount;
+
+    /// @notice Timestamp del inicio de la ventana de 24 horas actual.
+    uint256 public currentDayTimestamp;
+
+    /// @notice Contrato multisig formalmente autorizado (e.g. Gnosis Safe) para minteo directo.
+    address public authorizedMultisigVault;
 
     /// @notice Dirección principal o multisig del puente (para compatibilidad de consulta).
     address public bridgeRelayer;
@@ -97,6 +112,10 @@ contract WrappedRots is IERC20, IERC20Metadata {
         uint256 l1Amount,
         uint256 indexed nonce
     );
+    event ConversionPoolDeposit(address indexed depositor, uint256 amount, uint256 newReserve);
+    event ConversionPoolWithdraw(address indexed recipient, uint256 amount, uint256 newReserve);
+    event ConversionPoolLimitUpdated(uint256 oldLimit, uint256 newLimit);
+    event AuthorizedMultisigVaultUpdated(address indexed oldVault, address indexed newVault);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "WrappedRots: Solo el propietario puede ejecutar esta accion");
@@ -137,9 +156,15 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         paused = false;
         unwrapNonce = 0;
+        conversionPoolReserve = 0;
+        maxDailyConversionLimit = 5_000_000 * 10**18; // 5M wROTS de cuota diaria de salida por defecto
+        currentDayConvertedAmount = 0;
+        currentDayTimestamp = block.timestamp;
+
         emit OwnershipTransferred(address(0), msg.sender);
         emit BridgeRelayerUpdated(address(0), bridgeRelayer);
         emit ThresholdUpdated(0, _threshold);
+        emit ConversionPoolLimitUpdated(0, maxDailyConversionLimit);
     }
 
     function name() public pure override returns (string memory) {
@@ -225,6 +250,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         executedDeposits[depositId] = true;
         _totalSupply += amount;
+        conversionPoolReserve += amount;
         unchecked {
             _balances[to] += amount;
         }
@@ -236,6 +262,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
     /**
      * @notice Mintea nuevos tokens directamente cuando es invocado por un contrato multi-firma autorizado (e.g. Gnosis Safe).
+     * @dev Exige que msg.sender sea estrictamente el contrato authorizedMultisigVault verificado para evitar bypass de umbral.
      * @param to Dirección de destino en Ethereum/EVM.
      * @param amount Cantidad en wei de wROTS (1 ROTS = 10^18 wei).
      * @param depositId Identificador único del depósito en L1 Rots.
@@ -245,7 +272,10 @@ contract WrappedRots is IERC20, IERC20Metadata {
         uint256 amount,
         bytes32 depositId
     ) external onlyBridgeRelayer whenNotPaused {
-        require(threshold == 1 || msg.sender.code.length > 0, "WrappedRots: Requiere firmas threshold o multisig contract");
+        require(
+            threshold == 1 || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault),
+            "WrappedRots: Requiere firmas threshold o llamada desde authorizedMultisigVault verificado"
+        );
         require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
         require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
         require(_totalSupply + amount <= MAX_SUPPLY, "WrappedRots: Excede el suministro maximo de 100M wROTS");
@@ -253,6 +283,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         executedDeposits[depositId] = true;
         _totalSupply += amount;
+        conversionPoolReserve += amount;
         unchecked {
             _balances[to] += amount;
         }
@@ -267,7 +298,10 @@ contract WrappedRots is IERC20, IERC20Metadata {
      */
     function mint(address to, uint256 amount) external onlyBridgeRelayer whenNotPaused {
         bytes32 depositId = keccak256(abi.encodePacked(block.chainid, address(this), to, amount, _totalSupply));
-        require(threshold == 1 || msg.sender.code.length > 0, "WrappedRots: Requiere firmas threshold o multisig contract");
+        require(
+            threshold == 1 || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault),
+            "WrappedRots: Requiere firmas threshold o llamada desde authorizedMultisigVault verificado"
+        );
         require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
         require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
         require(_totalSupply + amount <= MAX_SUPPLY, "WrappedRots: Excede el suministro maximo de 100M wROTS");
@@ -275,6 +309,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         executedDeposits[depositId] = true;
         _totalSupply += amount;
+        conversionPoolReserve += amount;
         unchecked {
             _balances[to] += amount;
         }
@@ -285,18 +320,14 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Quema tokens wROTS e inicia la liberación de ROTS nativos en la red soberana.
-     * @dev Requiere que la cantidad sea mayor o igual a CONVERSION_FACTOR (10^10) y múltiplo exacto
-     * para evitar que se pierdan fracciones de wei en L1 Rots.
+     * @notice Quema tokens wROTS en el Pool de Conversión e inicia la liberación de ROTS nativos en L1 con paridad 1:1.
+     * @dev Respeta la paridad 10^18 wei = 10^18 allianz y aplica el límite diario de seguridad del pool.
      * @param amount Cantidad a quemar en unidades wROTS (18 decimales).
      * @param rotsAddress Dirección Hash512 pública en Rots (128 caracteres hexadecimales).
      */
     function unwrap(uint256 amount, string calldata rotsAddress) external whenNotPaused {
         require(amount >= CONVERSION_FACTOR, "WrappedRots: Importe minimo no alcanzado");
-        require(
-            amount % CONVERSION_FACTOR == 0,
-            "WrappedRots: La cantidad debe ser multiplo exacto de 10^10 (precision de 8 decimales en L1)"
-        );
+        require(amount > 0, "WrappedRots: La cantidad debe ser mayor a cero");
         bytes calldata addrBytes = bytes(rotsAddress);
         require(addrBytes.length == 128, "WrappedRots: Direccion Rots Hash512 debe tener 128 caracteres hex");
         for (uint256 i = 0; i < 128; i++) {
@@ -310,15 +341,31 @@ contract WrappedRots is IERC20, IERC20Metadata {
         }
         require(_balances[msg.sender] >= amount, "WrappedRots: Saldo insuficiente para desempaquetar");
 
+        // Control de límite diario de salida del Pool de Conversión
+        if (block.timestamp >= currentDayTimestamp + 1 days) {
+            currentDayTimestamp = block.timestamp;
+            currentDayConvertedAmount = 0;
+        }
+        require(
+            currentDayConvertedAmount + amount <= maxDailyConversionLimit,
+            "WrappedRots: Excede el cupo diario de conversion del pool"
+        );
+        currentDayConvertedAmount += amount;
+
         unchecked {
             _balances[msg.sender] -= amount;
             _totalSupply -= amount;
+            if (conversionPoolReserve >= amount) {
+                conversionPoolReserve -= amount;
+            } else {
+                conversionPoolReserve = 0;
+            }
         }
 
         emit Transfer(msg.sender, address(0), amount);
         
         uint256 currentNonce = ++unwrapNonce;
-        uint256 l1Amount = amount / CONVERSION_FACTOR;
+        uint256 l1Amount = amount; // Paridad exacta 1:1 (10^18 wei = 10^18 allianz)
         emit UnwrapInitiated(msg.sender, rotsAddress, amount, l1Amount, currentNonce);
     }
 
@@ -422,6 +469,47 @@ contract WrappedRots is IERC20, IERC20Metadata {
         address canceled = pendingOwner;
         pendingOwner = address(0);
         emit OwnershipTransferCanceled(owner, canceled);
+    }
+
+    /**
+     * @notice Configura la dirección del contrato multi-firma verificado (e.g. Gnosis Safe).
+     */
+    function setAuthorizedMultisigVault(address newVault) external onlyOwner {
+        require(newVault != address(0), "WrappedRots: Direccion invalida");
+        emit AuthorizedMultisigVaultUpdated(authorizedMultisigVault, newVault);
+        authorizedMultisigVault = newVault;
+    }
+
+    /**
+     * @notice Actualiza el límite diario de conversiones permitidas por el pool.
+     */
+    function setMaxDailyConversionLimit(uint256 newLimit) external onlyOwner {
+        require(newLimit > 0, "WrappedRots: Limite debe ser mayor a cero");
+        emit ConversionPoolLimitUpdated(maxDailyConversionLimit, newLimit);
+        maxDailyConversionLimit = newLimit;
+    }
+
+    /**
+     * @notice Permite depositar wROTS directamente en la reserva del pool de conversión.
+     */
+    function depositToConversionPool(uint256 amount) external whenNotPaused {
+        require(amount > 0, "WrappedRots: Monto debe ser mayor a cero");
+        require(_balances[msg.sender] >= amount, "WrappedRots: Saldo insuficiente");
+
+        unchecked {
+            _balances[msg.sender] -= amount;
+            conversionPoolReserve += amount;
+        }
+
+        emit Transfer(msg.sender, address(this), amount);
+        emit ConversionPoolDeposit(msg.sender, amount, conversionPoolReserve);
+    }
+
+    /**
+     * @notice Consulta el saldo de reserva disponible en el pool de conversión.
+     */
+    function getConversionPoolReserve() external view returns (uint256) {
+        return conversionPoolReserve;
     }
 
     function _transfer(address from, address to, uint256 value) internal {

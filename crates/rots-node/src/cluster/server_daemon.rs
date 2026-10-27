@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rots_consensus_bft::BftEngine;
-use rots_crypto_hash::hash512;
+use rots_crypto_hash::{hash512, Hash512};
 use rots_mempool::{Mempool, MempoolConfig};
 use rots_network::{NetworkConfig, NetworkServer};
 use rots_rpc::{RpcContext, RpcServer};
@@ -74,19 +74,35 @@ impl ServerDaemon {
         let my_id = hash512(keypair.public_key().as_bytes());
         println!("  • ID Validador:      {}", my_id);
 
-        // 2. Cargar comité de validadores (auto-inicializa si no existe el archivo)
+        // 2. Cargar comité de validadores (sincroniza automáticamente de Cloudflare si falta o es 1/1, VULN-13 Opción B)
         let val_set = match CommitteeManager::load_committee(&config.committee_path) {
-            Ok(set) => set,
+            Ok(set) if set.validators().len() > 1 || config.discovery_url.is_none() => set,
+            Ok(single_set) => {
+                if let Some(ref disc_url) = config.discovery_url {
+                    match Self::try_bootstrap_committee_from_cloudflare(disc_url, &config.committee_path, my_id, keypair.public_key().as_bytes()) {
+                        Ok(fed_set) => fed_set,
+                        Err(e) => {
+                            println!("  • Cloudflare Comité: Aviso de sincronización ({}); manteniendo comité local.", e);
+                            single_set
+                        }
+                    }
+                } else {
+                    single_set
+                }
+            }
             Err(e) => {
                 if !config.committee_path.exists() {
-                    let my_info = rots_consensus_types::ValidatorInfo {
-                        validator_id: my_id,
-                        public_key: keypair.public_key().as_bytes().to_vec(),
-                        weight: 1,
-                    };
-                    let _ = CommitteeManager::save_committee(&config.committee_path, &[my_info.clone()]);
-                    println!("  ★ Comité BFT:        Auto-creado con tu validador soberano (1/1) en {}", config.committee_path.display());
-                    rots_consensus_types::ValidatorSet::new(vec![my_info]).map_err(|err| err.to_string())?
+                    if let Some(ref disc_url) = config.discovery_url {
+                        match Self::try_bootstrap_committee_from_cloudflare(disc_url, &config.committee_path, my_id, keypair.public_key().as_bytes()) {
+                            Ok(fed_set) => fed_set,
+                            Err(err_cf) => {
+                                println!("  • Cloudflare Comité: Aviso ({}); inicializando validador soberano.", err_cf);
+                                Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
+                            }
+                        }
+                    } else {
+                        Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
+                    }
                 } else {
                     return Err(format!("Error en archivo de comité: {}", e));
                 }
@@ -105,8 +121,14 @@ impl ServerDaemon {
             .load_utxo_snapshot()
             .map_err(|e| format!("Error crítico al cargar instantánea UTXO: {}", e))?;
         let mempool = Mempool::new(MempoolConfig::default());
-        let bft_engine = BftEngine::new_with_storage(val_set.clone(), keypair, db.base_dir())
+        let mut bft_engine = BftEngine::new_with_storage(val_set.clone(), keypair, db.base_dir())
             .map_err(|e| format!("Error al cargar reglas de seguridad de consenso: {}", e))?;
+        if let Some(reward_addr) = config.reward_address {
+            bft_engine.set_reward_address(reward_addr);
+            println!("  ★ Pago Recompensas:  {}", reward_addr);
+        } else {
+            println!("  • Pago Recompensas:  ID Validador ({})", my_id);
+        }
 
         let db_arc = Arc::new(Mutex::new(db));
         let utxo_arc = Arc::new(Mutex::new(utxo_set));
@@ -193,12 +215,23 @@ impl ServerDaemon {
 
         let is_running = Arc::new(AtomicBool::new(true));
 
-        // Tarea en segundo plano para refrescar periódicamente nuevos peers desde Cloudflare
+        // Tarea en segundo plano para refrescar periódicamente nuevos peers y mempool desde Cloudflare
         if let Some(discovery_url) = config.discovery_url.clone() {
             let disc_handle = net_handle.clone();
             let disc_running = Arc::clone(&is_running);
             let disc_interval = config.discovery_interval_secs.max(15);
             let known_peers = Arc::new(Mutex::new(initial_peers.clone()));
+            let mempool_disc = Arc::clone(&mempool_arc);
+            let utxo_disc = Arc::clone(&utxo_arc);
+            let db_disc = Arc::clone(&db_arc);
+
+            let tx_gateway_url = if discovery_url.contains("/api/peers") {
+                discovery_url.replace("/api/peers", "/api/tx")
+            } else if discovery_url.ends_with('/') {
+                format!("{}api/tx", discovery_url)
+            } else {
+                format!("{}/api/tx", discovery_url)
+            };
 
             tokio::spawn(async move {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(disc_interval));
@@ -211,6 +244,7 @@ impl ServerDaemon {
                         break;
                     }
 
+                    // 1. Descubrimiento de peers
                     let url_clone = discovery_url.clone();
                     let res = tokio::task::spawn_blocking(move || {
                         super::discovery::PeerDiscovery::fetch_peers(&url_clone)
@@ -232,6 +266,46 @@ impl ServerDaemon {
 
                         for p in to_connect {
                             let _ = disc_handle.connect_endpoint(p).await;
+                        }
+                    }
+
+                    // 2. Sincronización e ingesta de transacciones desde el gateway web de Cloudflare (/api/tx)
+                    let tx_url_clone = tx_gateway_url.clone();
+                    let tx_res = tokio::task::spawn_blocking(move || {
+                        super::discovery::PeerDiscovery::fetch_pending_txs(&tx_url_clone)
+                    }).await;
+
+                    if let Ok(Ok(pending_txs)) = tx_res {
+                        for p_tx in pending_txs {
+                            if let Some(raw_hex) = p_tx.raw_tx {
+                                if let Ok(tx_bytes) = super::hex::hex_decode(&raw_hex) {
+                                    if let Ok((tx, _)) = rots_storage::StorageCodec::decode_transaction(&tx_bytes) {
+                                        let height = {
+                                            let db = db_disc.lock().unwrap();
+                                            db.load_metadata()
+                                                .ok()
+                                                .flatten()
+                                                .map(|m| m.highest_height)
+                                                .unwrap_or(BlockHeight::GENESIS)
+                                        };
+                                        let now = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_secs();
+
+                                        let mut mempool = mempool_disc.lock().unwrap();
+                                        let utxo = utxo_disc.lock().unwrap();
+                                        let tx_clone = tx.clone();
+                                        if mempool.insert(tx, &utxo, height, now).is_ok() {
+                                            println!("[Gateway Sync] Transacción importada desde Cloudflare: {}", tx_clone.tx_id());
+                                            let disc_net = disc_handle.clone();
+                                            tokio::spawn(async move {
+                                                let _ = disc_net.broadcast_tx(tx_clone).await;
+                                            });
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -296,5 +370,72 @@ impl ServerDaemon {
 
         println!("[Rots] Nodo validador finalizado. Todos los bloques y estados están sincronizados en disco.");
         Ok(())
+    }
+
+    /// Inicializa un comité soberano local de 1 solo validador (modo desarrollo).
+    fn bootstrap_solo_committee(
+        path: &std::path::Path,
+        my_id: Hash512,
+        my_pk: &[u8],
+    ) -> Result<rots_consensus_types::ValidatorSet, String> {
+        let my_info = rots_consensus_types::ValidatorInfo {
+            validator_id: my_id,
+            public_key: my_pk.to_vec(),
+            weight: 1,
+        };
+        let _ = CommitteeManager::save_committee(path, &[my_info.clone()]);
+        println!("  ⚠️ [Comité BFT] Auto-creado en modo local con tu validador soberano (1/1) en {}", path.display());
+        rots_consensus_types::ValidatorSet::new(vec![my_info]).map_err(|err| err.to_string())
+    }
+
+    /// Sincroniza dinámicamente el conjunto de validadores federados desde Cloudflare (VULN-13 Opción B).
+    fn try_bootstrap_committee_from_cloudflare(
+        discovery_url: &str,
+        path: &std::path::Path,
+        my_id: Hash512,
+        my_pk: &[u8],
+    ) -> Result<rots_consensus_types::ValidatorSet, String> {
+        let entries = super::discovery::PeerDiscovery::fetch_committee_validators(discovery_url)?;
+        let mut validators = Vec::new();
+
+        for entry in entries {
+            if let Some(ref key_str) = entry.validator_key {
+                let clean = key_str.trim().trim_start_matches("0x");
+                if let Ok(pk_bytes) = super::hex::hex_decode(clean) {
+                    if pk_bytes.len() >= 32 {
+                        let val_id = hash512(&pk_bytes);
+                        let w = entry.weight.unwrap_or(1).max(1);
+                        if !validators.iter().any(|v: &rots_consensus_types::ValidatorInfo| v.validator_id == val_id) {
+                            validators.push(rots_consensus_types::ValidatorInfo {
+                                validator_id: val_id,
+                                public_key: pk_bytes,
+                                weight: w,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Asegurar que nuestro propio validador forme parte del comité
+        if !validators.iter().any(|v| v.validator_id == my_id) {
+            validators.push(rots_consensus_types::ValidatorInfo {
+                validator_id: my_id,
+                public_key: my_pk.to_vec(),
+                weight: 1,
+            });
+        }
+
+        if validators.len() > 1 {
+            let _ = CommitteeManager::save_committee(path, &validators);
+            println!(
+                "  ★ Comité BFT:        Sincronizado desde Cloudflare ({} validadores federados) en {}",
+                validators.len(),
+                path.display()
+            );
+            rots_consensus_types::ValidatorSet::new(validators).map_err(|err| err.to_string())
+        } else {
+            Err("Cloudflare no proveyó suficientes validadores para quórum".into())
+        }
     }
 }

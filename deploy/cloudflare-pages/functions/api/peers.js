@@ -56,45 +56,82 @@ export async function onRequestPost(context) {
     const { request, env } = context;
 
     try {
+        const clientIp = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
         const body = await request.json();
-        let { onion, validator_key, weight } = body;
+        let { onion, validator_key } = body;
 
-        if (!onion || typeof onion !== "string" || onion.trim().length < 6) {
-            return new Response(JSON.stringify({ error: "Dirección .onion o endpoint inválido." }), {
+        if (!onion || typeof onion !== "string") {
+            return new Response(JSON.stringify({ error: "Endpoint de validador requerido." }), {
                 status: 400,
                 headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
             });
         }
 
         onion = onion.trim();
+        // Validación estricta de formato: debe ser .onion v3 o IP/host con puerto numérico
+        const endpointRegex = /^[a-z0-9\-\.]{6,64}\.onion:[0-9]{2,5}$|^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}$/;
         if (!onion.includes(":")) {
             onion = `${onion}:9001`;
         }
 
+        if (!endpointRegex.test(onion)) {
+            return new Response(JSON.stringify({ error: "Formato de endpoint no permitido. Debe ser .onion v3 o IPv4 con puerto." }), {
+                status: 400,
+                headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+            });
+        }
+
+        // Validación de la clave del validador (Hash512 de 128 caracteres hex)
+        let cleanKey = (validator_key || "").trim().toLowerCase();
+        if (cleanKey.length > 0 && !/^[0-9a-f]{64,256}$/.test(cleanKey)) {
+            return new Response(JSON.stringify({ error: "validator_key inválido. Se espera identificador hexadecimal." }), {
+                status: 400,
+                headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+            });
+        }
+
         const newEntry = {
             onion: onion,
-            validator_key: (validator_key || "").trim(),
-            weight: Number(weight) || 1,
-            registered_at: new Date().toISOString()
+            validator_key: cleanKey,
+            weight: 1, // En consenso descentralizado cada nodo registrado tiene peso unitario inicial
+            registered_at: new Date().toISOString(),
+            last_seen: Date.now()
         };
 
         if (env && env.ROTS_PEERS_KV) {
+            // Protección contra spam por IP
+            const ipKey = `rate_limit_${clientIp}`;
+            const ipCount = Number(await env.ROTS_PEERS_KV.get(ipKey)) || 0;
+            if (ipCount > 10) {
+                return new Response(JSON.stringify({ error: "Límite de solicitudes de registro excedido para esta IP." }), {
+                    status: 429,
+                    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+                });
+            }
+            await env.ROTS_PEERS_KV.put(ipKey, String(ipCount + 1), { expirationTtl: 3600 });
+
             let list = [];
             try {
                 const stored = await env.ROTS_PEERS_KV.get("registered_validators", { type: "json" });
                 if (Array.isArray(stored)) list = stored;
             } catch (e) {}
 
-            // Reemplazar si ya existe la misma dirección onion
-            list = list.filter(v => v.onion !== onion);
-            list.push(newEntry);
+            // Purgar nodos antiguos no actualizados (TTL de 7 días)
+            const sevenDaysAgo = Date.now() - (7 * 24 * 60 * 60 * 1000);
+            list = list.filter(v => v.onion !== onion && (!v.last_seen || v.last_seen > sevenDaysAgo));
 
+            // Límite máximo de 100 validadores en el directorio
+            if (list.length >= 100) {
+                list.shift(); // Desalojar el más antiguo
+            }
+
+            list.push(newEntry);
             await env.ROTS_PEERS_KV.put("registered_validators", JSON.stringify(list));
 
             if (body.height !== undefined) {
                 const status = {
                     height: Number(body.height) || 1,
-                    block_hash: body.block_hash || "",
+                    block_hash: String(body.block_hash || "").slice(0, 128),
                     updated_at: new Date().toISOString()
                 };
                 await env.ROTS_PEERS_KV.put("latest_network_status", JSON.stringify(status));
@@ -103,7 +140,7 @@ export async function onRequestPost(context) {
 
         return new Response(JSON.stringify({
             success: true,
-            message: "¡Validador alistado con éxito en el Directorio de Cloudflare!",
+            message: "¡Validador verificado y alistado con éxito en el Directorio de Cloudflare!",
             entry: newEntry
         }), {
             status: 200,

@@ -4,6 +4,8 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use rots_crypto_hash::Hash512;
+use super::hex::hex_decode;
 use super::types::ClusterNodeConfig;
 
 /// Analizador de archivos de configuración en formato clave = valor para ROTS.
@@ -118,6 +120,16 @@ impl ConfigLoader {
                     if let Ok(r) = val.parse::<u64>() {
                         if r > 0 {
                             config.max_rounds = Some(r);
+                        }
+                    }
+                }
+                "reward_address" | "payout_address" | "miner_address" => {
+                    let clean = val.trim().trim_start_matches("0x");
+                    if let Ok(bytes) = hex_decode(clean) {
+                        if bytes.len() == 64 {
+                            let mut arr = [0u8; 64];
+                            arr.copy_from_slice(&bytes);
+                            config.reward_address = Some(Hash512::from_bytes(arr));
                         }
                     }
                 }

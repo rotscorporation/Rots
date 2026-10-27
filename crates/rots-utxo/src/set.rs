@@ -234,7 +234,7 @@ impl UtxoSet {
                     input_commitments.push(*comm);
                 } else {
                     input_commitments.push(rots_crypto_zk::PedersenCommitment::commit_public(
-                        utxo.output.amount.as_allianz().try_into().unwrap_or(u64::MAX),
+                        utxo.output.amount.as_allianz(),
                     ));
                 }
             }
@@ -249,7 +249,7 @@ impl UtxoSet {
                     output_commitments.push(*comm);
                 } else {
                     output_commitments.push(rots_crypto_zk::PedersenCommitment::commit_public(
-                        out.amount.as_allianz().try_into().unwrap_or(u64::MAX),
+                        out.amount.as_allianz(),
                     ));
                 }
             }
@@ -261,11 +261,18 @@ impl UtxoSet {
             rots_crypto_zk::verify_transaction_balance(
                 &input_commitments,
                 &output_commitments,
-                explicit_fee.as_allianz().try_into().unwrap_or(u64::MAX),
+                explicit_fee.as_allianz(),
                 excess_sig,
                 sighash.as_bytes(),
             )
             .map_err(|e| UtxoError::ConfidentialVerificationFailed(format!("Conservación de balance ZK fallida: {e}")))?;
+
+            if total_inputs < explicit_fee {
+                return Err(UtxoError::InsufficientFunds {
+                    total_inputs: total_inputs.as_atomic(),
+                    total_outputs: explicit_fee.as_atomic(),
+                });
+            }
 
             return Ok(explicit_fee);
         }

@@ -15,6 +15,20 @@ pub struct DiscoveryValidatorEntry {
     pub weight: Option<u64>,
 }
 
+#[derive(Debug, Deserialize, Clone)]
+pub struct DiscoveryPendingTx {
+    pub tx_hash: Option<String>,
+    pub raw_tx: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub amount: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiscoveryTxPayload {
+    pub transactions: Option<Vec<DiscoveryPendingTx>>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct DiscoveryPayload {
     pub network: Option<String>,
@@ -38,6 +52,46 @@ impl PeerDiscovery {
             .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))?;
 
         Self::parse_peers_response(&body)
+    }
+
+    /// Descarga las transacciones pendientes difundidas a través del portal Cloudflare Pages (/api/tx).
+    pub fn fetch_pending_txs(tx_url: &str) -> Result<Vec<DiscoveryPendingTx>, String> {
+        let response = ureq::get(tx_url)
+            .timeout(Duration::from_secs(10))
+            .set("User-Agent", "Rots-Node-Discovery/1.0")
+            .call()
+            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", tx_url, e))?;
+
+        let body = response
+            .into_string()
+            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", tx_url, e))?;
+
+        if let Ok(payload) = serde_json::from_str::<DiscoveryTxPayload>(&body) {
+            if let Some(txs) = payload.transactions {
+                return Ok(txs);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    /// Descarga los validadores registrados desde la URL de descubrimiento para sincronizar el comité BFT génesis (Opción B).
+    pub fn fetch_committee_validators(url: &str) -> Result<Vec<DiscoveryValidatorEntry>, String> {
+        let response = ureq::get(url)
+            .timeout(Duration::from_secs(10))
+            .set("User-Agent", "Rots-Node-Discovery/1.0")
+            .call()
+            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", url, e))?;
+
+        let body = response
+            .into_string()
+            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))?;
+
+        if let Ok(payload) = serde_json::from_str::<DiscoveryPayload>(&body) {
+            if let Some(vals) = payload.validators {
+                return Ok(vals);
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// Analiza el contenido de la respuesta (admite JSON estructurado, array JSON simple o texto plano).

@@ -157,13 +157,22 @@ fn test_blind_mempool_threshold_encryption_and_promotion_flow() {
     let ciphertext = ThresholdEncryptor::encrypt(&key_set.master_public_key, &tx_bytes, &mut rng);
     let payload = EncryptedTxPayload::Classic(ciphertext);
 
-    // 3. Crear entrada cifrada declarando la comisión y el outpoint gastado
+    // 3. Crear entrada cifrada declarando la comisión y el outpoint gastado con su prueba de propiedad (VULN-05)
     let fee = Amount::from_tokens(2).unwrap();
     let enc_entry = EncryptedMempoolEntry::new(payload, fee, vec![op], 200);
     let blind_id = enc_entry.blind_id;
 
-    // 4. Inserción en la mempool a ciegas
-    mempool.insert_encrypted(enc_entry).expect("Inserción cifrada exitosa");
+    // Firmar la prueba de titularidad sobre el outpoint usando la clave privada del UTXO
+    let ownership_sig = kp.sign(blind_id.as_bytes()).unwrap();
+    let proof = rots_mempool::OutpointOwnershipProof::new(
+        op,
+        kp.public_key().as_bytes().to_vec(),
+        ownership_sig.as_bytes().to_vec(),
+    );
+    let enc_entry = enc_entry.with_ownership_proofs(vec![proof]);
+
+    // 4. Inserción en la mempool a ciegas verificando titularidad contra el conjunto UTXO
+    mempool.insert_encrypted(enc_entry, &utxo_set).expect("Inserción cifrada exitosa");
     assert_eq!(mempool.encrypted_len(), 1);
     assert_eq!(mempool.len(), 0);
 
@@ -323,4 +332,58 @@ fn test_mempool_eviction_when_saturated() {
 
     let res_full = mempool.insert(tx_lowest, &utxo_set, BlockHeight::new(1), 103);
     assert!(matches!(res_full, Err(MempoolError::MempoolFull)));
+}
+
+#[test]
+fn test_encrypted_mempool_hijack_rejection_without_proof() {
+    let mut utxo_set = UtxoSet::new();
+    let mut mempool = Mempool::new(MempoolConfig::default());
+    let kp_victim = MlDsa87KeyPair::generate().unwrap();
+    let kp_attacker = MlDsa87KeyPair::generate().unwrap();
+    let mut rng = rand_core::OsRng;
+
+    // Crear UTXO legítimo de la víctima
+    let (victim_op, victim_utxo, tx) = create_funded_utxo_and_tx(
+        &kp_victim,
+        b"victim_utxo",
+        Amount::from_tokens(100).unwrap(),
+        Amount::from_tokens(90).unwrap(),
+    );
+    utxo_set.insert(victim_op, victim_utxo);
+
+    let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let tx_bytes = tx.to_bytes_with_witness();
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(&key_set.master_public_key, &tx_bytes, &mut rng);
+    let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
+
+    // Atacante intenta secuestrar el UTXO de la víctima sin enviar prueba de propiedad
+    let enc_entry_no_proof = rots_mempool::EncryptedMempoolEntry::new(
+        payload.clone(),
+        Amount::from_tokens(5).unwrap(),
+        vec![victim_op],
+        100,
+    );
+    let res_no_proof = mempool.insert_encrypted(enc_entry_no_proof, &utxo_set);
+    assert!(matches!(res_no_proof, Err(MempoolError::MissingOwnershipProof(_))));
+
+    // Atacante intenta enviar prueba firmada con SU PROPIA clave (clave que no es dueña del UTXO de la víctima)
+    let blind_id = rots_crypto_hash::hash512_with_domain(rots_mempool::DOMAIN_BLIND_TX, &payload.to_bytes());
+    let forged_sig = kp_attacker.sign(blind_id.as_bytes()).unwrap();
+    let forged_proof = rots_mempool::OutpointOwnershipProof::new(
+        victim_op,
+        kp_attacker.public_key().as_bytes().to_vec(),
+        forged_sig.as_bytes().to_vec(),
+    );
+    let enc_entry_forged = rots_mempool::EncryptedMempoolEntry::new(
+        payload,
+        Amount::from_tokens(5).unwrap(),
+        vec![victim_op],
+        100,
+    ).with_ownership_proofs(vec![forged_proof]);
+
+    let res_forged = mempool.insert_encrypted(enc_entry_forged, &utxo_set);
+    assert!(matches!(res_forged, Err(MempoolError::OwnershipVerificationFailed(_))));
+
+    // Verificamos que el UTXO de la víctima NO fue reservado en mempool
+    assert_eq!(mempool.encrypted_len(), 0);
 }

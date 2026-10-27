@@ -21,29 +21,71 @@ pub struct PedersenCommitment {
     point: RistrettoPoint,
 }
 
+/// Rasgo que permite aceptar tanto u128 nativo como u64 y enteros literales en compromisos de Pedersen.
+pub trait IntoAmount128: Copy {
+    fn to_u128(self) -> u128;
+}
+
+impl IntoAmount128 for u128 {
+    #[inline]
+    fn to_u128(self) -> u128 {
+        self
+    }
+}
+
+impl IntoAmount128 for u64 {
+    #[inline]
+    fn to_u128(self) -> u128 {
+        self as u128
+    }
+}
+
+impl IntoAmount128 for u32 {
+    #[inline]
+    fn to_u128(self) -> u128 {
+        self as u128
+    }
+}
+
+impl IntoAmount128 for usize {
+    #[inline]
+    fn to_u128(self) -> u128 {
+        self as u128
+    }
+}
+
+impl IntoAmount128 for i32 {
+    #[inline]
+    fn to_u128(self) -> u128 {
+        self as u128
+    }
+}
+
 impl PedersenCommitment {
-    /// Crea un nuevo compromiso de Pedersen a partir de un valor numérico $v$ y un factor de cegado $r$:
+    /// Crea un nuevo compromiso de Pedersen a partir de un valor numérico (u128, u64 o literal) y un factor de cegado $r$:
     ///
     /// \[
     /// C = v \cdot G + r \cdot H
     /// \]
-    pub fn commit(value: u64, blinding: &Scalar) -> Self {
+    pub fn commit<V: IntoAmount128>(value: V, blinding: &Scalar) -> Self {
+        let val_128 = value.to_u128();
         let g = value_generator();
         let h = blinding_generator();
-        let v_scalar = Scalar::from(value);
+        let v_scalar = crate::generators::scalar_from_u128(val_128);
 
         let point = v_scalar * g + blinding * h;
         Self { point }
     }
 
-    /// Crea un compromiso sin cegado para valores públicos (como comisiones de red):
+    /// Crea un compromiso sin cegado para valores públicos (como comisiones de red o montos explícitos):
     ///
     /// \[
     /// C = v \cdot G
     /// \]
-    pub fn commit_public(value: u64) -> Self {
+    pub fn commit_public<V: IntoAmount128>(value: V) -> Self {
+        let val_128 = value.to_u128();
         let g = value_generator();
-        let v_scalar = Scalar::from(value);
+        let v_scalar = crate::generators::scalar_from_u128(val_128);
         Self {
             point: v_scalar * g,
         }

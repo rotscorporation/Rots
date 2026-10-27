@@ -3,13 +3,15 @@
 //! Diseñado para soportar transacciones de gran tamaño con firmas post-cuánticas ML-DSA-87 / Falcon-1024,
 //! fragmentación TCP en redes reales y protección contra ataques DoS (memoria y Slowloris).
 
-use std::net::SocketAddr;
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
 use super::http::HttpProcessor;
@@ -25,6 +27,44 @@ pub const MAX_HEADERS_SIZE: usize = 64 * 1024;
 
 /// Timeout máximo de lectura por conexión (30 segundos) para mitigar ataques Slowloris.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Límite máximo de conexiones simultáneas concurrentes para prevenir saturación de descriptores (VULN-10).
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+
+/// Límite máximo de peticiones por minuto por cada dirección IP individual (VULN-10).
+pub const MAX_REQUESTS_PER_MINUTE_PER_IP: u32 = 120;
+
+/// Limitador de tasa en memoria por ventana de minuto para cada IP.
+#[derive(Clone, Default)]
+struct IpRateLimiter {
+    state: Arc<Mutex<HashMap<IpAddr, (u64, u32)>>>,
+}
+
+impl IpRateLimiter {
+    fn check_and_increment(&self, ip: IpAddr) -> bool {
+        let now_epoch_minute = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() / 60;
+
+        let mut lock = self.state.lock().unwrap();
+        if lock.len() > 10_000 {
+            lock.retain(|_, (win, _)| *win >= now_epoch_minute);
+        }
+
+        let entry = lock.entry(ip).or_insert((now_epoch_minute, 0));
+        if entry.0 == now_epoch_minute {
+            if entry.1 >= MAX_REQUESTS_PER_MINUTE_PER_IP {
+                return false;
+            }
+            entry.1 += 1;
+            true
+        } else {
+            *entry = (now_epoch_minute, 1);
+            true
+        }
+    }
+}
 
 /// Tamaño del búfer temporal para lecturas de fragmentos TCP (8 KB).
 const READ_CHUNK_SIZE: usize = 8192;
@@ -54,7 +94,7 @@ impl RpcServer {
         }
     }
 
-    /// Inicia el bucle asíncrono del servidor escuchando conexiones HTTP.
+    /// Inicia el bucle asíncrono del servidor escuchando conexiones HTTP con control de concurrencia y rate limit.
     pub async fn run(self, is_running: Arc<AtomicBool>) -> Result<(), String> {
         let listener = TcpListener::bind(self.listen_addr)
             .await
@@ -62,12 +102,40 @@ impl RpcServer {
 
         println!("[Rots RPC] Servidor JSON-RPC 2.0 escuchando en http://{}", self.listen_addr);
 
+        let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+        let rate_limiter = IpRateLimiter::default();
+
         while is_running.load(Ordering::Relaxed) {
             tokio::select! {
                 res = listener.accept() => {
-                    if let Ok((mut stream, _remote_addr)) = res {
+                    if let Ok((mut stream, remote_addr)) = res {
+                        let permit = match semaphore.clone().try_acquire_owned() {
+                            Ok(p) => p,
+                            Err(_) => {
+                                // Saturación de conexiones concurrentes globales (503 Service Unavailable)
+                                tokio::spawn(async move {
+                                    let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain\r\nRetry-After: 5\r\nConnection: close\r\n\r\nService Unavailable: Max concurrent connections reached";
+                                    let _ = stream.write_all(resp.as_bytes()).await;
+                                    let _ = stream.flush().await;
+                                });
+                                continue;
+                            }
+                        };
+
+                        if !rate_limiter.check_and_increment(remote_addr.ip()) {
+                            // Límite de tasa por IP excedido (429 Too Many Requests)
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let resp = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/plain\r\nRetry-After: 60\r\nConnection: close\r\n\r\nToo Many Requests: Rate limit exceeded (120 req/min)";
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = stream.flush().await;
+                            });
+                            continue;
+                        }
+
                         let ctx = self.context.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             Self::handle_connection(&mut stream, &ctx).await;
                         });
                     }

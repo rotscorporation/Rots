@@ -42,8 +42,8 @@ fn execute_cli() {
         CliCommand::Run { data_dir, rounds } => {
             RunCmd::execute(&data_dir, rounds);
         }
-        CliCommand::Start { config_path } => {
-            StartCmd::execute(config_path);
+        CliCommand::Start { config_path, reward_address } => {
+            StartCmd::execute(config_path, reward_address);
         }
         CliCommand::ClusterInit {
             num_nodes,

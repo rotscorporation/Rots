@@ -27,7 +27,10 @@ pub enum CliCommand {
         rpc_url: Option<String>,
     },
     /// Inicia el demonio del servidor validador distribuido conectado a la red P2P.
-    Start { config_path: Option<String> },
+    Start {
+        config_path: Option<String>,
+        reward_address: Option<String>,
+    },
     /// Genera la configuración, claves y génesis para un clúster de N nodos.
     ClusterInit {
         num_nodes: usize,
@@ -66,7 +69,8 @@ impl CliCommand {
             }
             "start" => {
                 let config_path = args.get(2).cloned();
-                Self::Start { config_path }
+                let reward_address = args.get(3).cloned();
+                Self::Start { config_path, reward_address }
             }
             "cluster-init" => {
                 let num_nodes: usize = args

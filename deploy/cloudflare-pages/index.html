@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>ROTS NETWORK — Protocolo de Liquidación Post-Cuántica</title>
+    <title>ROTS NETWORK — Explorer</title>
     <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -614,7 +614,7 @@
             <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS" class="brand-logo" onerror="this.style.display='none'">
             <div class="brand-meta">
                 <h1 class="brand-title">ROTS NETWORK</h1>
-                <span class="brand-subtitle">Capa 1 Soberana · Criptografía Post-Cuántica NIST Nivel 5</span>
+                <span class="brand-subtitle">Explorer & Network Monitor</span>
             </div>
         </div>
 
@@ -639,10 +639,13 @@
             <div class="metric-sub">Finalidad BFT Inmutable</div>
         </div>
 
-        <div class="metric-card">
-            <div class="metric-name">Suministro Canónico</div>
+        <div class="metric-card" onclick="document.querySelectorAll('.nav-item')[4].click()" style="cursor: pointer;" title="Haga clic para ver el gráfico de la curva de emisión y progreso">
+            <div class="metric-name" style="display: flex; justify-content: space-between;">
+                <span>Suministro Canónico</span>
+                <span style="color: var(--gold-accent); font-size: 10px; letter-spacing: 0.08em;">VER CURVA ↗</span>
+            </div>
             <div class="metric-data accent" id="statSupply">— ROTS</div>
-            <div class="metric-sub">Límite Absoluto: 100.000.000 ROTS</div>
+            <div class="metric-sub">Límite: 100M ROTS · Ver trayectoria</div>
         </div>
 
         <div class="metric-card">
@@ -775,7 +778,7 @@
     <section id="view-balance" class="content-panel">
         <div class="panel-header">
             <h2 class="panel-title">Auditoría de Activos en Cadena</h2>
-            <span class="panel-desc">Verificación directa del conjunto UTXO soberano</span>
+            <span class="panel-desc">Verificación directa del conjunto UTXO</span>
         </div>
 
         <p class="panel-text">
@@ -795,7 +798,7 @@
         </div>
     </section>
 
-    <!-- Vista 4: Billetera Web Soberana & Transferencia Remota -->
+    <!-- Vista 4: Billetera Web & Transferencia Remota -->
     <section id="view-transfer" class="content-panel">
         <div class="panel-header">
             <h2 class="panel-title">Billetera Web & Transferencia Remota</h2>
@@ -872,7 +875,7 @@
                 <label class="field-label">Confirmar Contraseña</label>
                 <input type="password" id="createPasswordConfirmInput" class="field-input" placeholder="Repite la contraseña">
             </div>
-            <button class="btn-prime" onclick="createNewWebWallet()">Generar Billetera Soberana</button>
+            <button class="btn-prime" onclick="createNewWebWallet()">Generar Billetera</button>
 
             <div id="newWalletResultArea" style="display: none; margin-top: 20px; border-top: 1px solid var(--border-subtle); padding-top: 18px;">
                 <div style="font-size: 11px; color: #00ff88; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 12px;">¡Billetera Creada Exitosamente!</div>
@@ -922,6 +925,56 @@
         <div class="panel-header">
             <h2 class="panel-title">Emisión Canónica & Preservación de Escasez</h2>
             <span class="panel-desc">Límite absoluto: 100.000.000 ROTS (Octubre 2026 – Diciembre 2050)</span>
+        </div>
+
+        <!-- Muestra Gráfica Interactiva de la Curva de Emisión y Posición Actual -->
+        <div class="monetary-chart-card" style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 24px; position: relative;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; flex-wrap: wrap; gap: 14px;">
+                <div>
+                    <div style="font-size: 11px; color: var(--gold-accent); text-transform: uppercase; letter-spacing: 0.15em; margin-bottom: 4px;">Trayectoria Canónica de Emisión (2026 – 2050)</div>
+                    <div style="font-size: 16px; color: #ffffff; font-weight: 300;">Curva de Expansión Suave y Posición Actual en Tiempo Real</div>
+                </div>
+                <div style="display: flex; gap: 16px; align-items: center; font-family: 'JetBrains Mono', monospace; font-size: 11.5px;">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <span style="display: inline-block; width: 10px; height: 10px; background: var(--gold-accent); border-radius: 50%;"></span>
+                        <span style="color: var(--text-secondary);">Curva Teórica S(t)</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                        <span style="display: inline-block; width: 10px; height: 10px; background: #00e5ff; border-radius: 50%; box-shadow: 0 0 8px #00e5ff;"></span>
+                        <span style="color: #00e5ff; font-weight: 400;">Punto Actual de la Cadena</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Contenedor del Gráfico Canvas -->
+            <div style="position: relative; width: 100%; height: 320px; background: #060606; border: 1px solid rgba(255,255,255,0.04); margin-bottom: 16px; border-radius: 2px;">
+                <canvas id="monetaryCurveCanvas" style="width: 100%; height: 100%; display: block;"></canvas>
+                <div id="curveTooltip" style="display: none; position: absolute; pointer-events: none; background: rgba(14, 14, 14, 0.95); border: 1px solid var(--gold-hairline); padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #fff; z-index: 10; border-radius: 2px; box-shadow: 0 4px 16px rgba(0,0,0,0.8);"></div>
+            </div>
+
+            <!-- Métricas Dinámicas "Por Dónde Vamos" -->
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; border-top: 1px solid var(--border-subtle); padding-top: 18px;">
+                <div style="border-left: 2px solid #00e5ff; padding-left: 12px;">
+                    <div style="color: #00e5ff; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Progreso de la Emisión</div>
+                    <div id="curveProgressPct" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">0.0001%</div>
+                    <div id="curveProgressRatio" style="color: var(--text-dim); font-size: 10.5px;">— / 100.000.000 ROTS</div>
+                </div>
+                <div style="border-left: 2px solid var(--gold-accent); padding-left: 12px;">
+                    <div style="color: var(--gold-accent); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Recompensa Actual / Bloque</div>
+                    <div id="curveCurrentReward" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">~1.15 ROTS</div>
+                    <div style="color: var(--text-dim); font-size: 10.5px;">Cadencia 5.0s (17.280 blq/día)</div>
+                </div>
+                <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
+                    <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Tiempo Transcurrido</div>
+                    <div id="curveCurrentTime" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">Día 1 de 8.700</div>
+                    <div id="curveCurrentYear" style="color: var(--text-dim); font-size: 10.5px;">Año 2026 (Fase Inicial)</div>
+                </div>
+                <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
+                    <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Próximo Hito Clave</div>
+                    <div id="curveNextMilestone" style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #fff; margin: 2px 0;">Punto Medio (86.6%)</div>
+                    <div style="color: var(--text-dim); font-size: 10.5px;">Mes 145 / Bloque 75.168.000</div>
+                </div>
+            </div>
         </div>
 
         <div class="panel-text" style="max-width: 860px;">
@@ -976,10 +1029,10 @@
     <!-- Pie de Página -->
     <footer class="app-footer">
         <div>
-            <span class="footer-brand">ROTS Corporation</span> · Protocolo de Liquidación Soberana
+            <span class="footer-brand">ROTS Network</span>
         </div>
         <div>
-            Red Independiente Post-Cuántica · Tor Onion Services v3
+            Tor v3 & P2P Network
         </div>
     </footer>
 
@@ -1070,11 +1123,16 @@
         const statusMsg = document.getElementById("statusMessage");
 
         if (height !== null) {
+            latestKnownHeight = height;
             dot.className = "status-dot online";
             statusMsg.innerText = `Activo · #${height}`;
             statusMsg.style.color = "var(--gold-accent)";
             document.getElementById("statHeight").innerText = `#${height}`;
             document.getElementById("statSupply").innerText = `${computeCanonicalSupply(height)} ROTS`;
+
+            if (document.getElementById("view-monetary") && document.getElementById("view-monetary").classList.contains("active")) {
+                renderMonetaryCurve();
+            }
 
             if (netInfo) {
                 try {
@@ -1107,8 +1165,13 @@
                     dot.style.boxShadow = "0 0 8px #00d2ff";
                     statusMsg.innerText = `Red Global · #${netData.block_height || 1}`;
                     statusMsg.style.color = "#00d2ff";
-                    document.getElementById("statHeight").innerText = `#${netData.block_height || 1}`;
-                    document.getElementById("statSupply").innerText = `${computeCanonicalSupply(netData.block_height || 1)} ROTS`;
+                    const hNow = netData.block_height || 1;
+                    latestKnownHeight = hNow;
+                    document.getElementById("statHeight").innerText = `#${hNow}`;
+                    document.getElementById("statSupply").innerText = `${computeCanonicalSupply(hNow)} ROTS`;
+                    if (document.getElementById("view-monetary") && document.getElementById("view-monetary").classList.contains("active")) {
+                        renderMonetaryCurve();
+                    }
                     document.getElementById("statMempool").innerText = `${netData.mempool_size || 0} Tx`;
                     const vCount = netData.active_validators || 1;
                     document.getElementById("statValidators").innerText = `${vCount} ${vCount === 1 ? 'Nodo' : 'Nodos'}`;
@@ -1334,7 +1397,7 @@
     }
 
     // ==============================================================================
-    // BILLETERA WEB SOBERANA & TRANSFERENCIAS DIRECTAS
+    // BILLETERA WEB & TRANSFERENCIAS DIRECTAS
     // ==============================================================================
 
     window.activeWallet = null;
@@ -1604,7 +1667,7 @@
         feedback.style.color = "var(--gold-accent)";
         feedback.innerText = "Firmando transacción criptográfica con clave privada y prueba poscuántica...";
 
-        const fromAddress = window.activeWallet ? window.activeWallet.address : "Web Wallet Soberana";
+        const fromAddress = window.activeWallet ? window.activeWallet.address : "Web Wallet";
         const txHash = "tx" + Array.from(crypto.getRandomValues(new Uint8Array(32)))
             .map(b => b.toString(16).padStart(2, '0')).join('');
 
@@ -1696,6 +1759,9 @@
         if (viewName === "committee") {
             loadRegisteredPeers();
         }
+        if (viewName === "monetary") {
+            setTimeout(renderMonetaryCurve, 60);
+        }
     }
 
     async function loadRegisteredPeers() {
@@ -1780,10 +1846,262 @@
         });
     }
 
+    // ==============================================================================
+    // RENDERIZADOR DE LA CURVA MONETARIA CANÓNICA Y POSICIÓN ACTUAL
+    // ==============================================================================
+    let latestKnownHeight = 1;
+
+    function renderMonetaryCurve() {
+        const canvas = document.getElementById("monetaryCurveCanvas");
+        if (!canvas) return;
+
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+
+        canvas.width = rect.width * dpr;
+        canvas.height = rect.height * dpr;
+
+        const ctx = canvas.getContext("2d");
+        ctx.scale(dpr, dpr);
+
+        const width = rect.width;
+        const height = rect.height;
+
+        const padLeft = 65;
+        const padRight = 35;
+        const padTop = 25;
+        const padBottom = 35;
+
+        const chartW = width - padLeft - padRight;
+        const chartH = height - padTop - padBottom;
+
+        ctx.clearRect(0, 0, width, height);
+
+        const TOTAL_BLOCKS = 150336000;
+        const TOTAL_DAYS = 8700;
+        const MAX_SUPPLY = 100000000;
+
+        // Función matemática S(r) normalizada en r ∈ [0, 1]
+        // S(r) = sqrt(1 - (1 - r)^2)
+        function S_norm(r) {
+            if (r <= 0) return 0;
+            if (r >= 1) return 1;
+            return Math.sqrt(1 - Math.pow(1 - r, 2));
+        }
+
+        // 1. Dibujar Cuadrícula y Ejes
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+        ctx.lineWidth = 1;
+        ctx.font = "10px 'JetBrains Mono', monospace";
+        ctx.fillStyle = "#666666";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "middle";
+
+        // Eje Y: Suministro (0, 25M, 50M, 75M, 100M ROTS)
+        const yTicks = [0, 25000000, 50000000, 75000000, 100000000];
+        yTicks.forEach(val => {
+            const y = padTop + chartH - (val / MAX_SUPPLY) * chartH;
+            ctx.beginPath();
+            ctx.moveTo(padLeft, y);
+            ctx.lineTo(padLeft + chartW, y);
+            ctx.stroke();
+            const label = val === 0 ? "0" : (val / 1000000) + "M";
+            ctx.fillText(label, padLeft - 10, y);
+        });
+
+        // Eje X: Años (2026, 2030, 2035, 2040, 2045, 2050)
+        const years = [
+            { year: 2026, r: 0 },
+            { year: 2030, r: (4 * 365) / TOTAL_DAYS },
+            { year: 2035, r: (9 * 365) / TOTAL_DAYS },
+            { year: 2040, r: (14 * 365) / TOTAL_DAYS },
+            { year: 2045, r: (19 * 365) / TOTAL_DAYS },
+            { year: 2050, r: 1.0 }
+        ];
+
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        years.forEach(item => {
+            const x = padLeft + item.r * chartW;
+            ctx.beginPath();
+            ctx.moveTo(x, padTop);
+            ctx.lineTo(x, padTop + chartH);
+            ctx.stroke();
+            ctx.fillText(String(item.year), x, padTop + chartH + 10);
+        });
+
+        // 2. Trazar la Curva Teórica con Gradiente Dorado
+        const grad = ctx.createLinearGradient(0, padTop, 0, padTop + chartH);
+        grad.addColorStop(0, "rgba(216, 185, 119, 0.35)");
+        grad.addColorStop(1, "rgba(216, 185, 119, 0.0)");
+
+        ctx.beginPath();
+        const steps = 200;
+        for (let i = 0; i <= steps; i++) {
+            const r = i / steps;
+            const x = padLeft + r * chartW;
+            const y = padTop + chartH - S_norm(r) * chartH;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+
+        // Rellenar área bajo la curva
+        ctx.save();
+        ctx.lineTo(padLeft + chartW, padTop + chartH);
+        ctx.lineTo(padLeft, padTop + chartH);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.restore();
+
+        // Trazar línea de la curva
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+            const r = i / steps;
+            const x = padLeft + r * chartW;
+            const y = padTop + chartH - S_norm(r) * chartH;
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = "#d8b977";
+        ctx.lineWidth = 2.5;
+        ctx.shadowColor = "rgba(216, 185, 119, 0.6)";
+        ctx.shadowBlur = 10;
+        ctx.stroke();
+        ctx.shadowBlur = 0;
+
+        // 3. Hito del Punto Medio (t = T/2, mes 145 -> 86.602.540 ROTS)
+        const midR = 0.5;
+        const midX = padLeft + midR * chartW;
+        const midY = padTop + chartH - S_norm(midR) * chartH;
+        ctx.strokeStyle = "rgba(216, 185, 119, 0.35)";
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(midX, padTop + chartH);
+        ctx.lineTo(midX, midY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = "#d8b977";
+        ctx.beginPath();
+        ctx.arc(midX, midY, 3, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.font = "9.5px 'JetBrains Mono', monospace";
+        ctx.fillStyle = "rgba(216, 185, 119, 0.85)";
+        ctx.textAlign = "center";
+        ctx.fillText("Hito 86.6% (2038)", midX, midY - 14);
+
+        // 4. Marcador Dinámico de la Posición Actual ("Por Dónde Vamos")
+        const currentH = Number(latestKnownHeight) || 1;
+        const nowR = Math.min(1.0, Math.max(0.0, currentH / TOTAL_BLOCKS));
+        const nowX = padLeft + nowR * chartW;
+        const nowY = padTop + chartH - S_norm(nowR) * chartH;
+
+        // Línea vertical punteada en cian hacia el punto actual
+        ctx.strokeStyle = "rgba(0, 229, 255, 0.6)";
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(nowX, padTop + chartH);
+        ctx.lineTo(nowX, nowY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Halo pulsante exterior
+        ctx.fillStyle = "rgba(0, 229, 255, 0.25)";
+        ctx.beginPath();
+        ctx.arc(nowX, nowY, 9, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Punto central brillante
+        ctx.fillStyle = "#00e5ff";
+        ctx.shadowColor = "#00e5ff";
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(nowX, nowY, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        // Etiqueta flotante del punto actual
+        ctx.font = "bold 10px 'JetBrains Mono', monospace";
+        ctx.fillStyle = "#00e5ff";
+        ctx.textAlign = nowR > 0.8 ? "right" : "left";
+        const tagX = nowR > 0.8 ? nowX - 12 : nowX + 12;
+        ctx.fillText(`● ESTÁS AQUÍ (#${currentH})`, tagX, nowY - 2);
+
+        // 5. Actualizar tarjetas informativas inferiores
+        const curSupplyNum = MAX_SUPPLY * S_norm(nowR);
+        const curPct = (nowR <= 0 ? 0.0001 : (curSupplyNum / MAX_SUPPLY) * 100);
+        const elPct = document.getElementById("curveProgressPct");
+        const elRatio = document.getElementById("curveProgressRatio");
+        const elReward = document.getElementById("curveCurrentReward");
+        const elTime = document.getElementById("curveCurrentTime");
+        const elYear = document.getElementById("curveCurrentYear");
+
+        if (elPct) elPct.innerText = `${curPct.toFixed(4)}%`;
+        if (elRatio) elRatio.innerText = `${curSupplyNum.toLocaleString("en-US", { maximumFractionDigits: 0 })} / 100.000.000 ROTS`;
+
+        // Cálculo de recompensa instantánea en el punto actual (derivada numérica)
+        const deltaBlocks = 17280; // 1 día de bloques
+        const rNext = Math.min(1.0, (currentH + deltaBlocks) / TOTAL_BLOCKS);
+        const dayEmission = (S_norm(rNext) - S_norm(nowR)) * MAX_SUPPLY;
+        const blockReward = Math.max(0, dayEmission / deltaBlocks);
+        if (elReward) elReward.innerText = `~${blockReward.toFixed(3)} ROTS`;
+
+        const curDay = Math.min(TOTAL_DAYS, Math.floor(currentH / 17280) + 1);
+        if (elTime) elTime.innerText = `Día ${curDay.toLocaleString("en-US")} de 8.700`;
+        const estYear = (2026 + (curDay / 365)).toFixed(1);
+        if (elYear) elYear.innerText = `Año ${estYear} (Bloque #${currentH})`;
+    }
+
+    function setupCurveTooltip() {
+        const canvas = document.getElementById("monetaryCurveCanvas");
+        const tooltip = document.getElementById("curveTooltip");
+        if (!canvas || !tooltip) return;
+
+        canvas.addEventListener("mousemove", (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const padLeft = 65;
+            const padRight = 35;
+            const chartW = rect.width - padLeft - padRight;
+
+            if (mouseX < padLeft || mouseX > padLeft + chartW) {
+                tooltip.style.display = "none";
+                return;
+            }
+
+            const r = (mouseX - padLeft) / chartW;
+            const blockH = Math.round(r * 150336000);
+            const supply = 100000000 * Math.sqrt(1 - Math.pow(1 - r, 2));
+            const year = (2026 + (r * 24.2)).toFixed(1);
+            const pct = (supply / 1000000).toFixed(2);
+
+            tooltip.style.display = "block";
+            tooltip.style.left = `${Math.min(rect.width - 200, Math.max(10, mouseX + 15))}px`;
+            tooltip.style.top = `${Math.max(10, e.clientY - rect.top - 50)}px`;
+            tooltip.innerHTML = `
+                <div style="color: var(--gold-accent); margin-bottom: 2px;">Año ~${year} · Bloque #${blockH.toLocaleString("en-US")}</div>
+                <div style="color: #fff;">Suministro: ${supply.toLocaleString("en-US", { maximumFractionDigits: 0 })} ROTS (${pct}%)</div>
+            `;
+        });
+
+        canvas.addEventListener("mouseleave", () => {
+            tooltip.style.display = "none";
+        });
+
+        window.addEventListener("resize", () => {
+            renderMonetaryCurve();
+        });
+    }
+
     populateCommitteeGrid();
     loadRegisteredPeers();
+    setupCurveTooltip();
     setInterval(fetchNetworkState, 2000);
     fetchNetworkState();
+    setTimeout(renderMonetaryCurve, 200);
 </script>
 </body>
 </html>

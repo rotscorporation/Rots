@@ -55,8 +55,9 @@ impl ConsensusWorker {
         &mut self,
         entry: EncryptedMempoolEntry,
     ) -> Result<Hash512, MempoolError> {
+        let utxo = self.utxo_set.lock().unwrap();
         let mut mempool = self.mempool.lock().unwrap();
-        let blind_id = mempool.insert_encrypted(entry)?;
+        let blind_id = mempool.insert_encrypted(entry, &utxo)?;
 
         // Si poseemos cuota privada por umbral, generamos y adjuntamos inmediatamente nuestra cuota DLEQ
         if self.engine.my_threshold_share.is_some() && self.engine.threshold_key_set.is_some() {
@@ -270,7 +271,7 @@ impl ConsensusWorker {
             .map_err(|e| format!("Transición de estado inválida para bloque {}: {}", block.header.height, e))?;
 
             let expected_state_root = speculative_utxo.state_root();
-            if !block.header.state_root.is_zero() && block.header.state_root != expected_state_root {
+            if block.header.state_root != expected_state_root {
                 return Err(format!(
                     "Discrepancia de state_root en bloque {}: esperado {}, recibido {}",
                     block.header.height,
@@ -360,13 +361,10 @@ impl ConsensusWorker {
                 utxo_set.clone()
             };
 
-            // 2. Remover transacciones minadas de la mempool
+            // 2. Remover transacciones minadas y conflictivas de la mempool (VULN-08)
             {
                 let mut mempool = self.mempool.lock().unwrap();
-                for tx in block.regular_transactions() {
-                    let tx_id = tx.tx_id();
-                    mempool.remove(&tx_id);
-                }
+                mempool.remove_mined_and_conflicting_transactions(block.regular_transactions());
             }
 
             // 3. Persistir bloque en disco, guardar instantánea UTXO y actualizar metadatos sin anidar locks de UTXO
@@ -442,12 +440,10 @@ impl ConsensusWorker {
             utxo_set.clone()
         };
 
-        // 2. Remover transacciones minadas de la mempool
+        // 2. Remover transacciones minadas y conflictivas de la mempool (VULN-08)
         {
             let mut mempool = self.mempool.lock().unwrap();
-            for tx in block.regular_transactions() {
-                mempool.remove(&tx.tx_id());
-            }
+            mempool.remove_mined_and_conflicting_transactions(block.regular_transactions());
         }
 
         // 3. Persistir bloque en disco, guardar instantánea UTXO y actualizar metadatos

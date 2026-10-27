@@ -190,7 +190,13 @@ impl MessageCodec {
                 }
                 let count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
                 let mut offset = 4;
-                let mut required_transactions = Vec::with_capacity(count);
+                let max_possible = (payload.len().saturating_sub(offset)) / 4;
+                if count > max_possible || count > 20_000 {
+                    return Err(NetworkError::Serialization(
+                        "Conteo inválido de transacciones en GossipCrList excede tamaño físico".into(),
+                    ));
+                }
+                let mut required_transactions = Vec::with_capacity(count.min(512));
 
                 for _ in 0..count {
                     if payload.len() < offset + 4 {
@@ -226,7 +232,13 @@ impl MessageCodec {
                 }
                 let count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
                 let mut offset = 4;
-                let mut blocks = Vec::with_capacity(count);
+                let max_possible = (payload.len().saturating_sub(offset)) / 4;
+                if count > max_possible || count > 5_000 {
+                    return Err(NetworkError::Serialization(
+                        "Conteo inválido de bloques en BlocksResponse excede tamaño físico".into(),
+                    ));
+                }
+                let mut blocks = Vec::with_capacity(count.min(256));
 
                 for _ in 0..count {
                     if payload.len() < offset + 4 {

@@ -33,13 +33,14 @@ pub struct PqcDualBindingCommitment {
 
 impl PqcDualBindingCommitment {
     /// Crea un nuevo compromiso híbrido con doble vinculación a partir de un valor y un factor de cegado.
-    pub fn commit(value: u64, blinding: &Scalar) -> Self {
-        let pedersen = PedersenCommitment::commit(value, blinding);
+    pub fn commit<V: super::commitment::IntoAmount128>(value: V, blinding: &Scalar) -> Self {
+        let val_128 = value.to_u128();
+        let pedersen = PedersenCommitment::commit(val_128, blinding);
 
         // Vinculación post-cuántica resistente a Shor y Grover:
         // C_pqc = BLAKE3-512(v || r) con separación de dominio estricta.
-        let mut preimage = Vec::with_capacity(8 + 32);
-        preimage.extend_from_slice(&value.to_le_bytes());
+        let mut preimage = Vec::with_capacity(16 + 32);
+        preimage.extend_from_slice(&val_128.to_le_bytes());
         preimage.extend_from_slice(blinding.as_bytes());
 
         let pqc_binding = hash512_with_domain(DOMAIN_PQC_ZK_COMMITMENT, &preimage);
@@ -51,12 +52,13 @@ impl PqcDualBindingCommitment {
         }
     }
 
-    /// Crea un compromiso híbrido público (sin factor de cegado) para comisiones.
-    pub fn commit_public(value: u64) -> Self {
-        let pedersen = PedersenCommitment::commit_public(value);
+    /// Crea un compromiso híbrido público (sin factor de cegado) para comisiones o montos explícitos.
+    pub fn commit_public<V: super::commitment::IntoAmount128>(value: V) -> Self {
+        let val_128 = value.to_u128();
+        let pedersen = PedersenCommitment::commit_public(val_128);
 
-        let mut preimage = Vec::with_capacity(8 + 32);
-        preimage.extend_from_slice(&value.to_le_bytes());
+        let mut preimage = Vec::with_capacity(16 + 32);
+        preimage.extend_from_slice(&val_128.to_le_bytes());
         preimage.extend_from_slice(Scalar::ZERO.as_bytes());
 
         let pqc_binding = hash512_with_domain(DOMAIN_PQC_ZK_COMMITMENT, &preimage);
@@ -75,14 +77,15 @@ impl PqcDualBindingCommitment {
     /// 2. La resistencia post-cuántica en BLAKE3-512: $C_{pqc} == \text{BLAKE3-512}(v \parallel r)$.
     ///
     /// Retorna `true` únicamente si ambas verificaciones coinciden con exactitud matemática.
-    pub fn verify_opening(&self, value: u64, blinding: &Scalar) -> bool {
-        let expected_pedersen = PedersenCommitment::commit(value, blinding);
+    pub fn verify_opening<V: super::commitment::IntoAmount128>(&self, value: V, blinding: &Scalar) -> bool {
+        let val_128 = value.to_u128();
+        let expected_pedersen = PedersenCommitment::commit(val_128, blinding);
         if self.pedersen != expected_pedersen {
             return false;
         }
 
-        let mut preimage = Vec::with_capacity(8 + 32);
-        preimage.extend_from_slice(&value.to_le_bytes());
+        let mut preimage = Vec::with_capacity(16 + 32);
+        preimage.extend_from_slice(&val_128.to_le_bytes());
         preimage.extend_from_slice(blinding.as_bytes());
 
         let expected_pqc = hash512_with_domain(DOMAIN_PQC_ZK_COMMITMENT, &preimage);

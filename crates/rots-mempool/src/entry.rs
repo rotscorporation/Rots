@@ -132,8 +132,31 @@ pub struct EncryptedMempoolEntry {
     pub received_timestamp: u64,
     /// Lista de outpoints declarados para detección temprana de conflictos de doble gasto.
     pub declared_spent_outpoints: Vec<OutPoint>,
+    /// Pruebas criptográficas de propiedad sobre los outpoints declarados para prevenir secuestros de UTXOs ajenos (VULN-05).
+    pub ownership_proofs: Vec<OutpointOwnershipProof>,
     /// Cuotas parciales de descifrado reunidas de los validadores, indexadas por participant_id.
     pub decryption_shares: HashMap<u32, DecryptionShare>,
+}
+
+/// Prueba criptográfica de propiedad sobre un outpoint declarado en una transacción cifrada (VULN-05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutpointOwnershipProof {
+    /// Outpoint cuya titularidad se demuestra.
+    pub outpoint: OutPoint,
+    /// Clave pública PQC correspondiente al hash de dirección del UTXO.
+    pub public_key: Vec<u8>,
+    /// Firma criptográfica PQC generada sobre el `blind_id` de la transacción cifrada.
+    pub signature: Vec<u8>,
+}
+
+impl OutpointOwnershipProof {
+    pub fn new(outpoint: OutPoint, public_key: Vec<u8>, signature: Vec<u8>) -> Self {
+        Self {
+            outpoint,
+            public_key,
+            signature,
+        }
+    }
 }
 
 impl EncryptedMempoolEntry {
@@ -157,8 +180,15 @@ impl EncryptedMempoolEntry {
             fee_rate,
             received_timestamp,
             declared_spent_outpoints,
+            ownership_proofs: Vec::new(),
             decryption_shares: HashMap::new(),
         }
+    }
+
+    /// Adjunta las pruebas criptográficas de propiedad sobre los outpoints declarados (VULN-05).
+    pub fn with_ownership_proofs(mut self, proofs: Vec<OutpointOwnershipProof>) -> Self {
+        self.ownership_proofs = proofs;
+        self
     }
 
     /// Agrega y verifica formalmente una cuota de descifrado con su prueba DLEQ Chaum-Pedersen.

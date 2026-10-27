@@ -110,18 +110,29 @@ impl Mempool {
 
     /// Purga transacciones confirmadas en un nuevo bloque y aquellas invalidadas por doble gasto.
     pub fn remove_mined_transactions(&mut self, block_txs: &[Transaction]) {
-        for tx in block_txs {
-            // Si la transacción estaba en la mempool, la removemos
-            self.remove(&tx.tx_id());
+        self.remove_mined_and_conflicting_transactions(block_txs);
+    }
 
-            // Si gastó outpoints que estaban referenciados por otras transacciones en mempool,
-            // esas transacciones conflictivas deben ser expulsadas (tanto claras como cifradas)
+    /// Purga transacciones confirmadas y remueve cualquier transacción pendiente (clara o cifrada)
+    /// que dependa de outpoints ya consumidos en el bloque finalizado (prevención de fuga de transacciones VULN-08).
+    pub fn remove_mined_and_conflicting_transactions(&mut self, block_txs: &[Transaction]) {
+        let mut conflicting_ids = std::collections::HashSet::new();
+
+        // 1. Recolectar todos los outpoints gastados por las transacciones del bloque
+        for tx in block_txs {
+            conflicting_ids.insert(tx.tx_id());
+
             for input in &tx.inputs {
-                if let Some(conflicting_id) = self.spent_outpoints.get(&input.previous_outpoint).copied() {
-                    self.remove(&conflicting_id);
-                    self.remove_encrypted(&conflicting_id);
+                if let Some(&conflicting_id) = self.spent_outpoints.get(&input.previous_outpoint) {
+                    conflicting_ids.insert(conflicting_id);
                 }
             }
+        }
+
+        // 2. Expulsar de la mempool regular y de la mempool cifrada todas las transacciones conflictivas
+        for tx_id in conflicting_ids {
+            self.remove(&tx_id);
+            self.remove_encrypted(&tx_id);
         }
     }
 
@@ -178,8 +189,12 @@ impl Mempool {
         self.by_id.values()
     }
 
-    /// Inserta una transacción cifrada en la mempool a ciegas verificando ausencias de conflicto en outpoints declarados.
-    pub fn insert_encrypted(&mut self, entry: EncryptedMempoolEntry) -> Result<Hash512, MempoolError> {
+    /// Inserta una transacción cifrada en la mempool a ciegas verificando la titularidad de los outpoints (VULN-05) y ausencias de conflicto.
+    pub fn insert_encrypted(
+        &mut self,
+        entry: EncryptedMempoolEntry,
+        utxo_set: &UtxoSet,
+    ) -> Result<Hash512, MempoolError> {
         // 1. Limpiar transacciones expiradas según el TTL
         self.clean_expired(entry.received_timestamp);
 
@@ -190,7 +205,32 @@ impl Mempool {
             return Err(MempoolError::TransactionAlreadyExists(blind_id));
         }
 
-        // 3. Verificar que ninguno de sus outpoints declarados esté ya en conflicto
+        // 3. Verificación estricta de titularidad criptográfica sobre los outpoints declarados (VULN-05)
+        for outpoint in &entry.declared_spent_outpoints {
+            let utxo = utxo_set
+                .get(outpoint)
+                .ok_or_else(|| MempoolError::OutpointNotFound(Box::new(*outpoint)))?;
+
+            let proof = entry
+                .ownership_proofs
+                .iter()
+                .find(|p| p.outpoint == *outpoint)
+                .ok_or_else(|| MempoolError::MissingOwnershipProof(Box::new(*outpoint)))?;
+
+            let pubkey_hash = rots_crypto_hash::hash512(&proof.public_key);
+            if pubkey_hash != utxo.output.recipient_pubkey_hash {
+                return Err(MempoolError::OwnershipVerificationFailed(Box::new(*outpoint)));
+            }
+
+            rots_crypto_pqc::verify_pqc_signature(
+                &proof.public_key,
+                &proof.signature,
+                blind_id.as_bytes(),
+            )
+            .map_err(|_| MempoolError::OwnershipVerificationFailed(Box::new(*outpoint)))?;
+        }
+
+        // 4. Verificar que ninguno de sus outpoints declarados esté ya en conflicto
         for outpoint in &entry.declared_spent_outpoints {
             if let Some(&existing_id) = self.spent_outpoints.get(outpoint) {
                 return Err(MempoolError::OutpointConflict {
@@ -200,7 +240,7 @@ impl Mempool {
             }
         }
 
-        // 4. Validar tasa de comisión mínima declarada
+        // 5. Validar tasa de comisión mínima declarada
         if entry.fee_rate < self.config.min_fee_rate_per_byte {
             return Err(MempoolError::FeeRateTooLow {
                 fee_rate: entry.fee_rate,

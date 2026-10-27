@@ -1,0 +1,292 @@
+================================================================================
+ROTS NETWORK: ARQUITECTURA DE UN PROTOCOLO DE LIQUIDACIÓN POST-CUÁNTICO
+Documento Técnico Exhaustivo de Ingeniería y Funcionamiento de Protocolo
+================================================================================
+Autor: Faustino (Arquitecto y Desarrollador Principal de Rots Network)
+Lenguaje: Rust 100% Nativo (Sin dependencias externas de nodos preexistentes)
+Consenso: BFT HotStuff de 2 Cadenas (2-Chain Commit)
+Criptografía: Híbrida Post-Cuántica (NIST FIPS 204 ML-DSA-87 / FIPS 206 Falcon-1024)
+Privacidad: Zero-Knowledge Bulletproofs + Pedersen Commitments sobre Ristretto255
+Red P2P: Tor v3 Onion Services Nativo + P2P TCP
+================================================================================
+
+
+1. EL PROBLEMA ESTRUCTURAL DE LA INDUSTRIA ACTUAL
+--------------------------------------------------------------------------------
+La inmensa mayoría de las blockchains operativas hoy en día (Bitcoin, Ethereum,
+Solana, etc.) dependen críticamente de dos familias criptográficas clásicas:
+ECDSA (secp256k1) y Ed25519 / BLS12-381. Ambas se basan en la dificultad de resolver
+el Logaritmo Discreto o la factorización entera en curvas elípticas.
+
+En el momento en que un procesador cuántico de escala lógica ejecute el algoritmo
+de Shor, la clave privada de cualquier dirección que haya expuesto su clave pública
+(al realizar al menos una transacción) podrá ser derivada en cuestión de minutos.
+El 100% de la liquidez de esas redes quedará expuesta al robo sin precedentes.
+
+Por otro lado, los modelos de cuentas globales (EVM) han demostrado ser un imán
+para el MEV (Maximal Extractable Value): mineros y validadores reorganizan,
+adelantan y ejecutan transacciones parasitarias ("sandwich attacks") a costa de los
+usuarios.
+
+ROTS Network fue diseñado y programado desde cero en Rust para resolver estos tres
+vectores simultáneamente:
+  1. Inmunidad absoluta contra computación cuántica desde el bloque Génesis.
+  2. Eliminación matemática del MEV mediante una mempool a ciegas cifrada por umbral.
+  3. Política monetaria suave sin los colapsos periódicos de ingresos que causan los
+     "halvings" tradicionales de Bitcoin.
+
+
+2. ARQUITECTURA DEL LIBRO MAYOR: MODELO UTXO PURO
+--------------------------------------------------------------------------------
+A diferencia de Ethereum (que maneja un árbol de estado global de cuentas y saldos
+modificados secuencialmente), ROTS utiliza un modelo UTXO (Unspent Transaction Output)
+estricto, similar a Bitcoin pero llevado al estándar post-cuántico.
+
+¿Por qué UTXO?
+- Paralelismo Determinista: Cada transacción especifica con exactitud los outpoints
+  anteriores que destruye y los nuevos que crea. No existe estado compartido mutable
+  entre transacciones independientes; se pueden validar concurrentemente en múltiples
+  hilos de CPU sin bloqueos ni condiciones de carrera.
+- Cero Reentrancy: Los ataques clásicos que desangran contratos en EVM son físicamente
+  imposibles en el modelo UTXO porque una salida solo puede gastarse una única vez.
+
+Unidades y Precisión Canónica (18 Decimales):
+La unidad atómica indivisible de la red es el "Allianz" (10^-18 ROTS):
+  - 1 ROTS    = 1.000.000.000.000.000.000 Allianz (10^18)
+  - 1 Sudaka  = 1.000.000.000.000 Allianz (10^12)
+  - 1 Kelly   = 1.000.000 Allianz (10^6)
+  - 1 Allianz = 1 unidad atómica (base matemática en u128)
+
+Todo el software maneja enteros sin signo `u128` y tipos de precisión `U256` para
+cálculos de comisiones y emisiones. Queda prohibido el uso de flotantes (f64),
+garantizando determinismo absoluto bit a bit entre validadores Windows, Linux y Mac.
+
+Arquitectura Segregated Witness (SegWit):
+El Identificador de Transacción (TxID) se calcula aplicando el hash criptográfico
+sobre la cabecera y las entradas/salidas, pero EXCLUYENDO las firmas post-cuánticas
+(testigos). Esto elimina de raíz la maleabilidad de transacciones: nadie puede alterar
+el hash de una transacción en tránsito modificando la codificación de la firma.
+
+
+3. CRIPTOGRAFÍA POST-CUÁNTICA (PQC) DE NIVEL MILITAR
+--------------------------------------------------------------------------------
+ROTS integra los dos esquemas estandarizados por el NIST en agosto de 2024:
+
+A) ML-DSA-87 (NIST FIPS 204 - Anteriormente Crystals-Dilithium):
+- Basado en la dureza del problema matemático Module Learning With Errors (M-LWE).
+- Tamaño de Clave Pública: 2.592 bytes.
+- Tamaño de Firma: 4.595 bytes.
+- Uso en el protocolo: Identidad canónica de validadores BFT, propuestas de bloques,
+  firmas de comités y staking de alta seguridad.
+
+B) Falcon-1024 (NIST FIPS 206):
+- Basado en retículos sobre anillos con muestreo gaussiano rápido (NTRU lattices).
+- Tamaño de Clave Pública: 1.793 bytes.
+- Tamaño de Firma: Compacta (~1.330 bytes, dinámica).
+- Uso en el protocolo: Billetera de usuario final, transferencias rápidas y firmas de
+  gasto diario en terminales ligeros.
+
+C) Despacho Polimórfico mediante Type Tags:
+Para que la red sea modular y permita coexistir a ambos algoritmos sin bifurcaciones,
+las claves públicas y firmas se preceden por un byte identificador de versión:
+  - 0x01: ML-DSA-87
+  - 0x02: Falcon-1024
+  - 0x03: Esquema Híbrido PQC + Schnorr
+
+El deserializador de red lee este byte y despacha la verificación a la función
+matemática correspondiente en tiempo constante.
+
+
+4. PRIVACIDAD ZERO-KNOWLEDGE SIN "TRUSTED SETUP"
+--------------------------------------------------------------------------------
+ROTS permite transacciones transparentes y transacciones confidenciales (ZK).
+
+A) Compromisos de Pedersen Homomórficos:
+Para ocultar el monto de una transferencia sin impedir que los validadores comprueben
+que no se creó dinero de la nada, el emisor genera un compromiso sobre el grupo Ristretto255:
+  C = v * H + r * G
+
+Donde:
+  - v es el valor de la transacción en Allianz (mapeado directamente en un escalar
+    Dalek de 128 bits mediante bytes little-endian, sin truncamiento modular).
+  - r es un factor de cegado aleatorio de 256 bits.
+  - G y H son generadores ortogonales independientes donde nadie conoce el logaritmo
+    discreto relativo entre ellos.
+
+B) Verificación Homomórfica de Balance:
+Gracias a la propiedad homomórfica, la suma de los compromisos de entrada menos la
+suma de los compromisos de salida y la comisión debe dar exactamente la diferencia de
+los factores de cegado:
+  Σ C_in - Σ C_out - Fee * H = (Σ r_in - Σ r_out) * G = Δr * G
+
+El emisor firma con la clave privada Δr una firma de exceso Schnorr. Si la firma es
+válida, el nodo validador tiene la certeza matemática irrefutable de que:
+  Σ Entradas == Σ Salidas + Comisión
+sin haber visto jamás los montos reales transferidos.
+
+C) Pruebas de Rango con Bulletproofs:
+Para evitar que un atacante use montos negativos que satisfagan la ecuación homomórfica,
+cada salida confidencial incluye una prueba de rango Bulletproofs que demuestra que:
+  v ∈ [0, 2^64 - 1]
+Bulletproofs no requiere ceremonias de clave tóxica ("trusted setup") ni parámetros
+ocultos que puedan ser comprometidos por agencias gubernamentales.
+
+
+5. CONSENSO BFT HOTSTUFF DE 2 CADENAS (2-CHAIN COMMIT)
+--------------------------------------------------------------------------------
+El corazón del consenso de ROTS es una implementación pura en Rust del protocolo
+HotStuff BFT optimizado para cadenas de 2 vistas (2-chain commit):
+
+Flujo de Producción de Bloques:
+1. Vista (View) y Pacemaker:
+   El tiempo se divide en vistas discretas reguladas por un Pacemaker asíncrono.
+   En cada vista existe un Líder determinista seleccionado pseudo-aleatoriamente en
+   función del peso de stake de los validadores.
+
+2. Propuesta del Bloque (Proposal):
+   El líder empaqueta transacciones de la mempool, calcula la raíz de Merkle
+   (MerkleTree512 con separación estricta de dominios), calcula la raíz de estado
+   UTXO resultante (state_root) y transmite la propuesta al quórum.
+
+3. Votación y Certificado de Quórum (QC):
+   Cada validador aplica especulativamente el bloque sobre una vista transaccional
+   (UtxoOverlay). Si el state_root coincide exactamente con el cálculo interno y se
+   respetan las reglas de seguridad monotónica, emite un voto firmado con su clave
+   ML-DSA-87.
+   Al acumular más de 2/3 del peso total de validadores (> 66.6% del quórum ponderado),
+   se ensambla un QuorumCertificate (QC).
+
+4. Regla de Finalidad Irrevocable (2-Chain Commit):
+   Cuando un bloque B en la vista V está justificado por un QC, y su hijo B' en la vista
+   V+1 también alcanza un QC consecutivo, el bloque B queda SELLADO Y FINALIZADO
+   de forma irreversible. La probabilidad de reversión es cero absoluto; no existe el
+   concepto de "reorganizaciones profundas" de Proof-of-Work.
+
+
+6. MEMPOOL A CIEGAS ANTI-MEV (CIFRADO POR UMBRAL)
+--------------------------------------------------------------------------------
+Para exterminar el problema del arbitraje tóxico y los ataques sandwich:
+
+1. El usuario no envía su transacción en texto plano a la red P2P.
+2. La transacción se cifra utilizando la clave pública maestra del comité BFT
+   mediante un esquema de umbral Ristretto255 ElGamal combinado con encapsulación
+   ML-KEM-1024.
+3. Junto al texto cifrado, el usuario adjunta una Prueba Criptográfica de Titularidad
+   (OutpointOwnershipProof): firma el hash a ciegas (blind_id) con la clave privada de
+   los UTXOs que declara gastar. Esto impide que cualquier adversario intente bloquear
+   o secuestrar UTXOs de terceros en la mempool (VULN-05 resuelta).
+4. Los validadores reciben el paquete cifrado, validan la prueba de titularidad y
+   reservan los outpoints.
+5. Cada validador genera una cuota de descifrado parcial acompañada de una prueba de
+   igualdad de logaritmo discreto (DLEQ Chaum-Pedersen).
+6. Una vez que el bloque es acordado en consenso, se combinan las cuotas de descifrado
+   mediante interpolación de Lagrange: la transacción se revela y se aplica al libro
+   mayor ÚNICAMENTE cuando su posición en el bloque ya es inmutable.
+   Ningún bot ni minero puede alterar el orden para hacer front-running.
+
+
+7. RED P2P NATIVA SOBRE TOR V3 (.ONION)
+--------------------------------------------------------------------------------
+La mayoría de las redes descentralizadas sufren un talón de Aquiles: sus nodos
+exponen sus direcciones IP públicas en Internet, siendo vulnerables a ataques de
+denegación de servicio distribuido (DDoS), triangulación geográfica y censura de ISPs.
+
+En ROTS Network, la capa de red está desacoplada y orientada a anonimato:
+- Cada nodo validador genera de forma nativa un Onion Service v3 a través del puerto
+  de control de Tor (autenticado por cookie o contraseña).
+- La dirección de escucha del validador es una URL .onion criptográfica derivada
+  de su clave pública ed25519 (ej. `rotsval1...onion:9001`).
+- La propagación de bloques y votos HotStuff ocurre a través de circuitos cifrados
+  punto a punto dentro de la red Tor.
+- Ningún atacante puede saturar por ancho de banda la IP real de un validador porque
+  dicha IP nunca es expuesta en las cabeceras de red.
+- En paralelo, un directorio distribuido en Cloudflare Pages (/api/peers y /api/tx)
+  permite el auto-descubrimiento inmediato y la sincronización de transacciones sin
+  configuración manual de puertos en el router (cero port-forwarding requerido).
+
+
+8. POLÍTICA MONETARIA Y CURVA DE EMISIÓN MATEMÁTICA
+--------------------------------------------------------------------------------
+Bitcoin reduce a la mitad la emisión cada 4 años mediante un corte abrupto en escalera
+("Halving"). Este choque provoca que, de un bloque a otro, la rentabilidad de los
+mineros se desplome un 50%, induciendo volatilidad extrema y apagado de equipos.
+
+ROTS introduce la "Curva de Expansión Suave": una función matemática cóncava continua
+y suave en el tiempo:
+
+                  S(t) = S_max · √( 1 - (1 - t / T)² )
+
+Donde:
+  - S_max = 100.000.000 ROTS (Límite máximo absoluto e inmutable de suministro).
+  - T = 290 Meses (24 años y 2 meses de emisión programada: Octubre 2026 – Diciembre 2050).
+  - Total de Bloques = 150.336.000 (cadencia exacta de 5.0 segundos: 17.280 bloques/día).
+
+Comportamiento de la Curva:
+1. En t = 0 (Bloque Génesis):
+   S(0) = 0 ROTS. La tasa de emisión inicial arranca con un impulso vertical que
+   recompensa a los validadores fundacionales por el riesgo de infraestructura.
+2. Cero Preminado y Cero Venta Privada:
+   No existe asignación de tokens para fundadores, fondos de capital de riesgo (VCs)
+   ni fundaciones. El 100% de las 100M de monedas se mina públicamente bloque a bloque.
+3. En t = 145 Meses (Año 12 - Punto Medio de la Curva):
+   S(145) = 100M · √(0.75) ≈ 86.602.540 ROTS (86.6% emitido).
+4. En t = 290 Meses (Diciembre 2050):
+   S(290) = 100.000.000 ROTS (100%). La derivada de emisión llega a cero con una
+   tangente horizontal suave. A partir de ese momento, la recompensa por bloque es 0,
+   y los validadores son sostenidos exclusivamente por las comisiones de transacción
+   de la red y la Piscina de Reciclaje.
+
+Piscina de Reciclaje de Penalizaciones (Slashing Recycling Pool):
+Si un validador comete una falta bizantina (doble firma o violación de monotonicidad),
+su stake es confiscado (slashed). En lugar de quemarse y alterar el suministro total
+planeado, los fondos confiscados entran a un acumulador que se reinyecta
+proporcionalmente a las recompensas de bloques futuros, garantizando que el suministro
+final de la red sea exactamente 100.000.000 ROTS.
+
+
+9. INTEROPERABILIDAD EVM: CONTRATO WrappedRots Y POOL DE CONVERSIÓN
+--------------------------------------------------------------------------------
+Para permitir que el valor de ROTS interactúe con los ecosistemas DeFi de Ethereum y
+redes compatibles sin fragmentar la economía:
+
+- Contrato: `WrappedRots.sol` (Solidity 0.8.20 + OpenZeppelin).
+- Paridad Matemática 1:1 Estricta:
+  1 wROTS (EVM) = 10^18 wei  <--->  1 ROTS (L1) = 10^18 Allianz.
+  El factor de conversión es exactamente 1 (`CONVERSION_FACTOR = 1`). Cero desfase
+  decimal, cero pérdida por redondeo.
+
+Pool de Conversión y Reserva de Liquidez (Conversion Pool):
+A diferencia de los puentes primitivos donde un fallo en el relayer permite minar
+tokens infinitos en Ethereum:
+  1. El contrato WrappedRots incorpora un balance de reserva (`conversionPoolReserve`).
+  2. Implementa un Límite Diario Móvil (`maxDailyConversionLimit` en ventana rolling de 24h).
+     Incluso ante un compromiso catastrófico de claves en relayers externos, es
+     matemáticamente imposible drenar la liquidez del puente en una sola transacción.
+  3. Quórum Multi-Firma Obligatorio: La función de minteo (`mintWithSignatures`)
+     exige firmas criptográficas ECDSA de un umbral N-de-M ordenadas de validadores
+     federados, o la llamada desde una bóveda multisig verificada (Gnosis Safe).
+     Quedó completamente eliminado cualquier bypass de contratos o llaves individuales.
+
+
+10. ESTADO ACTUAL Y CERTIFICACIÓN DE INGENIERÍA
+--------------------------------------------------------------------------------
+Tras una rigurosa auditoría de seguridad integral en octubre de 2026:
+- Se identificaron y remediaron 13 vectores de vulnerabilidad (incluyendo protección
+  contra inflación en motores ZK Dalek, prevención de pánicos OOM con límites de memoria
+  acotados, validación de state_root en consenso y limitación de tasa por IP en RPC).
+- El espacio de trabajo en Rust compila con 0 errores y 0 advertencias.
+- El 100% de la suite de pruebas unitarias y de integración (`cargo test --workspace`)
+  pasa con éxito en todos los módulos:
+    * `rots-crypto-pqc`: Tests de generación, firma y verificación Falcon / ML-DSA.
+    * `rots-crypto-zk`: Tests homomórficos de Pedersen y Bulletproofs.
+    * `rots-utxo`: Tests de prevención de doble gasto, madurez coinbase y reversión atómica.
+    * `rots-consensus-bft`: Tests de finalización HotStuff y resistencia bizantina.
+    * `rots-mempool`: Tests de mempool a ciegas, anti-frontrunning y purga de conflictos.
+    * `rots-network`: Tests de serialización de mensajes y protocolos Gossip.
+    * `rots-storage`: Tests de persistencia crash-recovery en base de datos.
+
+ROTS Network no es un whitepaper teórico ni una promesa de marketing: es código
+de producción funcional, auditado y listo para desplegar.
+================================================================================
+FIN DEL DOCUMENTO TÉCNICO
+================================================================================

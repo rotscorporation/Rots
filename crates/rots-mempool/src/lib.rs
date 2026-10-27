@@ -7,7 +7,7 @@ pub mod inclusion_list;
 pub mod pool;
 
 pub use config::{MempoolConfig, DEFAULT_TX_TTL_SECONDS};
-pub use entry::{EncryptedMempoolEntry, EncryptedTxPayload, MempoolEntry, DOMAIN_BLIND_TX};
+pub use entry::{EncryptedMempoolEntry, EncryptedTxPayload, MempoolEntry, OutpointOwnershipProof, DOMAIN_BLIND_TX};
 pub use error::MempoolError;
 pub use inclusion_list::{InclusionList, InclusionListGenerator, InclusionListValidator};
 pub use pool::Mempool;

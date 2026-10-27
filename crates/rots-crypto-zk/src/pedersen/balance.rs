@@ -207,10 +207,10 @@ impl ExcessSignature {
 /// \[
 /// \sum C_{in} - \sum C_{out} - \text{Fee} \cdot G = \Delta r \cdot H
 /// \]
-pub fn verify_transaction_balance(
+pub fn verify_transaction_balance<V: super::commitment::IntoAmount128>(
     input_commitments: &[PedersenCommitment],
     output_commitments: &[PedersenCommitment],
-    fee_atomic: u64,
+    fee_atomic: V,
     excess_signature: &ExcessSignature,
     sighash: &[u8],
 ) -> Result<(), ZkError> {

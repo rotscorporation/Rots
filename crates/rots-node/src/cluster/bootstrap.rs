@@ -113,6 +113,7 @@ impl ClusterBootstrap {
                 peers,
                 data_dir: PathBuf::from("./data"),
                 key_path: PathBuf::from("./validator.key"),
+                reward_address: None,
                 committee_path: PathBuf::from("./committee.txt"),
                 block_time_secs: 5,
                 rpc_addr: Some(rpc_addr),

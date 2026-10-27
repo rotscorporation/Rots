@@ -101,7 +101,15 @@ impl StorageCodec {
         let height = BlockHeight::new(read_u64_le(bytes, &mut offset)?);
         let sig_count = read_u32_le(bytes, &mut offset)? as usize;
 
-        let mut signatures = Vec::with_capacity(sig_count);
+        let min_sig_size = 64 + 4;
+        let max_possible = bytes.len().saturating_sub(offset) / min_sig_size;
+        if sig_count > max_possible || sig_count > 10_000 {
+            return Err(StorageError::SerializationError(
+                "Conteo de firmas en QC excede el tamaño físico restante del payload".into(),
+            ));
+        }
+
+        let mut signatures = Vec::with_capacity(sig_count.min(256));
         for _ in 0..sig_count {
             let voter = read_hash512(bytes, &mut offset)?;
             let sig_len = read_u32_le(bytes, &mut offset)? as usize;
@@ -213,7 +221,15 @@ impl StorageCodec {
 
         let tx_count = read_u32_le(bytes, &mut offset)? as usize;
 
-        let mut transactions = Vec::with_capacity(tx_count);
+        let min_tx_size = 4;
+        let max_possible = bytes.len().saturating_sub(offset) / min_tx_size;
+        if tx_count > max_possible || tx_count > 50_000 {
+            return Err(StorageError::SerializationError(
+                "Conteo de transacciones en bloque excede el tamaño físico restante del payload".into(),
+            ));
+        }
+
+        let mut transactions = Vec::with_capacity(tx_count.min(512));
         for _ in 0..tx_count {
             let tx_len = read_u32_le(bytes, &mut offset)? as usize;
 

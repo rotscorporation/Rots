@@ -21,6 +21,12 @@ pub enum MempoolError {
     InclusionListViolation { omitted_tx_id: Hash512, reason: String },
     /// Error en criptografía de umbral o verificación de cuotas DLEQ en la mempool a ciegas.
     ThresholdError(String),
+    /// El outpoint declarado en una transacción cifrada no existe en el conjunto UTXO (VULN-05).
+    OutpointNotFound(Box<OutPoint>),
+    /// Falta la prueba de propiedad criptográfica para un outpoint declarado en transacción cifrada (VULN-05).
+    MissingOwnershipProof(Box<OutPoint>),
+    /// La firma de propiedad del outpoint declarado es inválida o no corresponde a la dirección (VULN-05).
+    OwnershipVerificationFailed(Box<OutPoint>),
 }
 
 impl fmt::Display for MempoolError {
@@ -39,6 +45,9 @@ impl fmt::Display for MempoolError {
                 write!(f, "Violación de regla anti-censura crList: transacción {omitted_tx_id} omitida ({reason})")
             }
             Self::ThresholdError(msg) => write!(f, "Error de criptografía por umbral en mempool: {msg}"),
+            Self::OutpointNotFound(outpoint) => write!(f, "Outpoint declarado no encontrado en conjunto UTXO: {outpoint}"),
+            Self::MissingOwnershipProof(outpoint) => write!(f, "Falta prueba de propiedad para outpoint declarado: {outpoint}"),
+            Self::OwnershipVerificationFailed(outpoint) => write!(f, "Verificación de propiedad fallida para outpoint: {outpoint}"),
         }
     }
 }

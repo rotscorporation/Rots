@@ -47,6 +47,25 @@ if defined TOR_EXE (
 
 :tor_ready
 echo.
+echo ==============================================================================
+echo BILLETERA DE RECOMPENSAS DE MINADO (COINBASE)
+echo ==============================================================================
+echo ¿Donde deseas que se depositen los ROTS minados por cada bloque sellado?
+echo   • Presiona ENTER directamente para usar la Billetera del Nodo Validador.
+echo   • O pega la direccion de tu billetera (Hash512 de 128 caracteres).
+echo.
+set "CUSTOM_REWARD="
+set /p CUSTOM_REWARD="Ingresa direccion de destino [ENTER = Validador]: "
+
+if not "!CUSTOM_REWARD!"=="" (
+    echo [OK] Recompensas de minado dirigidas a: !CUSTOM_REWARD!
+    set "START_ARGS=rots.conf !CUSTOM_REWARD!"
+) else (
+    echo [OK] Recompensas de minado dirigidas a la Billetera del Nodo Validador.
+    set "START_ARGS=rots.conf"
+)
+
+echo.
 echo Iniciando demonio de validacion HotStuff BFT...
 echo   • Criptografia: ML-DSA-87 + Falcon-1024 (NIST Nivel 5)
 echo   • Tiempo de Bloque: 5 segundos
@@ -56,6 +75,6 @@ echo.
 echo ==============================================================================
 echo.
 
-rots-node.exe start rots.conf
+rots-node.exe start !START_ARGS!
 
 pause

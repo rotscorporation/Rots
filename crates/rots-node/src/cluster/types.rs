@@ -3,6 +3,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use rots_crypto_hash::Hash512;
+
 /// Configuración operativa para un nodo validador distribuido en un clúster multi-servidor.
 #[derive(Clone, Debug)]
 pub struct ClusterNodeConfig {
@@ -16,6 +18,8 @@ pub struct ClusterNodeConfig {
     pub data_dir: PathBuf,
     /// Ruta al archivo que contiene la clave privada del validador (ML-DSA-87).
     pub key_path: PathBuf,
+    /// Dirección opcional personalizada de billetera para recibir las recompensas Coinbase de minado.
+    pub reward_address: Option<Hash512>,
     /// Ruta al archivo descriptor del comité de validadores del clúster.
     pub committee_path: PathBuf,
     /// Intervalo de tiempo objetivo por bloque en segundos (ej. 5 segundos optimizado para Tor y P2P global).
@@ -40,6 +44,7 @@ impl Default for ClusterNodeConfig {
             peers: Vec::new(),
             data_dir: PathBuf::from("./rots_data_node1"),
             key_path: PathBuf::from("./rots_data_node1/validator.key"),
+            reward_address: None,
             committee_path: PathBuf::from("./rots_data_node1/committee.txt"),
             block_time_secs: 5,
             rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),

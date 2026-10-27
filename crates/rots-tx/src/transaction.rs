@@ -259,7 +259,17 @@ impl Transaction {
         let input_count = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
         offset += 4;
 
-        let mut inputs = Vec::with_capacity(input_count);
+        // Protección contra OOM DoS: validar que el conteo no exceda el límite físico
+        let min_input_size = 64 + 4 + 4 + 4; // 76 bytes mínimo por entrada
+        let max_possible_inputs = (bytes.len().saturating_sub(offset)) / min_input_size;
+        if input_count > max_possible_inputs || input_count > 20_000 {
+            return Err(TxError::SerializationError(format!(
+                "Conteo de entradas ({}) excede el límite físico restante ({})",
+                input_count, max_possible_inputs
+            )));
+        }
+
+        let mut inputs = Vec::with_capacity(input_count.min(512));
         for _ in 0..input_count {
             if bytes.len() < offset + 64 + 4 + 4 {
                 return Err(TxError::SerializationError("Entrada de transacción truncada".into()));
@@ -308,7 +318,17 @@ impl Transaction {
         let output_count = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
         offset += 4;
 
-        let mut outputs = Vec::with_capacity(output_count);
+        // Protección contra OOM DoS: validar que el conteo no exceda el límite físico
+        let min_output_size = 16 + 64 + 1; // 81 bytes mínimo por salida
+        let max_possible_outputs = (bytes.len().saturating_sub(offset)) / min_output_size;
+        if output_count > max_possible_outputs || output_count > 20_000 {
+            return Err(TxError::SerializationError(format!(
+                "Conteo de salidas ({}) excede el límite físico restante ({})",
+                output_count, max_possible_outputs
+            )));
+        }
+
+        let mut outputs = Vec::with_capacity(output_count.min(512));
         for _ in 0..output_count {
             if bytes.len() < offset + 16 + 64 + 1 {
                 return Err(TxError::SerializationError("Salida de transacción truncada".into()));
