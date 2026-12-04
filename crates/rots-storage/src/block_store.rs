@@ -123,6 +123,15 @@ impl BlockStore {
         Ok(())
     }
 
+    /// Almacena un bloque certificado pero aún no comprometido únicamente por su Hash512
+    /// (sin modificar el índice canónico de alturas comprometidas ni cabeceras finalizadas).
+    pub fn put_block_by_hash_only(&self, block: &Block) -> Result<(), StorageError> {
+        let block_hash = block.block_hash();
+        let encoded = StorageCodec::encode_block(block);
+        AtomicFile::write_with_checksum(self.block_path(&block_hash), &encoded)?;
+        Ok(())
+    }
+
     fn read_height_index_hash(&self, idx_path: &Path) -> Result<Hash512, StorageError> {
         let hash_hex_bytes = match AtomicFile::read_with_checksum(idx_path) {
             Ok(b) => b,

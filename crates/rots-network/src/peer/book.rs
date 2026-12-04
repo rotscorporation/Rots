@@ -163,6 +163,7 @@ impl PeerBook {
             if peer.status != PeerStatus::Banned {
                 peer.status = PeerStatus::Disconnected;
                 peer.authenticated = false;
+                peer.authenticated_validator_id = None;
                 peer.session_transcript = None;
             }
         }
@@ -173,6 +174,22 @@ impl PeerBook {
         if let Some(peer) = self.peers.get_mut(addr) {
             peer.authenticated = true;
         }
+    }
+
+    /// Marca un peer como autenticado criptográficamente registrando su `validator_id` verificado.
+    pub fn mark_authenticated_with_id(&mut self, addr: &SocketAddr, validator_id: Hash512) {
+        if let Some(peer) = self.peers.get_mut(addr) {
+            peer.authenticated = true;
+            peer.authenticated_validator_id = Some(validator_id);
+        }
+    }
+
+    /// Retorna el `validator_id` autenticado de un peer si completó el desafío PQC.
+    pub fn authenticated_validator_id(&self, addr: &SocketAddr) -> Option<Hash512> {
+        self.peers
+            .get(addr)
+            .filter(|p| p.authenticated)
+            .and_then(|p| p.authenticated_validator_id)
     }
 
     /// Consulta si un peer completó el desafío de autenticación PQC.

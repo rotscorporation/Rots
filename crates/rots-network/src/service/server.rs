@@ -323,9 +323,11 @@ impl NetworkServer {
                     tokio::spawn(async move {
                         let is_banned = lock_unpoison(&p_book).is_banned(&addr);
                         if !is_banned {
-                            let current_peers = p_senders.lock().await.len();
-                            if current_peers >= max_peers {
-                                return;
+                            {
+                                let senders = p_senders.lock().await;
+                                if senders.contains_key(&addr) || senders.len() >= max_peers {
+                                    return;
+                                }
                             }
 
                             if let Ok(Ok(stream)) = tokio::time::timeout(
@@ -370,9 +372,16 @@ impl NetworkServer {
                     let allowed_comm = Arc::clone(&allowed_committee_arc);
 
                     tokio::spawn(async move {
-                        let current_peers = p_senders.lock().await.len();
-                        if current_peers >= max_peers {
-                            return;
+                        if let Ok(parsed_addr) = endpoint.parse::<SocketAddr>() {
+                            let senders = p_senders.lock().await;
+                            if senders.contains_key(&parsed_addr) || senders.len() >= max_peers {
+                                return;
+                            }
+                        } else {
+                            let current_peers = p_senders.lock().await.len();
+                            if current_peers >= max_peers {
+                                return;
+                            }
                         }
 
                         match PeerConnector::connect_with_policy(&endpoint, tor_only).await {
@@ -434,13 +443,42 @@ impl NetworkServer {
     }
 
     /// Transmite un mensaje a todos los peers conectados sin bloqueo (anti-deadlock / anti-HOL).
+    /// Cuando `require_peer_auth` está activo, filtra únicamente peers autenticados y deduplica
+    /// por `validator_id` para evitar envíos duplicados en conexiones entrantes/salientes simultáneas.
     /// Si la cola de un peer está saturada (`Full`), se expulsa ese peer sin bloquear al resto.
     async fn broadcast_message(&self, msg: &NetworkMessage, exclude: Option<SocketAddr>) {
+        // NET-03: Orden canónico de adquisición -> peer_book primero, peer_senders último.
+        let auth_filter: Option<HashMap<SocketAddr, Option<Hash512>>> = if self.config.require_peer_auth {
+            let book = lock_unpoison(&self.peer_book);
+            let mut map = HashMap::new();
+            for addr in book.active_peers() {
+                if book.is_authenticated(&addr) {
+                    map.insert(addr, book.authenticated_validator_id(&addr));
+                }
+            }
+            Some(map)
+        } else {
+            None
+        };
+
         let targets: Vec<(SocketAddr, mpsc::Sender<NetworkMessage>)> = {
             let senders_guard = self.peer_senders.lock().await;
+            let mut seen_validators: std::collections::HashSet<Hash512> =
+                std::collections::HashSet::new();
             senders_guard
                 .iter()
                 .filter(|(addr, _)| Some(**addr) != exclude)
+                .filter(|(addr, _)| {
+                    if let Some(ref allowed) = auth_filter {
+                        match allowed.get(*addr) {
+                            Some(Some(val_id)) => seen_validators.insert(*val_id),
+                            Some(None) => true,
+                            None => false,
+                        }
+                    } else {
+                        true
+                    }
+                })
                 .map(|(addr, sender)| (*addr, sender.clone()))
                 .collect()
         };
@@ -1196,7 +1234,8 @@ impl NetworkServer {
                         )
                         .is_ok()
                         {
-                            lock_unpoison(peer_book).mark_authenticated(&from_addr);
+                            lock_unpoison(peer_book)
+                                .mark_authenticated_with_id(&from_addr, computed_id);
                         }
                     }
                 }

@@ -40,6 +40,10 @@ contract RotsBridgeTest {
 
         wrots = new WrappedRots(relayers, 2);
         vault = new RotsVault(address(wrots), relayers, 2);
+
+        bytes32 actionId = keccak256(abi.encode("setAuthorizedMultisigVault", address(vault)));
+        wrots.scheduleAdminAction(actionId);
+        vm.warp(block.timestamp + wrots.ADMIN_TIMELOCK());
         wrots.setAuthorizedMultisigVault(address(vault));
     }
 
@@ -48,24 +52,25 @@ contract RotsBridgeTest {
         uint256 amount = 1_000 * 10**18;
 
         vm.prank(relayer1);
-        vault.proposeMint(user, amount, depositId);
+        bytes32 proposalKey = vault.proposeMint(user, amount, depositId);
+        assert(proposalKey == vault.computeProposalKey(depositId, user, amount));
         assert(wrots.balanceOf(user) == 0);
 
         // Un mismo relayer no puede aprobar dos veces en la misma ronda
         vm.prank(relayer1);
         vm.expectRevert(bytes("RotsVault: Ya aprobado por este relayer"));
-        vault.approveMint(depositId);
+        vault.approveMint(proposalKey);
 
         // Segunda aprobación alcanza el umbral 2-de-3 y ejecuta mint en WrappedRots
         vm.prank(relayer2);
-        vault.approveMint(depositId);
+        vault.approveMint(proposalKey);
         assert(wrots.balanceOf(user) == amount);
         assert(wrots.totalSupply() == amount);
 
         // No se puede volver a aprobar ni re-ejecutar el mismo depositId
         vm.prank(relayer3);
         vm.expectRevert(bytes("RotsVault: Ya ejecutado"));
-        vault.approveMint(depositId);
+        vault.approveMintFor(depositId, user, amount);
     }
 
     function testVaultExpirationAndNewRoundResetsApprovals() public {
@@ -73,7 +78,7 @@ contract RotsBridgeTest {
         uint256 amount = 500 * 10**18;
 
         vm.prank(relayer1);
-        vault.proposeMint(user, amount, depositId);
+        bytes32 proposalKey = vault.proposeMint(user, amount, depositId);
 
         // Avanzar el tiempo más allá de PROPOSAL_TTL (48h)
         vm.warp(block.timestamp + 48 hours + 1);
@@ -81,15 +86,16 @@ contract RotsBridgeTest {
         // approveMint debe marcar expirada y revertir
         vm.prank(relayer2);
         vm.expectRevert(bytes("RotsVault: Propuesta expirada"));
-        vault.approveMint(depositId);
+        vault.approveMint(proposalKey);
 
         // Al reactivar con proposeMint se abre ronda 2; relayer1 debe volver a aprobar o aprobar relayer3
         vm.prank(relayer2);
-        vault.proposeMint(user, amount, depositId);
+        bytes32 reactivatedKey = vault.proposeMint(user, amount, depositId);
+        assert(reactivatedKey == proposalKey);
         assert(wrots.balanceOf(user) == 0);
 
         vm.prank(relayer3);
-        vault.approveMint(depositId);
+        vault.approveMint(proposalKey);
         assert(wrots.balanceOf(user) == amount);
     }
 
@@ -105,11 +111,11 @@ contract RotsBridgeTest {
         uint256 overCap = wrots.MAX_SUPPLY() + 1;
 
         vm.prank(relayer1);
-        vault.proposeMint(user, overCap, depositId);
+        bytes32 proposalKey = vault.proposeMint(user, overCap, depositId);
 
         vm.prank(relayer2);
         vm.expectRevert(bytes("RotsVault: Fallo al llamar mint en WrappedRots"));
-        vault.approveMint(depositId);
+        vault.approveMint(proposalKey);
     }
 
     function testMintWithSignaturesSortedThreshold() public {

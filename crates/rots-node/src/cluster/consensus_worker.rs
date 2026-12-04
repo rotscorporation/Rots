@@ -86,13 +86,45 @@ impl ConsensusWorker {
                         committed_hashes.push(hdr.block_hash());
                     }
                 }
+                // Restaurar también la cadena de bloques certificados por `highest_qc` que aún no
+                // habían alcanzado finalidad 2-chain al apagarse el nodo (evita salto de altura al reiniciar).
+                if !m.highest_qc.is_genesis() {
+                    let mut curr_hash = m.highest_qc.block_hash;
+                    let mut hops = 0usize;
+                    while !curr_hash.is_zero() && hops < 16 {
+                        hops += 1;
+                        if recent_blocks.iter().any(|b| b.block_hash() == curr_hash) {
+                            break;
+                        }
+                        if let Ok(pending_block) = db_lock.get_block_by_hash(&curr_hash) {
+                            let parent = pending_block.header.parent_hash;
+                            let h = pending_block.header.height;
+                            recent_blocks.push(pending_block);
+                            if h <= m.highest_height {
+                                break;
+                            }
+                            curr_hash = parent;
+                        } else {
+                            break;
+                        }
+                    }
+                }
                 engine.restore_state(m.highest_qc.clone(), recent_blocks, committed_hashes);
-                let highest_known_view = m.highest_view.max(m.highest_qc.view);
+                let mut highest_known_view = m
+                    .highest_view
+                    .max(m.highest_qc.view)
+                    .max(engine.safety.locked_qc.view);
+                if let Some(last_voted) = engine.safety.last_voted_view {
+                    highest_known_view = highest_known_view.max(last_voted);
+                }
                 if highest_known_view >= engine.pacemaker.current_view() {
                     engine.pacemaker.advance_to(highest_known_view.next());
                 }
                 m.highest_height
             } else {
+                if let Some(last_voted) = engine.safety.last_voted_view {
+                    engine.pacemaker.advance_to(last_voted.next());
+                }
                 BlockHeight::GENESIS
             }
         };
@@ -612,6 +644,13 @@ impl ConsensusWorker {
         let parent_hash = self.engine.state.highest_qc.block_hash;
         let next_height = if let Some(parent_block) = self.engine.state.get_block(&parent_hash) {
             parent_block.header.height.next().unwrap_or(parent_block.header.height)
+        } else if !self.engine.state.highest_qc.is_genesis() {
+            self.engine
+                .state
+                .highest_qc
+                .height
+                .next()
+                .unwrap_or(self.engine.state.highest_qc.height)
         } else {
             self.last_committed_height.next().unwrap_or(self.last_committed_height)
         };
@@ -1078,9 +1117,14 @@ impl ConsensusWorker {
                 }
             }
             self.persist_committed_blocks()?;
-            lock_sync(&self.db)
-                .put_qc(qc)
-                .map_err(|e| format!("Fallo al guardar QC: {}", e))?;
+            {
+                let db = lock_sync(&self.db);
+                if let Some(certified_block) = self.engine.state.get_block(&qc.block_hash) {
+                    let _ = db.put_block_by_hash_only(certified_block);
+                }
+                db.put_qc(qc)
+                    .map_err(|e| format!("Fallo al guardar QC: {}", e))?;
+            }
         }
 
         Ok(qc_opt)
@@ -1115,9 +1159,14 @@ impl ConsensusWorker {
         self.engine.pacemaker.advance_to(qc.view.next());
         let _ = self.engine.state.process_commit(qc);
         self.persist_committed_blocks()?;
-        lock_sync(&self.db)
-            .put_qc(qc)
-            .map_err(|e| format!("Fallo al guardar QC: {}", e))?;
+        {
+            let db = lock_sync(&self.db);
+            if let Some(certified_block) = self.engine.state.get_block(&qc.block_hash) {
+                let _ = db.put_block_by_hash_only(certified_block);
+            }
+            db.put_qc(qc)
+                .map_err(|e| format!("Fallo al guardar QC: {}", e))?;
+        }
         Ok(())
     }
 
@@ -1225,6 +1274,11 @@ impl ConsensusWorker {
                     block.header.justify_qc.clone()
                 }
             });
+            if !best_qc.is_genesis() && best_qc.block_hash != block.block_hash() {
+                if let Some(pending_high) = self.engine.state.get_block(&best_qc.block_hash) {
+                    let _ = db.put_block_by_hash_only(pending_high);
+                }
+            }
             let meta = ChainMetadata {
                 genesis_hash,
                 highest_height: block.header.height,

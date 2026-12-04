@@ -84,6 +84,12 @@ impl Database {
         self.block_store.put_block(block)
     }
 
+    /// Guarda un bloque únicamente indexado por hash (para bloques con QC pendientes de finalidad 2-chain).
+    #[inline]
+    pub fn put_block_by_hash_only(&self, block: &Block) -> Result<(), StorageError> {
+        self.block_store.put_block_by_hash_only(block)
+    }
+
     /// Obtiene un bloque por su hash.
     #[inline]
     pub fn get_block_by_hash(&self, hash: &Hash512) -> Result<Block, StorageError> {

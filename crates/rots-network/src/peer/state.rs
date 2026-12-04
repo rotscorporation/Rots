@@ -37,6 +37,8 @@ pub struct PeerInfo {
     pub latency_ms: u64,
     /// Si el peer completó la autenticación criptográfica de identidad post-handshake.
     pub authenticated: bool,
+    /// Identificador canónico (`validator_id`) verificado criptográficamente en la sesión activa.
+    pub authenticated_validator_id: Option<rots_crypto_hash::Hash512>,
     /// Nonce aleatorio de desafío de autenticación pendiente.
     pub challenge_nonce: Option<Vec<u8>>,
     /// Indica si la conexión fue entrante (`true`) o saliente (`false`) para protección anti-Eclipse.
@@ -57,6 +59,7 @@ impl PeerInfo {
             ban_reason: None,
             latency_ms: 0,
             authenticated: false,
+            authenticated_validator_id: None,
             challenge_nonce: None,
             is_inbound: false,
             session_transcript: None,

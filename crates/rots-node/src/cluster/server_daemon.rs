@@ -230,6 +230,12 @@ impl ServerDaemon {
         worker_inner.set_staking_pool(Arc::clone(&staking_pool));
         worker_inner.set_max_committee_size(64);
         let initial_height = worker_inner.last_committed_height;
+        println!(
+            "  • Estado BFT:        Altura #{} | Pacemaker {} | Última vista votada: {:?}",
+            initial_height,
+            worker_inner.engine.pacemaker.current_view(),
+            worker_inner.engine.safety.last_voted_view
+        );
         let worker = Arc::new(Mutex::new(worker_inner));
 
         // 4. Configurar e inicializar servidor de red P2P con autenticación mutua vinculada al transcript (cierra C-NET-01)
@@ -322,6 +328,26 @@ impl ServerDaemon {
         }
 
         let is_running = Arc::new(AtomicBool::new(true));
+
+        // 6a. Supervisor de reconexión periódica para peers iniciales (cubre arranques escalonados y reinicios)
+        if !initial_peers.is_empty() {
+            let recon_peers = initial_peers.clone();
+            let recon_net = net_handle.clone();
+            let recon_running = Arc::clone(&is_running);
+            tokio::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+                interval.tick().await;
+                while recon_running.load(Ordering::Relaxed) {
+                    interval.tick().await;
+                    if !recon_running.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    for peer in &recon_peers {
+                        let _ = recon_net.connect_endpoint(peer.clone()).await;
+                    }
+                }
+            });
+        }
 
         // 6b. Supervisor periódico de Hidden Service Tor (si Tor arranca después del nodo o se reinicia)
         if !onion_provisioned {

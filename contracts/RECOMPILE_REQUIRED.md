@@ -36,7 +36,7 @@ El código fuente en `contracts/` ha sido completamente actualizado y fortificad
         "WrappedRots: No autorizado"
     );
     ```
-  - `setAuthorizedMultisigVault(address newVault)` garantiza automáticamente `isRelayer[newVault] = true`.
+  - `setAuthorizedMultisigVault(address newVault)` valida que `newVault.code.length > 0` (impidiendo suplantación por una EOA) y exige timelock de 48h (`ADMIN_TIMELOCK`). El modificador `onlyBridgeRelayer` autoriza directamente a `authorizedMultisigVault`.
   - En `mint(address to, uint256 amount)`, se erradicó totalmente el bypass de `threshold == 1`, exigiendo obligatoriamente que `msg.sender == authorizedMultisigVault`.
 
 ### 4. VULN-SC-04: Prevención de Maleabilidad Cruzada de Firmas (`WrappedRots.sol`)
@@ -114,22 +114,27 @@ solc --optimize --bin --abi contracts/RotsVault.sol -o build/
      - `_initialRelayers`: Lista de direcciones de relayers autorizados.
      - `_threshold`: Umbral de firmas requeridas ($N$-de-$M$).
 
-3. **Vincular el Vault en `WrappedRots`:**
-   - Desde la cuenta `owner` de `WrappedRots`, invocar:
+3. **Vincular el Vault en `WrappedRots` (con Timelock obligatorio de 48 horas):**
+   - Desde la cuenta `owner` de `WrappedRots`, agendar primero la acción administrativa en el timelock:
+     ```solidity
+     bytes32 actionId = keccak256(abi.encode("setAuthorizedMultisigVault", rotsVaultAddress));
+     wrappedRots.scheduleAdminAction(actionId);
+     ```
+   - Esperar obligatoriamente `ADMIN_TIMELOCK` (48 horas) y luego ejecutar:
      ```solidity
      wrappedRots.setAuthorizedMultisigVault(rotsVaultAddress);
      ```
-   - Esto autoriza formalmente a `RotsVault` y lo registra con privilegios de relayer en `WrappedRots`.
+   - Esto autoriza formalmente al contrato `RotsVault` verificado (`code.length > 0`) para invocar `mint(address,uint256,bytes32)`.
 
-4. **Sincronización del Comité de Relayers:**
-   - Para cualquier relayer adicional, registrarlo en ambos contratos:
+4. **Sincronización del Comité de Relayers (sujeto a Timelock de 48 horas):**
+   - Para cualquier relayer adicional posterior al constructor, agendar en ambos contratos con `scheduleAdminAction(keccak256(abi.encode("addRelayer", relayerAddress)))`, esperar 48 horas (`ADMIN_TIMELOCK`) y luego ejecutar:
      ```solidity
      wrappedRots.addRelayer(relayerAddress);
      rotsVault.addRelayer(relayerAddress);
      ```
 
-5. **Ajuste y Validación del Umbral:**
-   - Verificar y calibrar el umbral $N$ en ambos contratos según la política de seguridad operativa:
+5. **Ajuste y Validación del Umbral (sujeto a Timelock de 48 horas):**
+   - Para modificar el umbral $N$ después del despliegue inicial, agendar en ambos contratos con `scheduleAdminAction(keccak256(abi.encode("setThreshold", N)))`, esperar 48 horas (`ADMIN_TIMELOCK`) y luego ejecutar:
      ```solidity
      wrappedRots.setThreshold(N);
      rotsVault.setThreshold(N);

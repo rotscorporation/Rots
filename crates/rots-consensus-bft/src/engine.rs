@@ -102,6 +102,10 @@ impl<K: PqcKeyPair> BftEngine<K> {
         committed_hashes: Vec<Hash512>,
     ) {
         self.pacemaker.advance_to(highest_qc.view.next());
+        self.pacemaker.advance_to(self.safety.locked_qc.view.next());
+        if let Some(last_voted) = self.safety.last_voted_view {
+            self.pacemaker.advance_to(last_voted.next());
+        }
         self.state
             .restore_from_committed(highest_qc, recent_blocks, committed_hashes);
     }
@@ -645,7 +649,10 @@ impl<K: PqcKeyPair> BftEngine<K> {
             self.state.highest_qc = header.justify_qc.clone();
         }
         let _ = self.state.process_commit(&header.justify_qc);
-        self.pacemaker.advance_to(header.view.next());
+        // Sincronizar el Pacemaker solo hasta la vista de la propuesta (nunca a view + 1 antes de
+        // formar el QC o TC de esta vista, evitando cascadas de propuestas sin quórum).
+        self.pacemaker.advance_to(header.justify_qc.view.next());
+        self.pacemaker.advance_to(header.view);
         self.state.add_block(block.clone());
 
         Ok(Vote {

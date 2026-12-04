@@ -29,7 +29,7 @@ interface IERC20Metadata is IERC20 {
  * @title WrappedRots (wROTS)
  * @notice Representación sintética y líquida 1:1 de Rots para intercambios descentralizados (Uniswap, SushiSwap, PancakeSwap).
  * 
- * Cada 1 wROTS (10^18 wei) equivale exactamente a 1 ROTS (10^8 unidades atómicas) custodiado en la bóveda
+ * Cada 1 wROTS (10^18 wei) equivale exactamente a 1 ROTS (10^18 allianz, unidades atómicas nativas en L1, CONVERSION_FACTOR = 1) custodiado en la bóveda
  * soberana de la red principal de Rots mediante el comité de consenso BFT.
  * 
  * Incorpora autorización multi-firma (N-de-M / Threshold Signatures) para minteo, eliminando cualquier
