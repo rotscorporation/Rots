@@ -1547,12 +1547,22 @@ impl ConsensusWorker {
                 applied += 1;
                 last_height = block.header.height;
             } else {
-                // Bloque punta sin hijo en este lote: intentar certificarlo con un QC ya conocido en DB;
-                // si no existe QC que lo certifique, NO commitearlo a ciegas — validarlo como propuesta observada.
+                // Bloque punta sin hijo en este lote: intentar certificarlo con un QC ya conocido en DB
+                // o con `engine.state.highest_qc`; si aún no tiene QC, validarlo como propuesta observada
+                // para que quede disponible en `engine.state.blocks` como padre del siguiente bloque.
                 let known_qc = lock_sync(&self.db)
                     .get_qc_by_view(block.header.view)
                     .ok()
-                    .filter(|qc| qc.block_hash == block.block_hash());
+                    .filter(|qc| qc.block_hash == block.block_hash())
+                    .or_else(|| {
+                        if !self.engine.state.highest_qc.is_genesis()
+                            && self.engine.state.highest_qc.block_hash == block.block_hash()
+                        {
+                            Some(self.engine.state.highest_qc.clone())
+                        } else {
+                            None
+                        }
+                    });
                 if let Some(ref qc) = known_qc {
                     self.apply_historical_block_certified(block, qc)?;
                     applied += 1;

@@ -735,12 +735,17 @@ impl NetworkServer {
         }
         drop(outbound_tx);
 
-        let _ = event_tx
-            .send(NetworkEvent::PeerConnected {
-                addr: remote_addr,
-                best_height: peer_best_height,
-            })
-            .await;
+        // Si no se exige autenticación PQC post-handshake, notificar PeerConnected de inmediato.
+        // Si `require_peer_auth` está activo, `PeerConnected` se emite al completar `HandshakeChallengeResponse`
+        // para garantizar que `GetBlocks`/`GetPeers` iniciales nunca sean descartados por `!is_authenticated`.
+        if !require_peer_auth {
+            let _ = event_tx
+                .send(NetworkEvent::PeerConnected {
+                    addr: remote_addr,
+                    best_height: peer_best_height,
+                })
+                .await;
+        }
 
         let is_virtual_onion = match remote_addr.ip() {
             std::net::IpAddr::V4(v4) => v4.octets()[0] == 127 && v4.octets()[1] >= 128 && v4.octets()[1] <= 191,
@@ -1234,8 +1239,21 @@ impl NetworkServer {
                         )
                         .is_ok()
                         {
-                            lock_unpoison(peer_book)
-                                .mark_authenticated_with_id(&from_addr, computed_id);
+                            let peer_height = {
+                                let mut book = lock_unpoison(peer_book);
+                                book.mark_authenticated_with_id(&from_addr, computed_id);
+                                book.get_peer(&from_addr)
+                                    .map(|p| p.best_height)
+                                    .unwrap_or(BlockHeight::GENESIS)
+                            };
+                            if require_peer_auth {
+                                let _ = event_tx
+                                    .send(NetworkEvent::PeerConnected {
+                                        addr: from_addr,
+                                        best_height: peer_height,
+                                    })
+                                    .await;
+                            }
                         }
                     }
                 }

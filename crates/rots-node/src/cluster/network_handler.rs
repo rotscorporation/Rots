@@ -60,6 +60,7 @@ pub struct NetworkEventState {
     known_endpoints: HashSet<String>,
     peers_db_path: Option<PathBuf>,
     tor_only: bool,
+    last_catchup_request: Option<std::time::Instant>,
 }
 
 impl NetworkEventState {
@@ -73,6 +74,7 @@ impl NetworkEventState {
             known_endpoints,
             peers_db_path,
             tor_only,
+            last_catchup_request: None,
         }
     }
 
@@ -211,7 +213,7 @@ impl NetworkEventHandler {
                     from,
                     block.block_hash()
                 );
-                Self::process_assembled_block(&block, worker, network).await;
+                Self::process_assembled_block(&block, from, worker, network, state).await;
             }
             NetworkEvent::CompactBlockReceived {
                 header,
@@ -222,7 +224,7 @@ impl NetworkEventHandler {
                 let block_hash = header.block_hash();
                 if short_tx_ids.is_empty() {
                     if let Ok(block) = Block::new(*header, vec![*coinbase]) {
-                        Self::process_assembled_block(&block, worker, network).await;
+                        Self::process_assembled_block(&block, from, worker, network, state).await;
                     }
                     return;
                 }
@@ -255,7 +257,7 @@ impl NetworkEventHandler {
                         txs.push(s);
                     }
                     if let Ok(block) = Block::new(*header, txs) {
-                        Self::process_assembled_block(&block, worker, network).await;
+                        Self::process_assembled_block(&block, from, worker, network, state).await;
                     }
                 } else {
                     if state.pending_compact_blocks.len() >= MAX_PENDING_COMPACT_BLOCKS {
@@ -324,7 +326,7 @@ impl NetworkEventHandler {
             NetworkEvent::BlockTxsReceived {
                 block_hash,
                 transactions,
-                from: _,
+                from,
             } => {
                 if transactions.is_empty() {
                     return;
@@ -357,7 +359,7 @@ impl NetworkEventHandler {
                             txs.push(s);
                         }
                         if let Ok(block) = Block::new(pending.header, txs) {
-                            Self::process_assembled_block(&block, worker, network).await;
+                            Self::process_assembled_block(&block, from, worker, network, state).await;
                         }
                     }
                 }
@@ -389,15 +391,24 @@ impl NetworkEventHandler {
                 }
             }
             NetworkEvent::QcReceived { qc, from } => {
-                let (res, new_height) = {
+                let (res, new_height, missing_qc_block) = {
                     let mut w = lock_sync(worker);
                     let r = w.handle_qc(&qc);
-                    (r, w.last_committed_height)
+                    let missing = !qc.is_genesis()
+                        && w.engine.state.get_block(&qc.block_hash).is_none()
+                        && lock_sync(&w.db).get_block_by_hash(&qc.block_hash).is_err();
+                    (r, w.last_committed_height, missing)
                 };
                 let _ = network.update_local_height(new_height).await;
                 match res {
                     Ok(()) => {
+                        let qc_height = qc.height;
                         let _ = network.broadcast_qc(qc).await;
+                        if missing_qc_block
+                            || qc_height.as_u64() > new_height.as_u64().saturating_add(1)
+                        {
+                            Self::maybe_request_catchup(from, qc_height, worker, network, state).await;
+                        }
                     }
                     Err(e) => {
                         println!("  [BFT] QC inválido desde {}: {}", from, e);
@@ -521,6 +532,30 @@ impl NetworkEventHandler {
                             blocks.push(b);
                         } else {
                             break;
+                        }
+                    }
+                    // Incluir también el bloque punta con QC aún pendiente de commit 2-chain si es consecutivo,
+                    // para que el peer rezagado pueda certificar el último bloque comprometido y continuar votando.
+                    let expected_next_h = blocks
+                        .last()
+                        .and_then(|b| b.header.height.next())
+                        .unwrap_or(start_height);
+                    let pending_tip_opt = {
+                        let w = lock_sync(worker);
+                        let hqc = &w.engine.state.highest_qc;
+                        if !hqc.is_genesis() && hqc.height == expected_next_h {
+                            w.engine.state.get_block(&hqc.block_hash).cloned()
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(tip_block) = pending_tip_opt {
+                        let encoded_len = StorageCodec::encode_block(&tip_block).len() + 4;
+                        if blocks.is_empty()
+                            || batch_bytes.saturating_add(encoded_len)
+                                <= MAX_BLOCKS_RESPONSE_BUDGET_BYTES
+                        {
+                            blocks.push(tip_block);
                         }
                     }
                 }
@@ -813,16 +848,61 @@ impl NetworkEventHandler {
         }
     }
 
-    async fn process_assembled_block(
-        block: &Block,
+    /// Solicita automáticamente `GetBlocks` al peer `from` cuando detecta bloques faltantes,
+    /// aplicando un enfriamiento de 2 segundos para evitar tormentas de solicitudes.
+    async fn maybe_request_catchup(
+        from: std::net::SocketAddr,
+        remote_height: BlockHeight,
         worker: &SharedConsensusWorker,
         network: &NetworkHandle,
+        state: &mut NetworkEventState,
+    ) {
+        let now = std::time::Instant::now();
+        if let Some(last) = state.last_catchup_request {
+            if now.duration_since(last) < std::time::Duration::from_secs(2) {
+                return;
+            }
+        }
+        let local_height = { lock_sync(worker).last_committed_height };
+        if remote_height <= local_height {
+            return;
+        }
+        let Some(start_raw) = local_height.as_u64().checked_add(1) else {
+            return;
+        };
+        let count = ((remote_height.as_u64() - local_height.as_u64()).clamp(1, 50)) as u32;
+        let start_height = BlockHeight::from(start_raw);
+        state.last_catchup_request = Some(now);
+        println!(
+            "  [Sync Catch-Up] Rezagado (local #{}, red #{}). Solicitando {} bloque(s) desde #{} a {}...",
+            local_height, remote_height, count, start_height, from
+        );
+        let _ = network
+            .send_direct(from, NetworkMessage::GetBlocks { start_height, count })
+            .await;
+    }
+
+    async fn process_assembled_block(
+        block: &Block,
+        from: std::net::SocketAddr,
+        worker: &SharedConsensusWorker,
+        network: &NetworkHandle,
+        state: &mut NetworkEventState,
     ) {
         let height = block.header.height;
-        let is_validator = {
+        let (is_validator, missing_parent, local_height) = {
             let w = lock_sync(worker);
-            w.is_validator()
+            let p_hash = block.header.parent_hash;
+            let missing = !p_hash.is_zero()
+                && w.engine.state.get_block(&p_hash).is_none()
+                && lock_sync(&w.db).get_block_by_hash(&p_hash).is_err();
+            (w.is_validator(), missing, w.last_committed_height)
         };
+
+        if missing_parent && height > local_height {
+            Self::maybe_request_catchup(from, height, worker, network, state).await;
+            return;
+        }
 
         if is_validator {
             let (vote_res, new_height) = {
@@ -843,6 +923,9 @@ impl NetworkEventHandler {
                 }
                 Err(e) => {
                     println!("  [BFT] Propuesta rechazada (seguridad): {}", e);
+                    if height > new_height {
+                        Self::maybe_request_catchup(from, height, worker, network, state).await;
+                    }
                 }
             }
         } else {
@@ -854,6 +937,9 @@ impl NetworkEventHandler {
             let _ = network.update_local_height(new_height).await;
             if let Err(e) = obs_res {
                 println!("  [Sync Observador] Bloque #{} rechazado: {}", height, e);
+                if height > new_height {
+                    Self::maybe_request_catchup(from, height, worker, network, state).await;
+                }
             } else {
                 let _ = network.broadcast_compact_block(block).await;
                 println!(
