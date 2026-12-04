@@ -42,8 +42,12 @@ fn execute_cli() {
         CliCommand::Run { data_dir, rounds } => {
             RunCmd::execute(&data_dir, rounds);
         }
-        CliCommand::Start { config_path, reward_address } => {
-            StartCmd::execute(config_path, reward_address);
+        CliCommand::Start {
+            config_path,
+            reward_address,
+            interactive,
+        } => {
+            StartCmd::execute(config_path, reward_address, interactive);
         }
         CliCommand::ClusterInit {
             num_nodes,
@@ -82,7 +86,8 @@ fn execute_cli() {
         CliCommand::Help => {
             println!("[Rots] Nodo Soberano Ultra-Modular en Rust");
             println!("--------------------------------------------------------------------------------");
-            println!("Uso: rots-node <COMANDO> [OPCIONES]\n");
+            println!("Uso: rots-node [COMANDO] [OPCIONES]\n");
+            println!("  (sin argumentos)   Arranque 1-Clic en modo Tor .onion + Cloudflare discovery\n");
             println!("Comandos disponibles:");
             println!("  curve              Muestra los hitos de la curva monetaria (2026-2050)");
             println!("  keygen [ESQUEMA]   Genera claves PQC efímeras (mldsa | falcon | hybrid)");

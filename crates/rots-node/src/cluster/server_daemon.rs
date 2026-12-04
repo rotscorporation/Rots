@@ -41,6 +41,7 @@ impl ServerDaemon {
         println!("--------------------------------------------------------------------------------");
         if config.tor_only {
             println!("  • Modo Privacidad:   TOR-ONLY ESTRICTO (anti-fuga de IP activo)");
+            Self::ensure_tor_running(&config.data_dir).await;
         }
         println!("  • Escucha P2P:       {}", effective_listen_addr);
         if let Some(ref rpc) = config.rpc_addr {
@@ -112,7 +113,8 @@ impl ServerDaemon {
         let my_id = hash512(keypair.public_key().as_bytes());
         println!("  • ID Validador:      {}", my_id);
 
-        // 2. Cargar comité de validadores local verificado (nunca aceptar un comité HTTP no firmado por defecto)
+        // 2. Cargar comité de validadores local verificado; si falta o está vacío (solo comentarios),
+        // descargarlo automáticamente desde Cloudflare (committee.txt estático o /api/peers vía Tor).
         let allow_unverified_bootstrap = std::env::var("ROTS_ALLOW_UNVERIFIED_CLOUDFLARE_BOOTSTRAP")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
@@ -133,18 +135,21 @@ impl ServerDaemon {
                 }
             }
             Err(e) => {
-                if !config.committee_path.exists() {
-                    if allow_unverified_bootstrap {
-                        if let Some(ref disc_url) = config.discovery_url {
-                            match Self::try_bootstrap_committee_from_cloudflare_with_tor(disc_url, &config.committee_path, my_id, keypair.public_key().as_bytes(), config.tor_only) {
-                                Ok(fed_set) => fed_set,
-                                Err(err_cf) => {
-                                    println!("  • Cloudflare Comité: Aviso ({}); inicializando validador soberano.", err_cf);
-                                    Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
-                                }
+                if Self::is_committee_file_missing_or_empty(&config.committee_path) {
+                    if let Some(ref disc_url) = config.discovery_url {
+                        println!("  • Comité BFT:        committee.txt vacío o ausente; descargando desde Cloudflare...");
+                        match Self::try_download_committee_one_click(
+                            disc_url,
+                            &config.committee_path,
+                            my_id,
+                            keypair.public_key().as_bytes(),
+                            config.tor_only,
+                        ) {
+                            Ok(fed_set) => fed_set,
+                            Err(err_cf) => {
+                                println!("  • Cloudflare Comité: Aviso ({}); inicializando validador soberano local.", err_cf);
+                                Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
                             }
-                        } else {
-                            Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
                         }
                     } else {
                         Self::bootstrap_solo_committee(&config.committee_path, my_id, keypair.public_key().as_bytes())?
@@ -580,6 +585,295 @@ impl ServerDaemon {
 
         println!("[Rots] Nodo validador finalizado. Todos los bloques y estados están sincronizados en disco.");
         Ok(())
+    }
+
+    /// Verifica si un puerto TCP local está escuchando.
+    fn is_local_port_open(port: u16) -> bool {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok()
+    }
+
+    /// Copia `tor.exe` y sus bibliotecas `.dll` asociadas a `<carpeta_del_exe>/tor/` si aún no están presentes,
+    /// haciendo la carpeta del nodo 100% portable y autocontenida.
+    fn stage_tor_runtime_locally(source_tor_exe: &std::path::Path) -> std::path::PathBuf {
+        let Ok(exe_path) = std::env::current_exe() else {
+            return source_tor_exe.to_path_buf();
+        };
+        let Some(exe_dir) = exe_path.parent() else {
+            return source_tor_exe.to_path_buf();
+        };
+        let local_tor_dir = exe_dir.join("tor");
+        let local_tor_exe = local_tor_dir.join(
+            source_tor_exe
+                .file_name()
+                .unwrap_or_else(|| std::ffi::OsStr::new("tor.exe")),
+        );
+        if local_tor_exe.exists() {
+            return local_tor_exe;
+        }
+        let Some(src_dir) = source_tor_exe.parent() else {
+            return source_tor_exe.to_path_buf();
+        };
+        if std::fs::create_dir_all(&local_tor_dir).is_err() {
+            return source_tor_exe.to_path_buf();
+        }
+        if std::fs::copy(source_tor_exe, &local_tor_exe).is_err() {
+            return source_tor_exe.to_path_buf();
+        }
+        // Copiar DLLs (libevent, libssl, libcrypto, zlib, etc.) necesarias para que tor.exe sea portable
+        if let Ok(entries) = std::fs::read_dir(src_dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let is_dll = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("dll") || e.eq_ignore_ascii_case("so"))
+                        .unwrap_or(false);
+                    if is_dll {
+                        if let Some(name) = p.file_name() {
+                            let _ = std::fs::copy(&p, local_tor_dir.join(name));
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "  ★ Cliente Tor:       Copiado automáticamente a {} (carpeta portable lista)",
+            local_tor_dir.display()
+        );
+        local_tor_exe
+    }
+
+    /// Detecta si Tor ya está activo (9051/9151/9050/9150); si no, intenta auto-iniciar
+    /// `tor` (Expert Bundle / daemon) o Tor Browser en segundo plano y espera a que abra su puerto.
+    async fn ensure_tor_running(data_dir: &std::path::Path) {
+        let has_control = Self::is_local_port_open(9051) || Self::is_local_port_open(9151);
+        let has_socks = Self::is_local_port_open(9050) || Self::is_local_port_open(9150);
+        if has_control && has_socks {
+            println!("  • Cliente Tor:       Activo y listo en loopback (ControlPort + SOCKS5)");
+            return;
+        }
+
+        println!("  • Cliente Tor:       No detectado en 9051/9151. Buscando instalación local...");
+
+        let mut tor_daemon_candidates: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                tor_daemon_candidates.push(dir.join("tor").join("tor.exe"));
+                tor_daemon_candidates.push(dir.join("tor.exe"));
+                tor_daemon_candidates.push(dir.join("tor").join("tor"));
+            }
+        }
+        tor_daemon_candidates.push(std::path::PathBuf::from("./tor/tor.exe"));
+        tor_daemon_candidates.push(std::path::PathBuf::from("./tor.exe"));
+
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            tor_daemon_candidates.push(std::path::PathBuf::from(&local_app).join("Tor").join("tor.exe"));
+            tor_daemon_candidates.push(
+                std::path::PathBuf::from(&local_app)
+                    .join("Tor Browser")
+                    .join("Browser")
+                    .join("TorBrowser")
+                    .join("Tor")
+                    .join("tor.exe"),
+            );
+        }
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            tor_daemon_candidates.push(
+                std::path::PathBuf::from(&home)
+                    .join("Desktop")
+                    .join("Tor Browser")
+                    .join("Browser")
+                    .join("TorBrowser")
+                    .join("Tor")
+                    .join("tor.exe"),
+            );
+            tor_daemon_candidates.push(
+                std::path::PathBuf::from(&home)
+                    .join("OneDrive")
+                    .join("Desktop")
+                    .join("Tor Browser")
+                    .join("Browser")
+                    .join("TorBrowser")
+                    .join("Tor")
+                    .join("tor.exe"),
+            );
+        }
+        tor_daemon_candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files\Tor Browser\Browser\TorBrowser\Tor\tor.exe",
+        ));
+        tor_daemon_candidates.push(std::path::PathBuf::from(
+            r"C:\Program Files (x86)\Tor Browser\Browser\TorBrowser\Tor\tor.exe",
+        ));
+
+        // 1. Intentar lanzar daemon `tor` (Expert Bundle o instalado en PATH) con ControlPort 9051 + CookieAuth
+        let tor_data_dir = data_dir.join("tor_data");
+        let _ = std::fs::create_dir_all(&tor_data_dir);
+        let mut launched = false;
+
+        for cand in tor_daemon_candidates {
+            if cand.exists() {
+                let effective_tor = Self::stage_tor_runtime_locally(&cand);
+                println!("  • Cliente Tor:       Iniciando daemon Tor desde {}...", effective_tor.display());
+                let res = std::process::Command::new(&effective_tor)
+                    .arg("--SocksPort")
+                    .arg("127.0.0.1:9050")
+                    .arg("--ControlPort")
+                    .arg("127.0.0.1:9051")
+                    .arg("--CookieAuthentication")
+                    .arg("1")
+                    .arg("--DataDirectory")
+                    .arg(&tor_data_dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                if res.is_ok() {
+                    launched = true;
+                    break;
+                }
+            }
+        }
+
+        // 2. Intentar `tor` desde PATH del sistema
+        if !launched {
+            let res = std::process::Command::new("tor")
+                .arg("--SocksPort")
+                .arg("127.0.0.1:9050")
+                .arg("--ControlPort")
+                .arg("127.0.0.1:9051")
+                .arg("--CookieAuthentication")
+                .arg("1")
+                .arg("--DataDirectory")
+                .arg(&tor_data_dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if res.is_ok() {
+                println!("  • Cliente Tor:       Iniciando daemon `tor` del sistema...");
+                launched = true;
+            }
+        }
+
+        // 3. Intentar auto-iniciar Tor Browser en rutas comunes de Windows
+        if !launched {
+            let mut browser_candidates: Vec<std::path::PathBuf> = Vec::new();
+            if let Ok(home) = std::env::var("USERPROFILE") {
+                browser_candidates.push(std::path::PathBuf::from(&home).join("Desktop").join("Tor Browser").join("Browser").join("firefox.exe"));
+                browser_candidates.push(std::path::PathBuf::from(&home).join("OneDrive").join("Desktop").join("Tor Browser").join("Browser").join("firefox.exe"));
+            }
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                browser_candidates.push(std::path::PathBuf::from(&local_app).join("Tor Browser").join("Browser").join("firefox.exe"));
+            }
+            browser_candidates.push(std::path::PathBuf::from(r"C:\Program Files\Tor Browser\Browser\firefox.exe"));
+            browser_candidates.push(std::path::PathBuf::from(r"C:\Program Files (x86)\Tor Browser\Browser\firefox.exe"));
+
+            for cand in browser_candidates {
+                if cand.exists() {
+                    println!("  • Cliente Tor:       Iniciando Tor Browser desde {}...", cand.display());
+                    if std::process::Command::new(&cand)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .is_ok()
+                    {
+                        launched = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if launched {
+            for _ in 0..40 {
+                let ctrl = Self::is_local_port_open(9051) || Self::is_local_port_open(9151);
+                let socks = Self::is_local_port_open(9050) || Self::is_local_port_open(9150);
+                if ctrl && socks {
+                    println!("  ★ Cliente Tor:       Circuitos, ControlPort y proxy SOCKS5 listos.");
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            }
+            println!("  • Cliente Tor:       Iniciado en segundo plano; el supervisor conectará en cuanto abra ControlPort + SOCKS5.");
+        } else {
+            println!("  ⚠️ Cliente Tor:      No se encontró Tor ni Tor Browser instalado.");
+            println!("                       Instala Tor Browser o Tor Expert Bundle desde: https://www.torproject.org/download/");
+            println!("                       El supervisor reintentará automáticamente en cuanto abras Tor.");
+        }
+    }
+
+    /// Retorna `true` si el archivo `committee.txt` no existe o solo contiene líneas vacías y comentarios.
+    fn is_committee_file_missing_or_empty(path: &std::path::Path) -> bool {
+        if !path.exists() {
+            return true;
+        }
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return false;
+        };
+        content
+            .lines()
+            .map(|l| l.trim().trim_start_matches('\u{feff}'))
+            .all(|l| l.is_empty() || l.starts_with('#') || l.starts_with("//"))
+    }
+
+    /// Descarga automáticamente `committee.txt` en modo 1-clic:
+    /// 1) Intenta `<origen>/committee.txt` en texto plano (ej. `https://rots-rotscorporation.pages.dev/committee.txt`).
+    /// 2) Si no existe o está vacío, sincroniza validadores desde `discovery_url` (`/api/peers`).
+    fn try_download_committee_one_click(
+        discovery_url: &str,
+        committee_path: &std::path::Path,
+        my_id: Hash512,
+        my_pk: &[u8],
+        tor_only: bool,
+    ) -> Result<rots_consensus_types::ValidatorSet, String> {
+        let committee_txt_url = if discovery_url.contains("/api/peers") {
+            discovery_url.replace("/api/peers", "/committee.txt")
+        } else {
+            super::types::DEFAULT_CLOUDFLARE_COMMITTEE_URL.to_string()
+        };
+
+        if let Ok(raw_txt) =
+            super::discovery::PeerDiscovery::fetch_committee_txt_with_tor(&committee_txt_url, tor_only)
+        {
+            let tmp_path = committee_path.with_extension("txt.download");
+            if let Some(parent) = tmp_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::write(&tmp_path, raw_txt.as_bytes()).is_ok() {
+                let loaded = CommitteeManager::load_committee(&tmp_path);
+                if let Ok(val_set) = loaded {
+                    let _ = std::fs::rename(&tmp_path, committee_path).or_else(|_| {
+                        std::fs::copy(&tmp_path, committee_path).map(|_| ())
+                    });
+                    let _ = std::fs::remove_file(&tmp_path);
+                    let is_active = val_set.validators().iter().any(|v| v.validator_id == my_id);
+                    println!(
+                        "  ★ Comité BFT:        Descargado automáticamente desde {} ({} validadores) en {}",
+                        committee_txt_url,
+                        val_set.validators().len(),
+                        committee_path.display()
+                    );
+                    if is_active {
+                        println!("  ★ Rol en el Comité:  Validador Activo (Vota y Propone bloques)");
+                    } else {
+                        println!("  ℹ Rol en el Comité:  Nodo Completo Observador (Validación y retransmisión)");
+                    }
+                    return Ok(val_set);
+                }
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        }
+
+        Self::try_bootstrap_committee_from_cloudflare_with_tor(
+            discovery_url,
+            committee_path,
+            my_id,
+            my_pk,
+            tor_only,
+        )
     }
 
     /// Inicializa un comité soberano local de 1 solo validador (modo desarrollo).

@@ -52,6 +52,14 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 pub struct ClusterKeyManager;
 
 impl ClusterKeyManager {
+    /// Indica si un archivo de clave en disco está cifrado con `ROTS-ENC-KEY-V1`.
+    pub fn is_encrypted_file(path: &Path) -> bool {
+        let Ok(raw) = fs::read(path) else {
+            return false;
+        };
+        raw.len() >= ENC_KEY_MAGIC.len() && &raw[..ENC_KEY_MAGIC.len()] == ENC_KEY_MAGIC
+    }
+
     /// Cifra bytes secretos en reposo si `ROTS_KEY_PASSPHRASE` está definida en el entorno
     /// (Encrypt-then-MAC BLAKE3-XOF + KDF 65536 rondas). Si no está definida, retorna copia directa.
     pub fn seal_secret_bytes(plaintext: &[u8]) -> Result<Vec<u8>, String> {

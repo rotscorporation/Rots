@@ -30,6 +30,7 @@ pub enum CliCommand {
     Start {
         config_path: Option<String>,
         reward_address: Option<String>,
+        interactive: bool,
     },
     /// Genera la configuración, claves y génesis para un clúster de N nodos.
     ClusterInit {
@@ -46,10 +47,17 @@ impl CliCommand {
     pub fn parse() -> Self {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 2 {
-            return Self::Help;
+            // Modo 1 clic: al ejecutar `rots-node` sin argumentos, arranca directamente el nodo
+            // en modo interactivo Tor .onion + Cloudflare discovery usando `./rots.conf` o defaults soberanos.
+            return Self::Start {
+                config_path: None,
+                reward_address: None,
+                interactive: true,
+            };
         }
 
         match args[1].as_str() {
+            "help" | "--help" | "-h" => Self::Help,
             "curve" => Self::Curve,
             "keygen" => {
                 let scheme = args.get(2).cloned().unwrap_or_else(|| "mldsa".into());
@@ -70,7 +78,11 @@ impl CliCommand {
             "start" => {
                 let config_path = args.get(2).cloned();
                 let reward_address = args.get(3).cloned();
-                Self::Start { config_path, reward_address }
+                Self::Start {
+                    config_path,
+                    reward_address,
+                    interactive: false,
+                }
             }
             "cluster-init" => {
                 let num_nodes: usize = args

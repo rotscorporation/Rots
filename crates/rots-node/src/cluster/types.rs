@@ -5,6 +5,14 @@ use std::path::PathBuf;
 
 use rots_crypto_hash::Hash512;
 
+/// URL oficial de descubrimiento de peers y bootstrap de comité sobre Cloudflare Pages.
+pub const DEFAULT_CLOUDFLARE_DISCOVERY_URL: &str =
+    "https://rots-rotscorporation.pages.dev/api/peers";
+
+/// URL opcional de comité estático canónico en Cloudflare Pages (descargado automáticamente si `committee.txt` falta o está vacío).
+pub const DEFAULT_CLOUDFLARE_COMMITTEE_URL: &str =
+    "https://rots-rotscorporation.pages.dev/committee.txt";
+
 /// Semillas P2P / Tor `.onion` fijas estilo Bitcoin (sin depender de servidores HTTP centrales).
 /// Agrega aquí las direcciones IP o `.onion:puerto` de los nodos semilla oficiales de Mainnet antes de distribuir el binario.
 pub const DEFAULT_P2P_SEEDS: &[&str] = &[];
@@ -73,6 +81,29 @@ impl Default for ClusterNodeConfig {
 }
 
 impl ClusterNodeConfig {
+    /// Perfil estándar 1-clic: privacidad Tor `.onion` v3 + descubrimiento y descarga automática de `committee.txt` desde Cloudflare.
+    pub fn one_click_tor_cloudflare() -> Self {
+        Self {
+            node_id: 1,
+            listen_addr: "127.0.0.1:9001".parse().unwrap(),
+            peers: Vec::new(),
+            data_dir: PathBuf::from("./data"),
+            key_path: PathBuf::from("./validator.key"),
+            reward_address: None,
+            committee_path: PathBuf::from("./committee.txt"),
+            block_time_secs: 4,
+            rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),
+            max_peers: 50,
+            discovery_url: Some(DEFAULT_CLOUDFLARE_DISCOVERY_URL.to_string()),
+            discovery_urls: Vec::new(),
+            discovery_interval_secs: 60,
+            max_rounds: None,
+            tor_only: true,
+            tor_control_password: None,
+            view_timeout_ticks: None,
+        }
+    }
+
     /// Retorna todas las URLs de descubrimiento configuradas sin duplicados.
     pub fn all_discovery_urls(&self) -> Vec<String> {
         let mut urls = Vec::new();

@@ -122,26 +122,38 @@ impl ClusterBootstrap {
             let genesis_hash = ClusterGenesis::init_database(&db)?;
             println!("  • Nodo {}: Génesis hash {}", i, genesis_hash);
 
+            let local_mode = std::env::var("ROTS_CLUSTER_LOCAL")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+
             let offset = u16::try_from(i - 1)
                 .map_err(|_| format!("Índice de nodo {} excede rango de puertos u16", i))?;
             let port = base_port
                 .checked_add(offset)
                 .ok_or_else(|| format!("Desbordamiento de puerto P2P para nodo {}", i))?;
-            let listen_addr: SocketAddr = format!("0.0.0.0:{}", port)
-                .parse()
-                .map_err(|e| format!("Error en listen_addr de nodo {}: {}", i, e))?;
+            let listen_addr: SocketAddr = if local_mode {
+                format!("0.0.0.0:{}", port)
+            } else {
+                format!("127.0.0.1:{}", port)
+            }
+            .parse()
+            .map_err(|e| format!("Error en listen_addr de nodo {}: {}", i, e))?;
 
-            // Construir lista de peers (todos los demás nodos)
+            // En modo estándar (Tor .onion + Cloudflare), los nodos se descubren automáticamente por `.onion`
+            // vía Cloudflare `/api/peers` (sin exponer IPs ni peers localhost). En modo local (`ROTS_CLUSTER_LOCAL=1`),
+            // se conectan directamente por 127.0.0.1.
             let mut peers = Vec::new();
-            for j in 1..=num_nodes {
-                if i != j {
-                    let peer_offset = u16::try_from(j - 1)
-                        .map_err(|_| format!("Índice de peer {} excede rango u16", j))?;
-                    let peer_port = base_port
-                        .checked_add(peer_offset)
-                        .ok_or_else(|| format!("Desbordamiento de puerto P2P para peer {}", j))?;
-                    let peer_addr = format!("127.0.0.1:{}", peer_port);
-                    peers.push(peer_addr);
+            if local_mode {
+                for j in 1..=num_nodes {
+                    if i != j {
+                        let peer_offset = u16::try_from(j - 1)
+                            .map_err(|_| format!("Índice de peer {} excede rango u16", j))?;
+                        let peer_port = base_port
+                            .checked_add(peer_offset)
+                            .ok_or_else(|| format!("Desbordamiento de puerto P2P para peer {}", j))?;
+                        let peer_addr = format!("127.0.0.1:{}", peer_port);
+                        peers.push(peer_addr);
+                    }
                 }
             }
 
@@ -162,11 +174,15 @@ impl ClusterBootstrap {
                 block_time_secs: 4,
                 rpc_addr: Some(rpc_addr),
                 max_peers: 50,
-                discovery_url: None,
+                discovery_url: if local_mode {
+                    None
+                } else {
+                    Some(super::types::DEFAULT_CLOUDFLARE_DISCOVERY_URL.to_string())
+                },
                 discovery_urls: Vec::new(),
-                discovery_interval_secs: 300,
+                discovery_interval_secs: if local_mode { 300 } else { 60 },
                 max_rounds: None,
-                tor_only: false,
+                tor_only: !local_mode,
                 tor_control_password: None,
                 view_timeout_ticks: None,
             };
@@ -175,10 +191,119 @@ impl ClusterBootstrap {
             configs.push(config);
         }
 
+        let local_mode = std::env::var("ROTS_CLUSTER_LOCAL")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        if !local_mode {
+            println!("  ★ Configuración Tor: Todos los rots.conf configurados automáticamente (tor_only = true + Cloudflare discovery).");
+            Self::auto_publish_committee_to_cloudflare(&committee_path, base_dir);
+        }
+
         println!("--------------------------------------------------------------------------------");
         println!("  • Estado: Clúster inicializado exitosamente con {} nodos redundantes.", num_nodes);
         println!("--------------------------------------------------------------------------------");
 
         Ok(configs)
+    }
+
+    /// Copia `committee.txt` (solo claves públicas) a `distribuible/committee.txt` y
+    /// `deploy/cloudflare-pages/committee.txt`, y ejecuta el despliegue automático a Cloudflare Pages con `wrangler`.
+    fn auto_publish_committee_to_cloudflare(committee_path: &Path, base_dir: &Path) {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Some(parent) = base_dir.parent() {
+            let p = if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            };
+            if !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+
+        // 1. Actualizar distribuible/committee.txt si existe la carpeta
+        for root in &roots {
+            let dist_dir = root.join("distribuible");
+            if dist_dir.is_dir() {
+                let dst = dist_dir.join("committee.txt");
+                if fs::copy(committee_path, &dst).is_ok() {
+                    println!("  ★ Distribuible:      committee.txt actualizado en {}", dst.display());
+                }
+                break;
+            }
+        }
+
+        // 2. Copiar a deploy/cloudflare-pages/committee.txt y desplegar con wrangler
+        let mut cf_dir_found: Option<PathBuf> = None;
+        for root in &roots {
+            let cf_dir = root.join("deploy").join("cloudflare-pages");
+            if cf_dir.is_dir() {
+                cf_dir_found = Some(cf_dir);
+                break;
+            }
+        }
+
+        let Some(cf_dir) = cf_dir_found else {
+            println!("  • Cloudflare Pages:  No se encontró deploy/cloudflare-pages en este directorio; omitiendo publicación automática.");
+            return;
+        };
+
+        let cf_committee = cf_dir.join("committee.txt");
+        if let Err(e) = fs::copy(committee_path, &cf_committee) {
+            eprintln!("  ⚠️ Cloudflare Pages: No se pudo copiar committee.txt a {}: {}", cf_committee.display(), e);
+            return;
+        }
+        println!("  ★ Cloudflare Pages:  committee.txt copiado a {}", cf_committee.display());
+        println!("  • Cloudflare Pages:  Publicando automáticamente en https://rots-rotscorporation.pages.dev ...");
+
+        let deploy_res = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "wrangler",
+                    "pages",
+                    "deploy",
+                    ".",
+                    "--project-name",
+                    "rots-rotscorporation",
+                    "--commit-dirty=true",
+                ])
+                .current_dir(&cf_dir)
+                .status()
+        } else {
+            std::process::Command::new("wrangler")
+                .args([
+                    "pages",
+                    "deploy",
+                    ".",
+                    "--project-name",
+                    "rots-rotscorporation",
+                    "--commit-dirty=true",
+                ])
+                .current_dir(&cf_dir)
+                .status()
+        };
+
+        match deploy_res {
+            Ok(status) if status.success() => {
+                println!("  ★ Cloudflare Pages:  committee.txt publicado en producción exitosamente.");
+            }
+            Ok(status) => {
+                eprintln!(
+                    "  ⚠️ Cloudflare Pages: wrangler finalizó con código {:?}. Verifica tu sesión con `wrangler login`.",
+                    status.code()
+                );
+            }
+            Err(e) => {
+                eprintln!(
+                    "  ⚠️ Cloudflare Pages: No se pudo ejecutar wrangler ({}). Instálalo o inicia sesión con `wrangler login`.",
+                    e
+                );
+            }
+        }
     }
 }

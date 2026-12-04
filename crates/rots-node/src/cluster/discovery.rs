@@ -78,6 +78,16 @@ impl PeerDiscovery {
         Self::fetch_committee_validators_with_tor(url, false)
     }
 
+    /// Descarga un archivo `committee.txt` en texto plano desde Cloudflare (vía Tor si `tor_only` está activo).
+    pub fn fetch_committee_txt_with_tor(url: &str, tor_only: bool) -> Result<String, String> {
+        let body = Self::http_get(url, tor_only)?;
+        let trimmed = body.trim();
+        if trimmed.is_empty() || trimmed.starts_with("<!DOCTYPE") || trimmed.starts_with("<html") {
+            return Err("Respuesta vacía o HTML (committee.txt no publicado en esta URL)".into());
+        }
+        Ok(body)
+    }
+
     /// Descarga validadores desde Cloudflare respetando la política Tor.
     pub fn fetch_committee_validators_with_tor(
         url: &str,
