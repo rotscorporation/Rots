@@ -4,7 +4,7 @@ use rots_consensus_types::{ValidatorInfo, ValidatorSet};
 use rots_crypto_hash::{Blake3XofHasher, Hash512};
 use rots_types::{Amount, U256};
 
-use super::bond::{ValidatorCandidate, MINIMUM_VALIDATOR_STAKE};
+use super::bond::ValidatorCandidate;
 use super::error::StakingError;
 
 /// Algoritmo de elección de comité para la red pública Rots.
@@ -107,11 +107,15 @@ impl StakeWeightedElection {
             });
         }
 
-        // 1. Calculamos el puntaje determinista pseudoaleatorio ponderado por stake para cada candidato
+        // 1. Calculamos el puntaje determinista pseudoaleatorio ponderado por stake efectivo (propio + delegado)
         let mut scored_candidates: Vec<(U256, Hash512, &ValidatorCandidate)> = eligible
             .into_iter()
             .map(|c| {
-                let score = Self::compute_stake_weighted_score(seed, &c.validator_id, c.bonded_amount);
+                let score = Self::compute_stake_weighted_score(
+                    seed,
+                    &c.validator_id,
+                    c.total_effective_stake(),
+                );
                 let raw_hash = {
                     let mut hasher = Blake3XofHasher::new_with_domain(Self::ELECTION_DOMAIN);
                     hasher.update(seed.as_bytes());
@@ -137,8 +141,11 @@ impl StakeWeightedElection {
         let mut validator_infos = Vec::with_capacity(committee_size);
 
         for (_, _, candidate) in scored_candidates.into_iter().take(committee_size) {
-            // Peso de voto proporcional al stake en bloques BFT: 1 punto de voto por cada unidad mínima de stake (10.000 Rots)
-            let weight = (candidate.bonded_amount.as_allianz() / MINIMUM_VALIDATOR_STAKE.as_allianz()).max(1) as u64;
+            // Peso de voto de alta resolución: 1 punto de voto por cada 1 ROTS de stake efectivo (sin truncamiento de 50%).
+            // Como el suministro máximo es 100M ROTS (10^8 << u64::MAX), no hay riesgo de desbordamiento.
+            let effective_allianz = candidate.total_effective_stake().as_allianz();
+            let weight_u128 = (effective_allianz / Amount::ATOMIC_UNITS_PER_TOKEN).max(1);
+            let weight = u64::try_from(weight_u128).unwrap_or(u64::MAX);
 
             validator_infos.push(ValidatorInfo {
                 validator_id: candidate.validator_id,
@@ -148,6 +155,6 @@ impl StakeWeightedElection {
         }
 
         ValidatorSet::new(validator_infos)
-            .map_err(|e| StakingError::InvalidEquivocationProof(e.to_string()))
+            .map_err(|e| StakingError::InvalidCommittee(e.to_string()))
     }
 }

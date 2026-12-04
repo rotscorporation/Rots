@@ -18,6 +18,14 @@ pub enum PqcError {
     InvalidSignatureLength { expected: usize, found: usize },
     /// Error en la deserialización de tipos post-cuánticos.
     DeserializationError(String),
+    /// Error en encapsulación KEM post-cuántica.
+    EncapsulationError(String),
+    /// Error en decapsulación KEM post-cuántica.
+    DecapsulationError(String),
+    /// Longitud de texto cifrado KEM inválida.
+    InvalidCiphertextLength { expected: usize, found: usize },
+    /// Error al descifrar carga útil de monto o datos stealth.
+    PayloadDecryptionError(String),
 }
 
 impl fmt::Display for PqcError {
@@ -36,6 +44,12 @@ impl fmt::Display for PqcError {
                 write!(f, "Longitud de firma inválida: se esperaban {expected} bytes, se encontraron {found}")
             }
             Self::DeserializationError(msg) => write!(f, "Error al deserializar estructura PQC: {msg}"),
+            Self::EncapsulationError(msg) => write!(f, "Error en encapsulación ML-KEM: {msg}"),
+            Self::DecapsulationError(msg) => write!(f, "Error en decapsulación ML-KEM: {msg}"),
+            Self::InvalidCiphertextLength { expected, found } => {
+                write!(f, "Longitud de texto cifrado KEM inválida: se esperaban {expected} bytes, se encontraron {found}")
+            }
+            Self::PayloadDecryptionError(msg) => write!(f, "Error al descifrar carga útil stealth: {msg}"),
         }
     }
 }

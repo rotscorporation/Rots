@@ -24,8 +24,8 @@ impl MonthSchedule {
         let cumulative = MonetaryCurve::cumulative_supply_at_month(month);
         let emission = BlockRewardCalculator::month_emission(month).unwrap_or(Amount::ZERO);
 
-        let s_max = MonetaryCurve::max_supply_atomic() as u128;
-        let current = cumulative.as_atomic() as u128;
+        let s_max = MonetaryCurve::max_supply_atomic();
+        let current = cumulative.as_atomic();
         let percentage_basis_points = ((current * 10_000) / s_max) as u32;
 
         MonthEmissionRecord {

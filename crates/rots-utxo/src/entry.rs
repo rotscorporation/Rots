@@ -41,6 +41,9 @@ impl UtxoEntry {
         if !self.is_coinbase {
             return true;
         }
-        current_height.as_u64() >= self.block_height.as_u64() + Self::COINBASE_MATURITY
+        current_height
+            .as_u64()
+            .saturating_sub(self.block_height.as_u64())
+            >= Self::COINBASE_MATURITY
     }
 }

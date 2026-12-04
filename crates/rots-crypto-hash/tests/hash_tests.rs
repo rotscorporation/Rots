@@ -65,3 +65,43 @@ fn test_hash256_basic() {
     let h256_domain = hash256_with_domain(b"CUSTOM-TAG", data);
     assert_ne!(h256, h256_domain);
 }
+
+#[test]
+fn test_hash_from_str_rejects_multibyte_utf8_and_plus_sign_without_panic() {
+    use rots_crypto_hash::Hash256;
+
+    // 64 bytes UTF-8 multibyte (32 veces 'é' = 64 bytes) no debe causar panic por slice en borde no-char
+    let utf8_64 = "é".repeat(32);
+    assert_eq!(utf8_64.len(), 64);
+    assert!(utf8_64.parse::<Hash256>().is_err());
+
+    let utf8_128 = "é".repeat(64);
+    assert_eq!(utf8_128.len(), 128);
+    assert!(utf8_128.parse::<Hash512>().is_err());
+
+    // u8::from_str_radix("+a", 16) aceptaría "+a" si no se validan dígitos hex ASCII puros
+    let plus_64 = "+a".repeat(32);
+    assert!(plus_64.parse::<Hash256>().is_err());
+
+    let plus_128 = "+a".repeat(64);
+    assert!(plus_128.parse::<Hash512>().is_err());
+}
+
+#[test]
+fn test_bech32m_address_roundtrip_and_error_detection() {
+    let addr = hash512(b"rots_bech32m_wallet_key");
+    let encoded = addr.to_bech32m();
+    assert!(encoded.starts_with("rots1"));
+
+    let decoded = Hash512::from_bech32m(&encoded).expect("Debe decodificar Bech32m");
+    assert_eq!(decoded, addr);
+    assert_eq!(Hash512::parse_address(&encoded).unwrap(), addr);
+    assert_eq!(Hash512::parse_address(&addr.to_hex()).unwrap(), addr);
+
+    // Alterar un carácter debe ser detectado por el checksum BCH de Bech32m
+    let mut tampered = encoded.into_bytes();
+    let idx = tampered.len() - 3;
+    tampered[idx] = if tampered[idx] == b'q' { b'p' } else { b'q' };
+    let tampered_str = String::from_utf8(tampered).unwrap();
+    assert!(Hash512::from_bech32m(&tampered_str).is_err());
+}

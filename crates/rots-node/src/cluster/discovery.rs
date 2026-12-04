@@ -4,6 +4,9 @@
 //! (.onion o IP) sin necesidad de editar manualmente los archivos de configuración con cada nuevo participante.
 
 use serde::Deserialize;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
@@ -41,30 +44,26 @@ pub struct PeerDiscovery;
 impl PeerDiscovery {
     /// Descarga la lista de peers desde una URL HTTP o HTTPS.
     pub fn fetch_peers(url: &str) -> Result<Vec<String>, String> {
-        let response = ureq::get(url)
-            .timeout(Duration::from_secs(10))
-            .set("User-Agent", "Rots-Node-Discovery/1.0")
-            .call()
-            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", url, e))?;
+        Self::fetch_peers_with_tor(url, false)
+    }
 
-        let body = response
-            .into_string()
-            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))?;
-
+    /// Descarga la lista de peers enrutando por Tor SOCKS5 si `tor_only` está activo o si hay un proxy Tor local.
+    pub fn fetch_peers_with_tor(url: &str, tor_only: bool) -> Result<Vec<String>, String> {
+        let body = Self::http_get(url, tor_only)?;
         Self::parse_peers_response(&body)
     }
 
     /// Descarga las transacciones pendientes difundidas a través del portal Cloudflare Pages (/api/tx).
     pub fn fetch_pending_txs(tx_url: &str) -> Result<Vec<DiscoveryPendingTx>, String> {
-        let response = ureq::get(tx_url)
-            .timeout(Duration::from_secs(10))
-            .set("User-Agent", "Rots-Node-Discovery/1.0")
-            .call()
-            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", tx_url, e))?;
+        Self::fetch_pending_txs_with_tor(tx_url, false)
+    }
 
-        let body = response
-            .into_string()
-            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", tx_url, e))?;
+    /// Descarga las transacciones pendientes respetando la política Tor.
+    pub fn fetch_pending_txs_with_tor(
+        tx_url: &str,
+        tor_only: bool,
+    ) -> Result<Vec<DiscoveryPendingTx>, String> {
+        let body = Self::http_get(tx_url, tor_only)?;
 
         if let Ok(payload) = serde_json::from_str::<DiscoveryTxPayload>(&body) {
             if let Some(txs) = payload.transactions {
@@ -76,15 +75,15 @@ impl PeerDiscovery {
 
     /// Descarga los validadores registrados desde la URL de descubrimiento para sincronizar el comité BFT génesis (Opción B).
     pub fn fetch_committee_validators(url: &str) -> Result<Vec<DiscoveryValidatorEntry>, String> {
-        let response = ureq::get(url)
-            .timeout(Duration::from_secs(10))
-            .set("User-Agent", "Rots-Node-Discovery/1.0")
-            .call()
-            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", url, e))?;
+        Self::fetch_committee_validators_with_tor(url, false)
+    }
 
-        let body = response
-            .into_string()
-            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))?;
+    /// Descarga validadores desde Cloudflare respetando la política Tor.
+    pub fn fetch_committee_validators_with_tor(
+        url: &str,
+        tor_only: bool,
+    ) -> Result<Vec<DiscoveryValidatorEntry>, String> {
+        let body = Self::http_get(url, tor_only)?;
 
         if let Ok(payload) = serde_json::from_str::<DiscoveryPayload>(&body) {
             if let Some(vals) = payload.validators {
@@ -189,12 +188,83 @@ impl PeerDiscovery {
         validator_key: Option<&str>,
         weight: u64,
     ) -> Result<(), String> {
+        Self::register_peer_with_tor(url, onion, validator_key, weight, false)
+    }
+
+    /// Registra el endpoint en el directorio central enrutando por Tor SOCKS5 si está disponible o si `tor_only` es `true`.
+    pub fn register_peer_with_tor(
+        url: &str,
+        onion: &str,
+        validator_key: Option<&str>,
+        weight: u64,
+        tor_only: bool,
+    ) -> Result<(), String> {
         let payload = serde_json::json!({
             "onion": onion,
             "validator_key": validator_key.unwrap_or(""),
             "weight": weight
         });
+        let body_str = payload.to_string();
+        let (_status, _resp) = Self::http_post_json(url, &body_str, tor_only)?;
+        Ok(())
+    }
 
+    fn detect_tor_socks5() -> Option<SocketAddr> {
+        if let Ok(env_proxy) = std::env::var("TOR_PROXY") {
+            if let Ok(addr) = env_proxy.parse::<SocketAddr>() {
+                if TcpStream::connect_timeout(&addr, Duration::from_millis(400)).is_ok() {
+                    return Some(addr);
+                }
+            }
+        }
+        for candidate in ["127.0.0.1:9050", "127.0.0.1:9150"] {
+            if let Ok(addr) = candidate.parse::<SocketAddr>() {
+                if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
+                    return Some(addr);
+                }
+            }
+        }
+        None
+    }
+
+    fn http_get(url: &str, tor_only: bool) -> Result<String, String> {
+        let is_onion = url.to_ascii_lowercase().contains(".onion");
+        if let Some(proxy) = Self::detect_tor_socks5() {
+            return Self::socks5_http_request(proxy, "GET", url, None);
+        }
+        if tor_only || is_onion {
+            return Err(format!(
+                "No se detectó proxy Tor SOCKS5 (9050/9150) para consultar {} sin exponer la IP real",
+                url
+            ));
+        }
+
+        let response = ureq::get(url)
+            .timeout(Duration::from_secs(10))
+            .set("User-Agent", "Rots-Node-Discovery/1.0")
+            .call()
+            .map_err(|e| format!("Fallo en petición HTTP a {}: {}", url, e))?;
+
+        response
+            .into_string()
+            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))
+    }
+
+    fn http_post_json(url: &str, json_body: &str, tor_only: bool) -> Result<(u16, String), String> {
+        let is_onion = url.to_ascii_lowercase().contains(".onion");
+        if let Some(proxy) = Self::detect_tor_socks5() {
+            let resp = Self::socks5_http_request(proxy, "POST", url, Some(json_body))?;
+            return Ok((200, resp));
+        }
+        if tor_only || is_onion {
+            return Err(format!(
+                "No se detectó proxy Tor SOCKS5 (9050/9150) para publicar en {} sin exponer la IP real",
+                url
+            ));
+        }
+
+        let payload: serde_json::Value = serde_json::from_str(json_body)
+            .map_err(|e| format!("JSON interno inválido: {}", e))?;
         let response = ureq::post(url)
             .timeout(Duration::from_secs(10))
             .set("User-Agent", "Rots-Node-Discovery/1.0")
@@ -202,12 +272,218 @@ impl PeerDiscovery {
             .send_json(payload)
             .map_err(|e| format!("Fallo en petición POST de registro a {}: {}", url, e))?;
 
-        if response.status() >= 200 && response.status() < 300 {
-            Ok(())
+        let status = response.status();
+        let text = response.into_string().unwrap_or_default();
+        if (200..300).contains(&status) {
+            Ok((status, text))
         } else {
-            Err(format!("Error HTTP al registrar nodo (código {})", response.status()))
+            Err(format!("Error HTTP al registrar nodo (código {})", status))
         }
     }
+
+    fn parse_http_url(url: &str) -> Result<(bool, String, u16, String), String> {
+        let trimmed = url.trim();
+        let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
+            (true, r)
+        } else if let Some(r) = trimmed.strip_prefix("http://") {
+            (false, r)
+        } else {
+            return Err(format!("Esquema HTTP inválido en URL '{}'", url));
+        };
+
+        let (authority, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, "/"),
+        };
+
+        let default_port = if is_https { 443 } else { 80 };
+        let (host, port) = if let Some((h, p)) = authority.rsplit_once(':') {
+            let p_num = p.parse::<u16>().map_err(|e| format!("Puerto inválido en URL '{}': {}", url, e))?;
+            (h.to_string(), p_num)
+        } else {
+            (authority.to_string(), default_port)
+        };
+
+        if host.is_empty() {
+            return Err(format!("Host vacío en URL '{}'", url));
+        }
+        Ok((is_https, host, port, path.to_string()))
+    }
+
+    fn connect_socks5_blocking(
+        proxy: SocketAddr,
+        host: &str,
+        port: u16,
+    ) -> Result<TcpStream, String> {
+        let mut stream = TcpStream::connect_timeout(&proxy, Duration::from_secs(10))
+            .map_err(|e| format!("Fallo conectando al proxy Tor SOCKS5 {}: {}", proxy, e))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+
+        stream
+            .write_all(&[0x05, 0x01, 0x00])
+            .map_err(|e| format!("Error enviando saludo SOCKS5: {}", e))?;
+        let mut auth_resp = [0u8; 2];
+        stream
+            .read_exact(&mut auth_resp)
+            .map_err(|e| format!("Error leyendo saludo SOCKS5: {}", e))?;
+        if auth_resp != [0x05, 0x00] {
+            return Err("Proxy SOCKS5 rechazó autenticación anónima".into());
+        }
+
+        let host_bytes = host.as_bytes();
+        if host_bytes.len() > 255 {
+            return Err("Host excede límite SOCKS5 de 255 bytes".into());
+        }
+        let mut req = Vec::with_capacity(7 + host_bytes.len());
+        req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
+        req.extend_from_slice(host_bytes);
+        req.extend_from_slice(&port.to_be_bytes());
+        stream
+            .write_all(&req)
+            .map_err(|e| format!("Error enviando CONNECT SOCKS5: {}", e))?;
+
+        let mut hdr = [0u8; 4];
+        stream
+            .read_exact(&mut hdr)
+            .map_err(|e| format!("Error leyendo respuesta CONNECT SOCKS5: {}", e))?;
+        if hdr[0] != 0x05 || hdr[1] != 0x00 {
+            return Err(format!("Error SOCKS5 CONNECT hacia {}:{} (0x{:02x})", host, port, hdr[1]));
+        }
+        match hdr[3] {
+            0x01 => {
+                let mut discard = [0u8; 6];
+                stream.read_exact(&mut discard).map_err(|e| format!("Error BND.ADDR IPv4: {}", e))?;
+            }
+            0x03 => {
+                let mut len = [0u8; 1];
+                stream.read_exact(&mut len).map_err(|e| format!("Error len BND.ADDR: {}", e))?;
+                let mut discard = vec![0u8; len[0] as usize + 2];
+                stream.read_exact(&mut discard).map_err(|e| format!("Error BND.ADDR dominio: {}", e))?;
+            }
+            0x04 => {
+                let mut discard = [0u8; 18];
+                stream.read_exact(&mut discard).map_err(|e| format!("Error BND.ADDR IPv6: {}", e))?;
+            }
+            other => return Err(format!("Tipo BND.ADDR SOCKS5 desconocido: 0x{other:02x}")),
+        }
+
+        Ok(stream)
+    }
+
+    fn socks5_http_request(
+        proxy: SocketAddr,
+        method: &str,
+        url: &str,
+        body_opt: Option<&str>,
+    ) -> Result<String, String> {
+        let (is_https, host, port, path) = Self::parse_http_url(url)?;
+        let tcp = Self::connect_socks5_blocking(proxy, &host, port)?;
+
+        let host_header = if (is_https && port == 443) || (!is_https && port == 80) {
+            host.clone()
+        } else {
+            format!("{}:{}", host, port)
+        };
+
+        let req_str = if let Some(body) = body_opt {
+            format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Rots-Node-Discovery/1.0\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n{}",
+                method,
+                path,
+                host_header,
+                body.len(),
+                body
+            )
+        } else {
+            format!(
+                "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Rots-Node-Discovery/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+                method, path, host_header
+            )
+        };
+
+        const MAX_DISCOVERY_RESP_BYTES: u64 = 4 * 1024 * 1024;
+        let mut raw_resp = Vec::new();
+        if is_https {
+            let root_store = rustls::RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            let tls_config = rustls::ClientConfig::builder()
+                .with_root_certificates(root_store)
+                .with_no_client_auth();
+            let server_name = rustls_pki_types::ServerName::try_from(host.clone())
+                .map_err(|_| format!("Nombre TLS inválido '{}'", host))?;
+            let conn = rustls::ClientConnection::new(Arc::new(tls_config), server_name)
+                .map_err(|e| format!("Error TLS inicializando {}: {}", host, e))?;
+            let mut tls_stream = rustls::StreamOwned::new(conn, tcp);
+            tls_stream
+                .write_all(req_str.as_bytes())
+                .and_then(|_| tls_stream.flush())
+                .map_err(|e| format!("Error enviando HTTPS vía Tor a {}: {}", url, e))?;
+            let _ = tls_stream.take(MAX_DISCOVERY_RESP_BYTES).read_to_end(&mut raw_resp);
+        } else {
+            let mut tcp = tcp;
+            tcp.write_all(req_str.as_bytes())
+                .and_then(|_| tcp.flush())
+                .map_err(|e| format!("Error enviando HTTP vía Tor a {}: {}", url, e))?;
+            let _ = tcp.take(MAX_DISCOVERY_RESP_BYTES).read_to_end(&mut raw_resp);
+        }
+
+        let sep_pos = raw_resp
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .ok_or_else(|| format!("Respuesta HTTP incompleta desde {} vía Tor", url))?;
+        let headers = String::from_utf8_lossy(&raw_resp[..sep_pos]);
+        let body_bytes = &raw_resp[sep_pos + 4..];
+
+        let status_code = headers
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        if !(200..300).contains(&status_code) {
+            return Err(format!("Error HTTP {} vía Tor desde {}", status_code, url));
+        }
+
+        let is_chunked = headers
+            .lines()
+            .any(|l| l.to_ascii_lowercase().contains("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
+        if is_chunked {
+            Ok(String::from_utf8_lossy(&decode_http_chunked_bytes(body_bytes)).into_owned())
+        } else {
+            Ok(String::from_utf8_lossy(body_bytes).into_owned())
+        }
+    }
+}
+
+fn decode_http_chunked_bytes(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut rest = input;
+    loop {
+        let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let size_line = String::from_utf8_lossy(&rest[..crlf]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        rest = &rest[crlf + 2..];
+        if rest.len() < size {
+            out.extend_from_slice(rest);
+            break;
+        }
+        out.extend_from_slice(&rest[..size]);
+        rest = &rest[size..];
+        if rest.starts_with(b"\r\n") {
+            rest = &rest[2..];
+        }
+    }
+    out
 }
 
 #[cfg(test)]

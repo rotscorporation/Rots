@@ -1,7 +1,7 @@
 //! Servicio orquestador del nodo completo.
 
 use rots_consensus_bft::BftEngine;
-use rots_consensus_types::{Block, ValidatorSet};
+use rots_consensus_types::{Block, ValidatorSet, MAX_BLOCK_WEIGHT_BYTES};
 use rots_crypto_hash::Hash512;
 use rots_crypto_pqc::MlDsa87KeyPair;
 use rots_mempool::{InclusionList, Mempool, MempoolConfig};
@@ -47,11 +47,7 @@ impl NodeService {
         validator_set: ValidatorSet,
         keypair: MlDsa87KeyPair,
     ) -> Result<Self, String> {
-        let path_str = config
-            .data_dir
-            .to_str()
-            .ok_or_else(|| "Ruta de directorio de datos inválida".to_string())?;
-        let db = Database::open(path_str)
+        let db = Database::open(&config.data_dir)
             .map_err(|e| format!("Fallo al abrir base de datos en {}: {}", config.data_dir.display(), e))?;
 
         Self::new(db, validator_set, keypair, config.total_emission_blocks)
@@ -72,7 +68,7 @@ impl NodeService {
                 timestamp,
                 &self.mempool,
                 crlist,
-                2_000_000,
+                MAX_BLOCK_WEIGHT_BYTES,
                 Some(&self.utxo_set),
             )
             .map_err(|e| e.to_string())?;
@@ -87,11 +83,9 @@ impl NodeService {
         )
         .map_err(|e| format!("Error al aplicar bloque sobre estado UTXO: {}", e))?;
 
-        // 2. Remover transacciones confirmadas de la mempool
-        for tx in block.regular_transactions() {
-            let tx_id = tx.tx_id();
-            self.mempool.remove(&tx_id);
-        }
+        // 2. Remover transacciones confirmadas y conflictivas de la mempool (VULN-08)
+        self.mempool
+            .remove_mined_and_conflicting_transactions(block.regular_transactions());
 
         // 3. Persistir bloque, guardar instantánea UTXO y actualizar metadatos
         self.db.put_block(&block).map_err(|e| e.to_string())?;

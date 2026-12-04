@@ -101,3 +101,42 @@ fn test_crlist_capacity_saturation_excused() {
     let res = InclusionListValidator::validate_block_against_crlist(&block, &crlist, tight_max_weight);
     assert_eq!(res, Ok(()), "La omisión por saturación de bloque es legítima");
 }
+
+#[test]
+fn test_signed_inclusion_list_and_utxo_aware_validation() {
+    use rots_mempool::SignedInclusionList;
+
+    let val_kp = MlDsa87KeyPair::generate().unwrap();
+    let val_pk = val_kp.public_key().as_bytes().to_vec();
+    let val_id = hash512(&val_pk);
+
+    let tx_stale = create_valid_tx(b"tx_stale_utxo");
+    let crlist = InclusionList::new(vec![tx_stale.clone()]);
+
+    // Firmar, serializar y verificar SignedInclusionList
+    let signed = SignedInclusionList::sign(val_id, 42, crlist.clone(), &val_kp).unwrap();
+    assert!(signed.verify(&val_pk).is_ok());
+
+    let raw = signed.to_bytes();
+    let decoded = SignedInclusionList::from_bytes(&raw).unwrap();
+    assert_eq!(decoded, signed);
+    assert!(decoded.verify(&val_pk).is_ok());
+
+    // Alterar la vista o la firma debe invalidar la verificación
+    let mut tampered = decoded.clone();
+    tampered.view += 1;
+    assert!(tampered.verify(&val_pk).is_err());
+
+    // Con UtxoSet vacío (el UTXO de tx_stale ya no existe), validate_block_against_crlist_with_utxo
+    // excusa la omisión sin falsos positivos de censura
+    let empty_utxo = UtxoSet::new();
+    let empty_block: Vec<Transaction> = Vec::new();
+    assert!(InclusionListValidator::validate_block_against_crlist_with_utxo(
+        &empty_block,
+        &crlist,
+        2_000_000,
+        &empty_utxo,
+        BlockHeight::new(5),
+    )
+    .is_ok());
+}

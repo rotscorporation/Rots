@@ -1,4 +1,5 @@
 @echo off
+cd /d "%~dp0"
 title ROTS - Red Descentralizada P2P y Servicios Soberanos sobre Tor (.onion)
 echo ==============================================================================
 echo        ROTS NETWORK — VALIDACION P2P Y BFT SOBERANA EN LA RED TOR
@@ -11,7 +12,7 @@ echo   [+] ANONIMATO TOTAL: Tu direccion IP publica nunca queda expuesta.
 echo   [+] CRUZA CUALQUIER ROUTER (NAT): No necesitas abrir puertos ni tener IP fija.
 echo   [+] TOLERANCIA BFT REAL: Si un nodo se desconecta o apaga, los demas nodos
 echo       continuan sellando bloques mientras se mantenga el quorum (> 2/3).
-echo   [+] CADENCIA DE 5 SEGUNDOS: Calibrada para la latencia criptografica de Tor.
+echo   [+] CADENCIA DE 4 SEGUNDOS: Calibrada para la latencia criptografica de Tor.
 echo.
 echo ==============================================================================
 echo VERIFICANDO CONEXION LOCAL CON TOR...
@@ -25,15 +26,15 @@ echo 1. PROVISION 100%% AUTOMATICA:
 echo    - Ya no necesitas configurar archivos 'torrc' ni rutas complejas.
 echo    - Solo ten Tor Browser abierto (o ejecuta 1_iniciar_nodo_validador.bat).
 echo    - Tu nodo detecta la cookie de Tor, genera su direccion .onion v3
-echo      y la registra automaticamente en la semilla Cloudflare.
+echo      y la intercambia con otros nodos por P2P PEX (sin servidor central).
 echo.
-echo 2. DESCUBRIMIENTO AUTOMATICO DE PEERS:
-echo    - En 'rots.conf', la opcion 'discovery_url' sincroniza a todos los
-echo      validadores activos cada 60 segundos sin intervencion manual.
-echo    - Para ver la red en tiempo real, abre https://rots-network.pages.dev
+echo 2. DESCUBRIMIENTO P2P DESCENTRALIZADO:
+echo    - Por defecto, rots-node opera 100%% P2P usando PEX (GetPeers/PeersList)
+echo      y peers.db sin depender de ningun servidor HTTP ni Cloudflare.
+echo    - Portal informativo, descarga y emision: https://rots-rotscorporation.pages.dev
 echo.
-echo 3. CONEXION MANUAL (OPCIONAL):
-echo    Si deseas conectar directamente con un amigo sin usar Cloudflare:
+echo 3. CONEXION DIRECTA POR .ONION O IP:
+echo    Si deseas conectar directamente con otro nodo:
 echo      peer = rotsval2abcdefghijklmnopqrstuvwxyz0123456789.onion:9001
 echo.
 echo 4. COMITE DE CONSENSO BFT:

@@ -94,7 +94,16 @@ contract WrappedRots is IERC20, IERC20Metadata {
     /// @notice Contador determinista de eventos de desempaquetado (unwrap).
     uint256 public unwrapNonce;
 
+    /// @notice Retardo obligatorio de gobernanza (48h) para operaciones administrativas críticas.
+    uint256 public constant ADMIN_TIMELOCK = 48 hours;
+
+    /// @notice Acciones administrativas agendadas: `actionId => executableTimestamp` (0 si no existe).
+    mapping(bytes32 => uint256) public pendingAdminActions;
+
     // Eventos
+    event AdminActionScheduled(bytes32 indexed actionId, uint256 executableAt);
+    event AdminActionCanceled(bytes32 indexed actionId);
+    event AdminActionExecuted(bytes32 indexed actionId);
     event BridgeRelayerUpdated(address indexed oldRelayer, address indexed newRelayer);
     event RelayerAdded(address indexed relayer);
     event RelayerRemoved(address indexed relayer);
@@ -123,7 +132,10 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     modifier onlyBridgeRelayer() {
-        require(isRelayer[msg.sender], "WrappedRots: Solo un relayer/multisig autorizado puede ejecutar esta accion");
+        require(
+            isRelayer[msg.sender] || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault),
+            "WrappedRots: No autorizado"
+        );
         _;
     }
 
@@ -238,7 +250,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
         uint256 validSignatures = 0;
 
         for (uint256 i = 0; i < signatures.length; i++) {
-            address signer = recoverSigner(ethSignedDigest, digest, signatures[i]);
+            address signer = recoverSigner(ethSignedDigest, signatures[i]);
             require(isRelayer[signer], "WrappedRots: Firmante no autorizado en comite");
             require(signer > lastSigner, "WrappedRots: Firmas duplicadas o fuera de orden");
             lastSigner = signer;
@@ -250,7 +262,6 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         executedDeposits[depositId] = true;
         _totalSupply += amount;
-        conversionPoolReserve += amount;
         unchecked {
             _balances[to] += amount;
         }
@@ -273,8 +284,8 @@ contract WrappedRots is IERC20, IERC20Metadata {
         bytes32 depositId
     ) external onlyBridgeRelayer whenNotPaused {
         require(
-            threshold == 1 || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault),
-            "WrappedRots: Requiere firmas threshold o llamada desde authorizedMultisigVault verificado"
+            authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault,
+            "WrappedRots: Requiere llamada obligatoria desde authorizedMultisigVault verificado"
         );
         require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
         require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
@@ -283,33 +294,6 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         executedDeposits[depositId] = true;
         _totalSupply += amount;
-        conversionPoolReserve += amount;
-        unchecked {
-            _balances[to] += amount;
-        }
-
-        emit Transfer(address(0), to, amount);
-        emit Minted(to, amount);
-        emit DepositExecuted(depositId, to, amount);
-    }
-
-    /**
-     * @notice Sobrecarga retrocompatible de minteo determinista para relayers/multisigs autorizados.
-     */
-    function mint(address to, uint256 amount) external onlyBridgeRelayer whenNotPaused {
-        bytes32 depositId = keccak256(abi.encodePacked(block.chainid, address(this), to, amount, _totalSupply));
-        require(
-            threshold == 1 || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault),
-            "WrappedRots: Requiere firmas threshold o llamada desde authorizedMultisigVault verificado"
-        );
-        require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
-        require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
-        require(_totalSupply + amount <= MAX_SUPPLY, "WrappedRots: Excede el suministro maximo de 100M wROTS");
-        require(!executedDeposits[depositId], "WrappedRots: Deposito ya procesado");
-
-        executedDeposits[depositId] = true;
-        _totalSupply += amount;
-        conversionPoolReserve += amount;
         unchecked {
             _balances[to] += amount;
         }
@@ -355,11 +339,6 @@ contract WrappedRots is IERC20, IERC20Metadata {
         unchecked {
             _balances[msg.sender] -= amount;
             _totalSupply -= amount;
-            if (conversionPoolReserve >= amount) {
-                conversionPoolReserve -= amount;
-            } else {
-                conversionPoolReserve = 0;
-            }
         }
 
         emit Transfer(msg.sender, address(0), amount);
@@ -370,22 +349,52 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Añade un nuevo relayer al comité multisig.
+     * @notice Agenda una acción administrativa crítica sujeta al timelock de 48 horas.
+     */
+    function scheduleAdminAction(bytes32 actionId) external onlyOwner {
+        require(actionId != bytes32(0), "WrappedRots: actionId invalido");
+        require(pendingAdminActions[actionId] == 0, "WrappedRots: Accion ya agendada");
+        uint256 executableAt = block.timestamp + ADMIN_TIMELOCK;
+        pendingAdminActions[actionId] = executableAt;
+        emit AdminActionScheduled(actionId, executableAt);
+    }
+
+    /**
+     * @notice Cancela una acción administrativa agendada antes de su ejecución.
+     */
+    function cancelAdminAction(bytes32 actionId) external onlyOwner {
+        require(pendingAdminActions[actionId] != 0, "WrappedRots: Accion no agendada");
+        delete pendingAdminActions[actionId];
+        emit AdminActionCanceled(actionId);
+    }
+
+    function _consumeTimelock(bytes32 actionId) internal {
+        uint256 executableAt = pendingAdminActions[actionId];
+        require(executableAt != 0, "WrappedRots: Accion no agendada en timelock");
+        require(block.timestamp >= executableAt, "WrappedRots: Timelock de 48h aun activo");
+        delete pendingAdminActions[actionId];
+        emit AdminActionExecuted(actionId);
+    }
+
+    /**
+     * @notice Añade un nuevo relayer al comité multisig (sujeto a timelock de 48h).
      */
     function addRelayer(address newRelayer) external onlyOwner {
         require(newRelayer != address(0), "WrappedRots: Relayer no puede ser direccion cero");
         require(!isRelayer[newRelayer], "WrappedRots: El relayer ya se encuentra registrado");
+        _consumeTimelock(keccak256(abi.encode("addRelayer", newRelayer)));
         isRelayer[newRelayer] = true;
         relayers.push(newRelayer);
         emit RelayerAdded(newRelayer);
     }
 
     /**
-     * @notice Remueve un relayer del comité multisig asegurando no violar el umbral mínimo.
+     * @notice Remueve un relayer del comité multisig asegurando no violar el umbral mínimo (timelock 48h).
      */
     function removeRelayer(address relayer) external onlyOwner {
         require(isRelayer[relayer], "WrappedRots: El relayer no esta registrado");
         require(relayers.length - 1 >= threshold, "WrappedRots: No se puede reducir comite por debajo del umbral");
+        _consumeTimelock(keccak256(abi.encode("removeRelayer", relayer)));
 
         isRelayer[relayer] = false;
         uint256 len = relayers.length;
@@ -400,11 +409,12 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Actualiza el umbral de firmas requeridas (N-de-M).
+     * @notice Actualiza el umbral de firmas requeridas (N-de-M, timelock 48h).
      */
     function setThreshold(uint256 newThreshold) external onlyOwner {
         require(newThreshold > 0, "WrappedRots: El umbral debe ser mayor a cero");
         require(newThreshold <= relayers.length, "WrappedRots: El umbral supera el tamano del comite");
+        _consumeTimelock(keccak256(abi.encode("setThreshold", newThreshold)));
         emit ThresholdUpdated(threshold, newThreshold);
         threshold = newThreshold;
     }
@@ -417,10 +427,11 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Actualiza la dirección del relayer principal del puente.
+     * @notice Actualiza la dirección del relayer principal del puente (timelock 48h).
      */
     function setBridgeRelayer(address newRelayer) external onlyOwner {
         require(newRelayer != address(0), "WrappedRots: Relayer invalido");
+        _consumeTimelock(keccak256(abi.encode("setBridgeRelayer", newRelayer)));
         if (!isRelayer[newRelayer]) {
             isRelayer[newRelayer] = true;
             relayers.push(newRelayer);
@@ -472,10 +483,13 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Configura la dirección del contrato multi-firma verificado (e.g. Gnosis Safe).
+     * @notice Configura la dirección del contrato multi-firma verificado (e.g. Gnosis Safe / RotsVault).
+     * @dev Exige bytecode desplegado (`code.length > 0`) y timelock de 48h para impedir suplantación por una EOA.
      */
     function setAuthorizedMultisigVault(address newVault) external onlyOwner {
         require(newVault != address(0), "WrappedRots: Direccion invalida");
+        require(newVault.code.length > 0, "WrappedRots: La boveda debe ser un contrato desplegado");
+        _consumeTimelock(keccak256(abi.encode("setAuthorizedMultisigVault", newVault)));
         emit AuthorizedMultisigVaultUpdated(authorizedMultisigVault, newVault);
         authorizedMultisigVault = newVault;
     }
@@ -498,11 +512,35 @@ contract WrappedRots is IERC20, IERC20Metadata {
 
         unchecked {
             _balances[msg.sender] -= amount;
+            _balances[address(this)] += amount;
             conversionPoolReserve += amount;
         }
 
         emit Transfer(msg.sender, address(this), amount);
         emit ConversionPoolDeposit(msg.sender, amount, conversionPoolReserve);
+    }
+
+    /**
+     * @notice Retira tokens wROTS depositados en el pool de conversión hacia una dirección autorizada.
+     * @dev Sujeto obligatoriamente a timelock de 48h para impedir drenaje instantáneo.
+     * @param to Dirección de destino para los tokens retirados.
+     * @param amount Cantidad de tokens a retirar.
+     */
+    function withdrawFromConversionPool(address to, uint256 amount) external onlyOwner {
+        require(to != address(0), "WrappedRots: Destinatario invalido");
+        require(amount > 0, "WrappedRots: Monto debe ser mayor a cero");
+        require(conversionPoolReserve >= amount, "WrappedRots: Fondos insuficientes en conversion pool");
+        require(_balances[address(this)] >= amount, "WrappedRots: Saldo insuficiente en contrato");
+        _consumeTimelock(keccak256(abi.encode("withdrawFromConversionPool", to, amount)));
+
+        unchecked {
+            conversionPoolReserve -= amount;
+            _balances[address(this)] -= amount;
+            _balances[to] += amount;
+        }
+
+        emit Transfer(address(this), to, amount);
+        emit ConversionPoolWithdraw(to, amount, conversionPoolReserve);
     }
 
     /**
@@ -546,14 +584,11 @@ contract WrappedRots is IERC20, IERC20Metadata {
         require(v == 27 || v == 28, "WrappedRots: Componente v invalido");
     }
 
-    function recoverSigner(bytes32 ethSignedDigest, bytes32 plainDigest, bytes memory sig) internal pure returns (address) {
+    function recoverSigner(bytes32 ethSignedDigest, bytes memory sig) internal pure returns (address) {
         (bytes32 r, bytes32 s, uint8 v) = splitSignature(sig);
         require(uint256(s) <= 0x7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF5D57617F1A0DB248876204195E639387, "WrappedRots: Firma s maleable");
 
         address signer = ecrecover(ethSignedDigest, v, r, s);
-        if (signer == address(0)) {
-            signer = ecrecover(plainDigest, v, r, s);
-        }
         require(signer != address(0), "WrappedRots: Firma invalida");
         return signer;
     }

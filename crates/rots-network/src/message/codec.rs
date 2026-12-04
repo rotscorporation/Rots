@@ -1,8 +1,9 @@
 //! Serialización y deserialización binaria determinista para `NetworkMessage`.
 
-use rots_consensus_types::{ViewNumber, Vote};
+use rots_consensus_types::{TimeoutCertificate, TimeoutVote, ViewNumber, Vote};
 use rots_crypto_hash::Hash512;
-use rots_mempool::InclusionList;
+use rots_crypto_threshold::decryption::DecryptionShare;
+use rots_mempool::{EncryptedMempoolEntry, InclusionList, SignedInclusionList};
 use rots_storage::StorageCodec;
 use rots_types::BlockHeight;
 
@@ -68,6 +69,34 @@ impl MessageCodec {
                     buf.extend_from_slice(&tx_bytes);
                 }
             }
+            NetworkMessage::GossipSignedCrList { signed_cr_list } => {
+                buf.extend_from_slice(&signed_cr_list.to_bytes());
+            }
+            NetworkMessage::GossipEncryptedTx { entry } => {
+                buf.extend_from_slice(&entry.to_bytes());
+            }
+            NetworkMessage::GossipDecryptionShare { blind_id, share } => {
+                buf.extend_from_slice(blind_id.as_bytes());
+                buf.extend_from_slice(&share.to_bytes());
+            }
+            NetworkMessage::GossipCompactBlock {
+                header,
+                coinbase,
+                short_tx_ids,
+            } => {
+                let hdr_bytes = StorageCodec::encode_header(header);
+                buf.extend_from_slice(&(hdr_bytes.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&hdr_bytes);
+
+                let cb_bytes = coinbase.to_bytes_with_witness();
+                buf.extend_from_slice(&(cb_bytes.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&cb_bytes);
+
+                buf.extend_from_slice(&(short_tx_ids.len() as u32).to_le_bytes());
+                for short_id in short_tx_ids {
+                    buf.extend_from_slice(short_id);
+                }
+            }
             NetworkMessage::GetBlocks { start_height, count } => {
                 buf.extend_from_slice(&start_height.as_u64().to_le_bytes());
                 buf.extend_from_slice(&count.to_le_bytes());
@@ -80,6 +109,100 @@ impl MessageCodec {
                     buf.extend_from_slice(&b_bytes);
                 }
             }
+            NetworkMessage::GetPeers => {}
+            NetworkMessage::PeersList { peers } => {
+                let capped = peers.len().min(64);
+                buf.extend_from_slice(&(capped as u32).to_le_bytes());
+                for ep in peers.iter().take(capped) {
+                    let ep_bytes = ep.as_bytes();
+                    buf.extend_from_slice(&(ep_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(ep_bytes);
+                }
+            }
+            NetworkMessage::GetBlockTxs {
+                block_hash,
+                missing_indices,
+            } => {
+                buf.extend_from_slice(block_hash.as_bytes());
+                buf.extend_from_slice(&(missing_indices.len() as u32).to_le_bytes());
+                for idx in missing_indices {
+                    buf.extend_from_slice(&idx.to_le_bytes());
+                }
+            }
+            NetworkMessage::BlockTxsResponse {
+                block_hash,
+                transactions,
+            } => {
+                buf.extend_from_slice(block_hash.as_bytes());
+                buf.extend_from_slice(&(transactions.len() as u32).to_le_bytes());
+                for (idx, tx) in transactions {
+                    buf.extend_from_slice(&idx.to_le_bytes());
+                    let tx_bytes = tx.to_bytes_with_witness();
+                    buf.extend_from_slice(&(tx_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&tx_bytes);
+                }
+            }
+            NetworkMessage::HandshakeChallenge { nonce } => {
+                buf.extend_from_slice(&(nonce.len() as u32).to_le_bytes());
+                buf.extend_from_slice(nonce);
+            }
+            NetworkMessage::HandshakeChallengeResponse { signature, public_key, validator_id } => {
+                buf.extend_from_slice(&(signature.len() as u32).to_le_bytes());
+                buf.extend_from_slice(signature);
+                buf.extend_from_slice(&(public_key.len() as u32).to_le_bytes());
+                buf.extend_from_slice(public_key);
+                buf.extend_from_slice(&(validator_id.len() as u32).to_le_bytes());
+                buf.extend_from_slice(validator_id);
+            }
+            NetworkMessage::GossipTimeoutVote { timeout_vote } => {
+                buf.extend_from_slice(&timeout_vote.view.as_u64().to_le_bytes());
+                buf.extend_from_slice(timeout_vote.voter_id.as_bytes());
+                buf.extend_from_slice(&timeout_vote.high_qc_view.as_u64().to_le_bytes());
+                buf.extend_from_slice(&(timeout_vote.signature.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&timeout_vote.signature);
+            }
+            NetworkMessage::GossipTimeoutCert { timeout_cert } => {
+                buf.extend_from_slice(&timeout_cert.view.as_u64().to_le_bytes());
+                buf.extend_from_slice(&(timeout_cert.signatures.len() as u32).to_le_bytes());
+                for (voter_id, high_qc_view, sig) in &timeout_cert.signatures {
+                    buf.extend_from_slice(voter_id.as_bytes());
+                    buf.extend_from_slice(&high_qc_view.as_u64().to_le_bytes());
+                    buf.extend_from_slice(&(sig.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(sig);
+                }
+                if let Some(ref qc) = timeout_cert.high_qc {
+                    let qc_bytes = StorageCodec::encode_qc(qc);
+                    buf.push(1u8);
+                    buf.extend_from_slice(&(qc_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&qc_bytes);
+                } else {
+                    buf.push(0u8);
+                }
+            }
+            NetworkMessage::GetStateSnapshot => {}
+            NetworkMessage::StateSnapshotResponse {
+                height,
+                state_root,
+                snapshot_bytes,
+                header,
+                quorum_cert,
+            } => {
+                buf.extend_from_slice(&height.as_u64().to_le_bytes());
+                buf.extend_from_slice(state_root.as_bytes());
+                buf.extend_from_slice(&(snapshot_bytes.len() as u32).to_le_bytes());
+                buf.extend_from_slice(snapshot_bytes);
+                if let (Some(hdr), Some(qc)) = (header, quorum_cert) {
+                    let hdr_bytes = StorageCodec::encode_header(hdr);
+                    let qc_bytes = StorageCodec::encode_qc(qc);
+                    buf.push(1u8);
+                    buf.extend_from_slice(&(hdr_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&hdr_bytes);
+                    buf.extend_from_slice(&(qc_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&qc_bytes);
+                } else {
+                    buf.push(0u8);
+                }
+            }
         }
         buf
     }
@@ -88,8 +211,8 @@ impl MessageCodec {
     pub fn decode(msg_type: MessageType, payload: &[u8]) -> Result<NetworkMessage, NetworkError> {
         match msg_type {
             MessageType::Handshake => {
-                if payload.len() < 4 + 2 + 64 + 8 {
-                    return Err(NetworkError::Serialization("Handshake truncado".into()));
+                if payload.len() != 4 + 2 + 64 + 8 {
+                    return Err(NetworkError::Serialization("Longitud inválida en Handshake".into()));
                 }
                 let version = u32::from_le_bytes(payload[0..4].try_into().unwrap());
                 let listen_port = u16::from_le_bytes(payload[4..6].try_into().unwrap());
@@ -110,31 +233,37 @@ impl MessageCodec {
                 }
                 let success = payload[0] == 1;
                 let msg_len = u32::from_le_bytes(payload[1..5].try_into().unwrap()) as usize;
-                if payload.len() < 5 + msg_len {
-                    return Err(NetworkError::Serialization("Mensaje de HandshakeAck truncado".into()));
+                let msg_end = 5usize
+                    .checked_add(msg_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en HandshakeAck".into()))?;
+                if payload.len() != msg_end {
+                    return Err(NetworkError::Serialization("Longitud inválida en HandshakeAck".into()));
                 }
-                let message = String::from_utf8(payload[5..5 + msg_len].to_vec())
+                let message = String::from_utf8(payload[5..msg_end].to_vec())
                     .map_err(|e| NetworkError::Serialization(e.to_string()))?;
 
                 Ok(NetworkMessage::HandshakeAck { success, message })
             }
             MessageType::Ping => {
-                if payload.len() < 8 {
-                    return Err(NetworkError::Serialization("Ping truncado".into()));
+                if payload.len() != 8 {
+                    return Err(NetworkError::Serialization("Longitud inválida en Ping".into()));
                 }
                 let nonce = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 Ok(NetworkMessage::Ping { nonce })
             }
             MessageType::Pong => {
-                if payload.len() < 8 {
-                    return Err(NetworkError::Serialization("Pong truncado".into()));
+                if payload.len() != 8 {
+                    return Err(NetworkError::Serialization("Longitud inválida en Pong".into()));
                 }
                 let nonce = u64::from_le_bytes(payload[0..8].try_into().unwrap());
                 Ok(NetworkMessage::Pong { nonce })
             }
             MessageType::GossipTx => {
-                let (tx, _) = StorageCodec::decode_transaction(payload)
+                let (tx, consumed) = StorageCodec::decode_transaction(payload)
                     .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                if consumed != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes excedentes en GossipTx".into()));
+                }
                 Ok(NetworkMessage::GossipTx { tx })
             }
             MessageType::GossipBlock => {
@@ -164,10 +293,13 @@ impl MessageCodec {
                 let sig_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
                 offset += 4;
 
-                if payload.len() < offset + sig_len {
-                    return Err(NetworkError::Serialization("Firma de GossipVote truncada".into()));
+                let sig_end = offset
+                    .checked_add(sig_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en firma de GossipVote".into()))?;
+                if sig_len > 16_384 || payload.len() != sig_end {
+                    return Err(NetworkError::Serialization("Firma de GossipVote truncada o con bytes residuales".into()));
                 }
-                let signature = payload[offset..offset + sig_len].to_vec();
+                let signature = payload[offset..sig_end].to_vec();
 
                 Ok(NetworkMessage::GossipVote {
                     vote: Vote {
@@ -199,28 +331,66 @@ impl MessageCodec {
                 let mut required_transactions = Vec::with_capacity(count.min(512));
 
                 for _ in 0..count {
-                    if payload.len() < offset + 4 {
+                    let len_end = offset
+                        .checked_add(4)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en GossipCrList".into()))?;
+                    if payload.len() < len_end {
                         return Err(NetworkError::Serialization("Longitud de transacción en crList truncada".into()));
                     }
-                    let tx_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
-                    offset += 4;
+                    let tx_len = u32::from_le_bytes(payload[offset..len_end].try_into().unwrap()) as usize;
+                    offset = len_end;
 
-                    if payload.len() < offset + tx_len {
+                    let tx_end = offset
+                        .checked_add(tx_len)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en tx de GossipCrList".into()))?;
+                    if payload.len() < tx_end {
                         return Err(NetworkError::Serialization("Cuerpo de transacción en crList truncado".into()));
                     }
-                    let (tx, _) = StorageCodec::decode_transaction(&payload[offset..offset + tx_len])
+                    let (tx, consumed) = StorageCodec::decode_transaction(&payload[offset..tx_end])
                         .map_err(|e| NetworkError::Serialization(e.to_string()))?;
-                    offset += tx_len;
+                    if consumed != tx_len {
+                        return Err(NetworkError::Serialization(
+                            "Longitud declarada de transacción en crList no coincide con bytes consumidos".into(),
+                        ));
+                    }
+                    offset = tx_end;
                     required_transactions.push(tx);
                 }
 
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes residuales en GossipCrList".into()));
+                }
                 Ok(NetworkMessage::GossipCrList {
                     cr_list: InclusionList::new(required_transactions),
                 })
             }
+            MessageType::GossipSignedCrList => {
+                let signed_cr_list = SignedInclusionList::from_bytes(payload)
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                Ok(NetworkMessage::GossipSignedCrList { signed_cr_list })
+            }
+            MessageType::GossipEncryptedTx => {
+                let entry = EncryptedMempoolEntry::from_bytes(payload)
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                Ok(NetworkMessage::GossipEncryptedTx {
+                    entry: Box::new(entry),
+                })
+            }
+            MessageType::GossipDecryptionShare => {
+                if payload.len() != 64 + 68 {
+                    return Err(NetworkError::Serialization(
+                        "Longitud inválida en GossipDecryptionShare".into(),
+                    ));
+                }
+                let blind_id = Hash512::try_from_slice(&payload[0..64])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                let share = DecryptionShare::from_bytes(&payload[64..])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                Ok(NetworkMessage::GossipDecryptionShare { blind_id, share })
+            }
             MessageType::GetBlocks => {
-                if payload.len() < 8 + 4 {
-                    return Err(NetworkError::Serialization("GetBlocks truncado".into()));
+                if payload.len() != 8 + 4 {
+                    return Err(NetworkError::Serialization("Longitud inválida en GetBlocks".into()));
                 }
                 let start_height = BlockHeight::new(u64::from_le_bytes(payload[0..8].try_into().unwrap()));
                 let count = u32::from_le_bytes(payload[8..12].try_into().unwrap());
@@ -241,22 +411,459 @@ impl MessageCodec {
                 let mut blocks = Vec::with_capacity(count.min(256));
 
                 for _ in 0..count {
-                    if payload.len() < offset + 4 {
+                    let len_end = offset
+                        .checked_add(4)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en BlocksResponse".into()))?;
+                    if payload.len() < len_end {
                         return Err(NetworkError::Serialization("Longitud de bloque truncada en BlocksResponse".into()));
                     }
-                    let block_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
-                    offset += 4;
+                    let block_len = u32::from_le_bytes(payload[offset..len_end].try_into().unwrap()) as usize;
+                    offset = len_end;
 
-                    if payload.len() < offset + block_len {
+                    let block_end = offset
+                        .checked_add(block_len)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en bloque de BlocksResponse".into()))?;
+                    if payload.len() < block_end {
                         return Err(NetworkError::Serialization("Cuerpo de bloque truncado en BlocksResponse".into()));
                     }
-                    let block = StorageCodec::decode_block(&payload[offset..offset + block_len])
+                    let block = StorageCodec::decode_block(&payload[offset..block_end])
                         .map_err(|e| NetworkError::Serialization(e.to_string()))?;
-                    offset += block_len;
+                    offset = block_end;
                     blocks.push(block);
                 }
 
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes residuales en BlocksResponse".into()));
+                }
                 Ok(NetworkMessage::BlocksResponse { blocks })
+            }
+            MessageType::HandshakeChallenge => {
+                if payload.len() < 4 {
+                    return Err(NetworkError::Serialization("HandshakeChallenge truncado".into()));
+                }
+                let len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+                let end = 4usize
+                    .checked_add(len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en HandshakeChallenge".into()))?;
+                if len > 1024 || payload.len() != end {
+                    return Err(NetworkError::Serialization("Nonce de HandshakeChallenge inválido o residual".into()));
+                }
+                let nonce = payload[4..end].to_vec();
+                Ok(NetworkMessage::HandshakeChallenge { nonce })
+            }
+            MessageType::HandshakeChallengeResponse => {
+                let mut offset = 0;
+                if payload.len() < 4 {
+                    return Err(NetworkError::Serialization("HandshakeChallengeResponse truncado".into()));
+                }
+                let sig_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
+                offset += 4;
+                let sig_end = offset
+                    .checked_add(sig_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en firma de HandshakeChallengeResponse".into()))?;
+                if payload.len() < sig_end {
+                    return Err(NetworkError::Serialization("Firma de HandshakeChallengeResponse truncada".into()));
+                }
+                let signature = payload[offset..sig_end].to_vec();
+                offset = sig_end;
+
+                let pk_len_end = offset
+                    .checked_add(4)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en cabecera pk de HandshakeChallengeResponse".into()))?;
+                if payload.len() < pk_len_end {
+                    return Err(NetworkError::Serialization("Clave pública de HandshakeChallengeResponse truncada".into()));
+                }
+                let pk_len = u32::from_le_bytes(payload[offset..pk_len_end].try_into().unwrap()) as usize;
+                offset = pk_len_end;
+                let pk_end = offset
+                    .checked_add(pk_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en pk de HandshakeChallengeResponse".into()))?;
+                if payload.len() < pk_end {
+                    return Err(NetworkError::Serialization("Clave pública de HandshakeChallengeResponse incompleta".into()));
+                }
+                let public_key = payload[offset..pk_end].to_vec();
+                offset = pk_end;
+
+                let val_len_end = offset
+                    .checked_add(4)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en cabecera val_id de HandshakeChallengeResponse".into()))?;
+                if payload.len() < val_len_end {
+                    return Err(NetworkError::Serialization("ValidatorId de HandshakeChallengeResponse truncado".into()));
+                }
+                let val_len = u32::from_le_bytes(payload[offset..val_len_end].try_into().unwrap()) as usize;
+                offset = val_len_end;
+                let val_end = offset
+                    .checked_add(val_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en val_id de HandshakeChallengeResponse".into()))?;
+                if payload.len() != val_end {
+                    return Err(NetworkError::Serialization("ValidatorId de HandshakeChallengeResponse incompleto o con bytes residuales".into()));
+                }
+                let validator_id = payload[offset..val_end].to_vec();
+
+                Ok(NetworkMessage::HandshakeChallengeResponse { signature, public_key, validator_id })
+            }
+            MessageType::GossipCompactBlock => {
+                let mut offset = 0usize;
+                if payload.len() < 4 {
+                    return Err(NetworkError::Serialization("GossipCompactBlock truncado".into()));
+                }
+                let hdr_len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+                offset += 4;
+                let hdr_end = offset
+                    .checked_add(hdr_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en header de GossipCompactBlock".into()))?;
+                if payload.len() < hdr_end {
+                    return Err(NetworkError::Serialization("Header de GossipCompactBlock incompleto".into()));
+                }
+                let (header, consumed_hdr) = StorageCodec::decode_header(&payload[offset..hdr_end])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                if consumed_hdr != hdr_len {
+                    return Err(NetworkError::Serialization("Longitud de header inconsistente en GossipCompactBlock".into()));
+                }
+                offset = hdr_end;
+
+                let cb_len_end = offset
+                    .checked_add(4)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en cb_len".into()))?;
+                if payload.len() < cb_len_end {
+                    return Err(NetworkError::Serialization("Coinbase len truncada en GossipCompactBlock".into()));
+                }
+                let cb_len = u32::from_le_bytes(payload[offset..cb_len_end].try_into().unwrap()) as usize;
+                offset = cb_len_end;
+                let cb_end = offset
+                    .checked_add(cb_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en coinbase".into()))?;
+                if payload.len() < cb_end {
+                    return Err(NetworkError::Serialization("Coinbase truncada en GossipCompactBlock".into()));
+                }
+                let (coinbase, consumed_cb) = StorageCodec::decode_transaction(&payload[offset..cb_end])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                if consumed_cb != cb_len {
+                    return Err(NetworkError::Serialization("Longitud de coinbase inconsistente en GossipCompactBlock".into()));
+                }
+                offset = cb_end;
+
+                let cnt_end = offset
+                    .checked_add(4)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en short_tx_ids count".into()))?;
+                if payload.len() < cnt_end {
+                    return Err(NetworkError::Serialization("Conteo short_tx_ids truncado".into()));
+                }
+                let count = u32::from_le_bytes(payload[offset..cnt_end].try_into().unwrap()) as usize;
+                offset = cnt_end;
+                if count > 20_000 {
+                    return Err(NetworkError::Serialization("Demasiados short_tx_ids en GossipCompactBlock".into()));
+                }
+                let expected_end = offset
+                    .checked_add(count.saturating_mul(16))
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en short_tx_ids".into()))?;
+                if payload.len() != expected_end {
+                    return Err(NetworkError::Serialization("Longitud inválida en short_tx_ids de GossipCompactBlock".into()));
+                }
+                let mut short_tx_ids = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let mut id = [0u8; 16];
+                    id.copy_from_slice(&payload[offset..offset + 16]);
+                    offset += 16;
+                    short_tx_ids.push(id);
+                }
+
+                Ok(NetworkMessage::GossipCompactBlock {
+                    header: Box::new(header),
+                    coinbase: Box::new(coinbase),
+                    short_tx_ids,
+                })
+            }
+            MessageType::GetPeers => Ok(NetworkMessage::GetPeers),
+            MessageType::PeersList => {
+                if payload.len() < 4 {
+                    return Err(NetworkError::Serialization("PeersList truncada".into()));
+                }
+                let count = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+                if count > 64 {
+                    return Err(NetworkError::Serialization("Demasiados peers en PeersList".into()));
+                }
+                let mut offset = 4usize;
+                let mut peers = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let len_end = offset
+                        .checked_add(4)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en PeersList".into()))?;
+                    if payload.len() < len_end {
+                        return Err(NetworkError::Serialization("Entrada de PeersList truncada".into()));
+                    }
+                    let str_len = u32::from_le_bytes(payload[offset..len_end].try_into().unwrap()) as usize;
+                    offset = len_end;
+                    if str_len > 256 {
+                        return Err(NetworkError::Serialization("Endpoint demasiado largo en PeersList".into()));
+                    }
+                    let str_end = offset
+                        .checked_add(str_len)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en string de PeersList".into()))?;
+                    if payload.len() < str_end {
+                        return Err(NetworkError::Serialization("Endpoint truncado en PeersList".into()));
+                    }
+                    let s = String::from_utf8(payload[offset..str_end].to_vec())
+                        .map_err(|_| NetworkError::Serialization("UTF-8 inválido en PeersList".into()))?;
+                    offset = str_end;
+                    peers.push(s);
+                }
+                Ok(NetworkMessage::PeersList { peers })
+            }
+            MessageType::GetBlockTxs => {
+                if payload.len() < 68 {
+                    return Err(NetworkError::Serialization("GetBlockTxs truncado".into()));
+                }
+                let block_hash = Hash512::try_from_slice(&payload[0..64])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                let count = u32::from_le_bytes(payload[64..68].try_into().unwrap()) as usize;
+                if count > 20_000 {
+                    return Err(NetworkError::Serialization("Demasiados índices en GetBlockTxs".into()));
+                }
+                let expected_end = 68usize
+                    .checked_add(count.saturating_mul(4))
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en GetBlockTxs".into()))?;
+                if payload.len() != expected_end {
+                    return Err(NetworkError::Serialization("Longitud inválida en GetBlockTxs".into()));
+                }
+                let mut missing_indices = Vec::with_capacity(count);
+                let mut offset = 68;
+                for _ in 0..count {
+                    missing_indices.push(u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()));
+                    offset += 4;
+                }
+                Ok(NetworkMessage::GetBlockTxs {
+                    block_hash,
+                    missing_indices,
+                })
+            }
+            MessageType::BlockTxsResponse => {
+                if payload.len() < 68 {
+                    return Err(NetworkError::Serialization("BlockTxsResponse truncado".into()));
+                }
+                let block_hash = Hash512::try_from_slice(&payload[0..64])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                let count = u32::from_le_bytes(payload[64..68].try_into().unwrap()) as usize;
+                if count > 10_000 {
+                    return Err(NetworkError::Serialization("Demasiadas transacciones en BlockTxsResponse".into()));
+                }
+                let mut offset = 68usize;
+                let max_possible = payload.len().saturating_sub(offset) / 8;
+                if count > max_possible || count > 10_000 {
+                    return Err(NetworkError::Serialization(
+                        "Conteo de transacciones excede tamaño físico en BlockTxsResponse".into(),
+                    ));
+                }
+                let mut transactions = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    let hdr_end = offset
+                        .checked_add(8)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en cabecera BlockTxsResponse".into()))?;
+                    if payload.len() < hdr_end {
+                        return Err(NetworkError::Serialization("Cabecera de tx truncada en BlockTxsResponse".into()));
+                    }
+                    let idx = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap());
+                    let tx_len = u32::from_le_bytes(payload[offset + 4..offset + 8].try_into().unwrap()) as usize;
+                    offset = hdr_end;
+                    let tx_end = offset
+                        .checked_add(tx_len)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en tx BlockTxsResponse".into()))?;
+                    if payload.len() < tx_end {
+                        return Err(NetworkError::Serialization("Tx truncada en BlockTxsResponse".into()));
+                    }
+                    let (tx, consumed) = StorageCodec::decode_transaction(&payload[offset..tx_end])
+                        .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                    if consumed != tx_len {
+                        return Err(NetworkError::Serialization("Longitud de tx inconsistente en BlockTxsResponse".into()));
+                    }
+                    offset = tx_end;
+                    transactions.push((idx, tx));
+                }
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes residuales en BlockTxsResponse".into()));
+                }
+                Ok(NetworkMessage::BlockTxsResponse {
+                    block_hash,
+                    transactions,
+                })
+            }
+            MessageType::GossipTimeoutVote => {
+                if payload.len() < 8 + 64 + 8 + 4 {
+                    return Err(NetworkError::Serialization("GossipTimeoutVote truncado".into()));
+                }
+                let view = ViewNumber::new(u64::from_le_bytes(payload[0..8].try_into().unwrap()));
+                let voter_id = Hash512::try_from_slice(&payload[8..72])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                let high_qc_view = ViewNumber::new(u64::from_le_bytes(payload[72..80].try_into().unwrap()));
+                let sig_len = u32::from_le_bytes(payload[80..84].try_into().unwrap()) as usize;
+                let sig_end = 84usize
+                    .checked_add(sig_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en GossipTimeoutVote".into()))?;
+                if sig_len > 16_384 || payload.len() != sig_end {
+                    return Err(NetworkError::Serialization("Firma de GossipTimeoutVote inválida, truncada o residual".into()));
+                }
+                let signature = payload[84..sig_end].to_vec();
+                Ok(NetworkMessage::GossipTimeoutVote {
+                    timeout_vote: TimeoutVote {
+                        view,
+                        voter_id,
+                        high_qc_view,
+                        signature,
+                    },
+                })
+            }
+            MessageType::GossipTimeoutCert => {
+                if payload.len() < 12 {
+                    return Err(NetworkError::Serialization("GossipTimeoutCert truncado".into()));
+                }
+                let view = ViewNumber::new(u64::from_le_bytes(payload[0..8].try_into().unwrap()));
+                let count = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+                if count > 10_000 {
+                    return Err(NetworkError::Serialization("Demasiadas firmas en GossipTimeoutCert".into()));
+                }
+                let mut offset = 12usize;
+                let max_possible = (payload.len().saturating_sub(offset)) / 76;
+                if count > max_possible || count > 10_000 {
+                    return Err(NetworkError::Serialization(
+                        "Conteo de firmas excede bytes físicos en GossipTimeoutCert".into(),
+                    ));
+                }
+                let mut signatures = Vec::with_capacity(count.min(256));
+                for _ in 0..count {
+                    let hdr_end = offset
+                        .checked_add(64 + 8 + 4)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento en GossipTimeoutCert".into()))?;
+                    if payload.len() < hdr_end {
+                        return Err(NetworkError::Serialization("Entrada de GossipTimeoutCert truncada".into()));
+                    }
+                    let voter_id = Hash512::try_from_slice(&payload[offset..offset + 64])
+                        .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                    let high_qc_view = ViewNumber::new(u64::from_le_bytes(payload[offset + 64..offset + 72].try_into().unwrap()));
+                    let sig_len = u32::from_le_bytes(payload[offset + 72..offset + 76].try_into().unwrap()) as usize;
+                    offset = hdr_end;
+                    let sig_end = offset
+                        .checked_add(sig_len)
+                        .ok_or_else(|| NetworkError::Serialization("Desbordamiento de firma en GossipTimeoutCert".into()))?;
+                    if sig_len > 16_384 || payload.len() < sig_end {
+                        return Err(NetworkError::Serialization("Firma inválida o truncada en GossipTimeoutCert".into()));
+                    }
+                    signatures.push((voter_id, high_qc_view, payload[offset..sig_end].to_vec()));
+                    offset = sig_end;
+                }
+                let high_qc = if offset < payload.len() {
+                    let has_qc = payload[offset];
+                    offset += 1;
+                    if has_qc == 1 {
+                        if payload.len() < offset + 4 {
+                            return Err(NetworkError::Serialization("Longitud high_qc truncada en TC".into()));
+                        }
+                        let qc_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
+                        offset += 4;
+                        let qc_end = offset.checked_add(qc_len).ok_or_else(|| {
+                            NetworkError::Serialization("Desbordamiento high_qc en TC".into())
+                        })?;
+                        if payload.len() < qc_end {
+                            return Err(NetworkError::Serialization("high_qc truncado en TC".into()));
+                        }
+                        let qc = StorageCodec::decode_qc(&payload[offset..qc_end])
+                            .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                        offset = qc_end;
+                        Some(qc)
+                    } else if has_qc == 0 {
+                        None
+                    } else {
+                        return Err(NetworkError::Serialization("Tag high_qc inválido en TC".into()));
+                    }
+                } else {
+                    None
+                };
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes residuales en GossipTimeoutCert".into()));
+                }
+                Ok(NetworkMessage::GossipTimeoutCert {
+                    timeout_cert: TimeoutCertificate { view, signatures, high_qc },
+                })
+            }
+            MessageType::GetStateSnapshot => Ok(NetworkMessage::GetStateSnapshot),
+            MessageType::StateSnapshotResponse => {
+                if payload.len() < 8 + 64 + 4 {
+                    return Err(NetworkError::Serialization("StateSnapshotResponse truncado".into()));
+                }
+                let height = BlockHeight::new(u64::from_le_bytes(payload[0..8].try_into().unwrap()));
+                let state_root = Hash512::try_from_slice(&payload[8..72])
+                    .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                let snap_len = u32::from_le_bytes(payload[72..76].try_into().unwrap()) as usize;
+                let mut offset = 76usize
+                    .checked_add(snap_len)
+                    .ok_or_else(|| NetworkError::Serialization("Desbordamiento en StateSnapshotResponse".into()))?;
+                if payload.len() < offset {
+                    return Err(NetworkError::Serialization("Snapshot truncado en StateSnapshotResponse".into()));
+                }
+                let snapshot_bytes = payload[76..offset].to_vec();
+
+                let (header, quorum_cert) = if offset < payload.len() {
+                    let has_proof = payload[offset];
+                    offset += 1;
+                    if has_proof == 1 {
+                        let hdr_len_end = offset.checked_add(4).ok_or_else(|| {
+                            NetworkError::Serialization("Desbordamiento hdr_len en StateSnapshotResponse".into())
+                        })?;
+                        if payload.len() < hdr_len_end {
+                            return Err(NetworkError::Serialization("hdr_len truncado en StateSnapshotResponse".into()));
+                        }
+                        let hdr_len = u32::from_le_bytes(payload[offset..hdr_len_end].try_into().unwrap()) as usize;
+                        offset = hdr_len_end;
+                        let hdr_end = offset.checked_add(hdr_len).ok_or_else(|| {
+                            NetworkError::Serialization("Desbordamiento header en StateSnapshotResponse".into())
+                        })?;
+                        if payload.len() < hdr_end {
+                            return Err(NetworkError::Serialization("header truncado en StateSnapshotResponse".into()));
+                        }
+                        let (hdr, consumed) = StorageCodec::decode_header(&payload[offset..hdr_end])
+                            .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                        if consumed != hdr_len {
+                            return Err(NetworkError::Serialization("header inconsistente en StateSnapshotResponse".into()));
+                        }
+                        offset = hdr_end;
+
+                        let qc_len_end = offset.checked_add(4).ok_or_else(|| {
+                            NetworkError::Serialization("Desbordamiento qc_len en StateSnapshotResponse".into())
+                        })?;
+                        if payload.len() < qc_len_end {
+                            return Err(NetworkError::Serialization("qc_len truncado en StateSnapshotResponse".into()));
+                        }
+                        let qc_len = u32::from_le_bytes(payload[offset..qc_len_end].try_into().unwrap()) as usize;
+                        offset = qc_len_end;
+                        let qc_end = offset.checked_add(qc_len).ok_or_else(|| {
+                            NetworkError::Serialization("Desbordamiento qc en StateSnapshotResponse".into())
+                        })?;
+                        if payload.len() < qc_end {
+                            return Err(NetworkError::Serialization("qc truncado en StateSnapshotResponse".into()));
+                        }
+                        let qc = StorageCodec::decode_qc(&payload[offset..qc_end])
+                            .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                        offset = qc_end;
+                        (Some(Box::new(hdr)), Some(qc))
+                    } else if has_proof == 0 {
+                        (None, None)
+                    } else {
+                        return Err(NetworkError::Serialization("Tag de prueba inválido en StateSnapshotResponse".into()));
+                    }
+                } else {
+                    (None, None)
+                };
+
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization("Bytes residuales en StateSnapshotResponse".into()));
+                }
+
+                Ok(NetworkMessage::StateSnapshotResponse {
+                    height,
+                    state_root,
+                    snapshot_bytes,
+                    header,
+                    quorum_cert,
+                })
             }
         }
     }

@@ -1,73 +1,67 @@
-//! Polinomios sobre el cuerpo escalar de Ristretto255 para esquemas de Shamir.
+//! Polinomios secretos sobre F_p para Shamir Secret Sharing post-cuántico.
 
-use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
-use curve25519_dalek::ristretto::RistrettoPoint;
-use curve25519_dalek::scalar::Scalar;
 use rand_core::{CryptoRng, RngCore};
+use zeroize::Zeroize;
 
-use crate::scalar::participant_id_to_scalar;
+use crate::error::ThresholdError;
+use crate::field::FieldElement;
 
-/// Polinomio de grado `t` sobre el cuerpo escalar de Ristretto255:
-///
-/// \[
-/// f(x) = a_0 + a_1 x + a_2 x^2 + \dots + a_t x^t
-/// \]
+/// Polinomio de grado `t - 1` sobre el cuerpo finito primo F_p.
 #[derive(Clone, Debug)]
 pub struct Polynomial {
-    /// Coeficientes del polinomio [a_0, a_1, ..., a_t].
-    pub coefficients: Vec<Scalar>,
+    coefficients: Vec<FieldElement>,
+}
+
+impl Drop for Polynomial {
+    fn drop(&mut self) {
+        for c in &mut self.coefficients {
+            c.zeroize();
+        }
+    }
 }
 
 impl Polynomial {
-    /// Genera un polinomio aleatorio de grado especificado usando un generador criptográficamente seguro.
-    pub fn random<R: RngCore + CryptoRng>(degree: usize, rng: &mut R) -> Self {
-        let mut coefficients = Vec::with_capacity(degree + 1);
-        for _ in 0..=degree {
-            coefficients.push(Scalar::random(rng));
+    /// Genera un polinomio aleatorio de grado `threshold - 1` con término constante `secret`.
+    pub fn random_with_secret<R: RngCore + CryptoRng>(
+        secret: FieldElement,
+        threshold: usize,
+        rng: &mut R,
+    ) -> Result<Self, ThresholdError> {
+        if threshold == 0 {
+            return Err(ThresholdError::InvalidThreshold {
+                threshold,
+                total: 0,
+            });
         }
-        Self { coefficients }
+        let mut coefficients = Vec::with_capacity(threshold);
+        coefficients.push(secret);
+        for _ in 1..threshold {
+            coefficients.push(FieldElement::random(rng));
+        }
+        Ok(Self { coefficients })
     }
 
-    /// Crea un polinomio a partir de coeficientes explícitos.
-    pub fn from_coefficients(coefficients: Vec<Scalar>) -> Self {
-        Self { coefficients }
-    }
-
-    /// Grado del polinomio (número de coeficientes - 1).
+    #[inline]
     pub fn degree(&self) -> usize {
         self.coefficients.len().saturating_sub(1)
     }
 
-    /// Término independiente $a_0 = f(0)$ (el secreto compartido principal).
-    pub fn constant_term(&self) -> Scalar {
-        self.coefficients.first().copied().unwrap_or(Scalar::ZERO)
+    #[inline]
+    pub fn secret(&self) -> FieldElement {
+        self.coefficients[0]
     }
 
-    /// Evalúa el polinomio en $x$ utilizando el método de Horner:
-    ///
-    /// \[
-    /// f(x) = a_0 + x(a_1 + x(a_2 + \dots))
-    /// \]
-    pub fn evaluate(&self, participant_id: u32) -> Scalar {
-        let x = participant_id_to_scalar(participant_id);
-        let mut result = Scalar::ZERO;
-
+    /// Evalúa f(x) mediante regla de Horner sobre F_p.
+    pub fn evaluate(&self, x: FieldElement) -> FieldElement {
+        let mut acc = FieldElement::ZERO;
         for coeff in self.coefficients.iter().rev() {
-            result = result * x + coeff;
+            acc = (acc * x) + *coeff;
         }
-
-        result
+        acc
     }
 
-    /// Genera los compromisos de Feldman multiplicando cada coeficiente por el punto base de la curva:
-    ///
-    /// \[
-    /// C_k = a_k \cdot G
-    /// \]
-    pub fn commitments(&self) -> Vec<RistrettoPoint> {
-        self.coefficients
-            .iter()
-            .map(|coeff| coeff * RISTRETTO_BASEPOINT_POINT)
-            .collect()
+    #[inline]
+    pub fn coefficients(&self) -> &[FieldElement] {
+        &self.coefficients
     }
 }

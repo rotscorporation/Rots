@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ROTS Network — Technical Whitepaper</title>
+    <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400&family=Montserrat:wght@300;400;500&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-deep: #000000;
+            --bg-card: #0e0e0e;
+            --gold: #d8b977;
+            --gold-line: rgba(216, 185, 119, 0.28);
+            --border: rgba(255, 255, 255, 0.08);
+            --text: #f2f2f2;
+            --muted: #9a9a9a;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background: var(--bg-deep);
+            color: var(--text);
+            font-family: 'Montserrat', sans-serif;
+            font-weight: 300;
+            line-height: 1.75;
+            padding: 36px 24px 80px;
+        }
+        .wrap { max-width: 920px; margin: 0 auto; }
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 20px;
+            margin-bottom: 36px;
+            flex-wrap: wrap;
+            gap: 16px;
+        }
+        .brand { display: flex; align-items: center; gap: 14px; }
+        .brand img { width: 42px; height: 42px; border: 1px solid var(--gold-line); padding: 2px; }
+        .brand h1 { font-size: 17px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 400; }
+        .brand span { font-size: 11px; color: var(--gold); letter-spacing: 0.14em; text-transform: uppercase; }
+        .actions { display: flex; gap: 10px; align-items: center; }
+        .btn {
+            background: transparent;
+            color: var(--text);
+            border: 1px solid var(--border);
+            padding: 8px 14px;
+            font-family: inherit;
+            font-size: 11px;
+            letter-spacing: 0.12em;
+            text-transform: uppercase;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        .btn.active, .btn:hover { border-color: var(--gold); color: var(--gold); }
+        article { background: var(--bg-card); border: 1px solid var(--border); padding: 36px; }
+        h2 {
+            color: var(--gold);
+            font-size: 15px;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            margin: 28px 0 12px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--border);
+            font-weight: 400;
+        }
+        h2:first-child { margin-top: 0; }
+        h3 { font-size: 13.5px; color: #fff; margin: 16px 0 8px; font-weight: 500; }
+        p { color: #d6d6d6; margin-bottom: 12px; font-size: 13.5px; }
+        ul { margin: 8px 0 16px 20px; color: #d6d6d6; font-size: 13.5px; }
+        li { margin-bottom: 6px; }
+        code {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 12px;
+            color: var(--gold);
+            background: rgba(216, 185, 119, 0.08);
+            padding: 2px 6px;
+        }
+        .formula {
+            font-family: 'JetBrains Mono', monospace;
+            background: #070707;
+            border: 1px solid var(--gold-line);
+            padding: 14px 18px;
+            margin: 14px 0;
+            color: var(--gold);
+            font-size: 13px;
+            text-align: center;
+        }
+        @media print {
+            body { background: #fff; color: #111; padding: 0; }
+            header .actions { display: none; }
+            article { border: none; background: #fff; padding: 0; }
+            h2, code, .formula { color: #111; }
+            p, ul { color: #222; }
+        }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <header>
+        <div class="brand">
+            <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS">
+            <div>
+                <h1>ROTS NETWORK</h1>
+                <span id="subTitle">Technical Whitepaper v2.0 — Zero Elliptic Curves</span>
+            </div>
+        </div>
+        <div class="actions">
+            <a class="btn" href="index.html" id="backBtn">← Explorer</a>
+            <button class="btn active" id="langEs" onclick="setLang('es')">ES</button>
+            <button class="btn" id="langEn" onclick="setLang('en')">EN</button>
+            <button class="btn" onclick="window.print()" id="printBtn">PDF / Print</button>
+        </div>
+    </header>
+
+    <article id="paperEs">
+        <h2>1. Resumen Ejecutivo</h2>
+        <p><strong>ROTS Network</strong> es una cadena de bloques soberana de Capa 1 implementada íntegramente en <strong>Rust</strong>, diseñada para resistir adversarios con computación cuántica a gran escala. A diferencia de las redes basadas en ECDSA, Ed25519 o BLS (vulnerables al algoritmo de Shor), ROTS elimina el <strong>100% de las curvas elípticas</strong> de todo su stack: firmas digitales, encapsulamiento de claves, mempool cifrada por umbral, pruebas Zero-Knowledge (STARK/FRI), consenso BFT y transporte P2P.</p>
+
+        <h2>2. Criptografía Post-Cuántica NIST Nivel 5</h2>
+        <ul>
+            <li><strong>ML-DSA-87 (FIPS 204):</strong> Firma basada en retículos (<code>2.592 B</code> clave pública / <code>4.627 B</code> firma).</li>
+            <li><strong>Falcon-1024 (FIPS 206):</strong> Firma compacta sobre retículos NTRU (<code>1.793 B</code> clave pública / <code>~1.280–2.048 B</code> firma).</li>
+            <li><strong>Esquema Híbrido Dual:</strong> Exige validez simultánea de ML-DSA-87 y Falcon-1024.</li>
+            <li><strong>ML-KEM-1024 (FIPS 203):</strong> Encapsulamiento post-cuántico para salidas <em>stealth</em>, cuotas de mempool umbral y cifrado de sesión TCP P2P (<code>BLAKE3-XOF AEAD</code>).</li>
+            <li><strong>BLAKE3-512 &amp; MerkleTree512:</strong> Hashes con separación estricta de dominios e inmunidad frente a ataques de duplicación (CVE-2012-2459).</li>
+        </ul>
+
+        <h2>3. Privacidad Zero-Knowledge STARK / FRI</h2>
+        <p>ROTS reemplaza Pedersen y Bulletproofs sobre curvas elípticas por un motor <strong>STARK / FRI</strong> en Rust puro:</p>
+        <ul>
+            <li><strong>Campo Goldilocks:</strong> Primo <code>p = 2^64 - 2^32 + 1</code> con NTT radix-2 de alta velocidad.</li>
+            <li><strong>Compromisos BLAKE3-512:</strong> Compromisos vinculantes y ocultantes de <code>64 bytes</code> sobre montos <code>u128</code>.</li>
+            <li><strong>Pruebas de Rango de 128 bits &amp; Conservación de Balance:</strong> Soportan los 100.000.000 ROTS con 18 decimales mediante protocolo FRI con verificación Merkle en cada consulta.</li>
+        </ul>
+
+        <h2>4. Consenso 2-Chain HotStuff BFT &amp; Agregación STARK</h2>
+        <ul>
+            <li><strong>Finalidad BFT (<code>N = 3f + 1</code>):</strong> Cadencia de <code>4 segundos</code> por bloque y quórum supermayoritario <code>&gt; 2/3</code>.</li>
+            <li><strong>View-Change Sincronizado:</strong> <code>TimeoutVote</code> y <code>TimeoutCertificate</code> firmados por quórum ante líderes caídos o particiones.</li>
+            <li><strong>Agregación STARK (<code>StarkQcProof</code>):</strong> Verificación paralela multi-hilo y compresión FRI del certificado de quórum para comités mayores a 32 validadores.</li>
+        </ul>
+
+        <h2>5. Mempool Cifrada Anti-MEV</h2>
+        <p>Cada transacción privada se cifra con <code>BLAKE3-XOF AEAD</code> bajo una clave efímera en el cuerpo primo <code>F_p (p = 2^255 - 19)</code>, dividida por <strong>Shamir Secret Sharing</strong> con compromisos <code>BLAKE3-512</code> y encapsulada individualmente con <strong>ML-KEM-1024</strong> para cada validador, combinada con listas de inclusión forzada (<code>crLists</code>).</p>
+
+        <h2>6. Política Monetaria Determinista (2026 – 2050)</h2>
+        <div class="formula">S(t) = 100.000.000 · sqrt(1 - (1 - t / 290)^2) &nbsp;|&nbsp; 1 ROTS = 10^18 Allianz</div>
+        <ul>
+            <li><strong>Suministro Máximo Inmutable:</strong> <code>100.000.000 ROTS</code> (<code>10^26 Allianz</code>) en 290 meses (<code>187.920.000</code> bloques).</li>
+            <li><strong>Denominaciones:</strong> <code>1 Kelly = 10^6 Allianz</code> · <code>1 Sudaka = 10^12 Allianz</code> · <code>1 ROTS = 10^18 Allianz</code>.</li>
+            <li><strong>Reciclaje:</strong> El stake confiscado por <em>slashing</em> se recicla en futuras recompensas sin alterar el tope de 100M.</li>
+        </ul>
+
+        <h2>7. Red P2P, Tor v3, Almacenamiento, Staking y Billeteras</h2>
+        <ul>
+            <li><strong>Tor v3 (<code>.onion</code>) &amp; P2P Cifrado:</strong> Modo <code>tor_only = true</code> anti-fuga de IP y cifrado ML-KEM-1024 + AEAD en conexiones directas.</li>
+            <li><strong>Almacenamiento Sharded &amp; State Sync:</strong> Sharding jerárquico en <code>BlockStore</code>, poda rodante de 31 días (<code>669.600</code> bloques) y sincronización verificada de snapshots UTXO por <code>state_root</code>.</li>
+            <li><strong>Staking Dinámico Persistente:</strong> Rotación por época (<code>A-Res</code>), persistencia atómica en disco, señales de <em>unbonding</em> y liberación automática tras madurez.</li>
+            <li><strong>Billeteras Soberanas:</strong> Keystore cifrado con <code>Argon2id</code>, frases semilla de 33 palabras para restauración determinista PQC y módulo <code>rots-wasm</code> en navegador.</li>
+        </ul>
+    </article>
+
+    <article id="paperEn" style="display:none;">
+        <h2>1. Executive Summary</h2>
+        <p><strong>ROTS Network</strong> is a sovereign Layer-1 blockchain implemented 100% in <strong>Rust</strong>, engineered to resist large-scale quantum adversaries. Unlike networks relying on ECDSA, Ed25519, or BLS (all vulnerable to Shor's algorithm), ROTS eliminates <strong>100% of elliptic curves</strong> across its entire cryptographic stack: digital signatures, key encapsulation, threshold-encrypted mempool, Zero-Knowledge proofs (STARK/FRI), BFT consensus, and P2P transport.</p>
+
+        <h2>2. NIST Level-5 Post-Quantum Cryptography</h2>
+        <ul>
+            <li><strong>ML-DSA-87 (FIPS 204):</strong> Lattice-based signature (<code>2,592 B</code> public key / <code>4,627 B</code> signature).</li>
+            <li><strong>Falcon-1024 (FIPS 206):</strong> Compact NTRU lattice signature (<code>1,793 B</code> public key / <code>~1,280–2,048 B</code> signature).</li>
+            <li><strong>Dual Hybrid Scheme:</strong> Simultaneously requires valid ML-DSA-87 and Falcon-1024 signatures.</li>
+            <li><strong>ML-KEM-1024 (FIPS 203):</strong> Post-quantum KEM for stealth outputs, threshold mempool shares, and P2P TCP session encryption (<code>BLAKE3-XOF AEAD</code>).</li>
+            <li><strong>BLAKE3-512 &amp; MerkleTree512:</strong> Domain-separated hashing immune to duplicate-node attacks (CVE-2012-2459).</li>
+        </ul>
+
+        <h2>3. STARK / FRI Zero-Knowledge Privacy</h2>
+        <p>ROTS replaces elliptic-curve Pedersen commitments and Bulletproofs with a pure-Rust <strong>STARK / FRI</strong> engine:</p>
+        <ul>
+            <li><strong>Goldilocks Field:</strong> Prime <code>p = 2^64 - 2^32 + 1</code> with high-speed radix-2 NTT.</li>
+            <li><strong>BLAKE3-512 Commitments:</strong> <code>64-byte</code> binding and hiding hash commitments over <code>u128</code> amounts.</li>
+            <li><strong>128-bit Range &amp; Balance Proofs:</strong> Cover the full 100,000,000 ROTS supply with 18 decimals using FRI with full Merkle verification on every query.</li>
+        </ul>
+
+        <h2>4. 2-Chain HotStuff BFT Consensus &amp; STARK Aggregation</h2>
+        <ul>
+            <li><strong>BFT Finality (<code>N = 3f + 1</code>):</strong> <code>4-second</code> block cadence and <code>&gt; 2/3</code> supermajority quorum.</li>
+            <li><strong>Synchronized View-Change:</strong> Quorum-signed <code>TimeoutVote</code> and <code>TimeoutCertificate</code> for resilient view transitions.</li>
+            <li><strong>STARK Aggregation (<code>StarkQcProof</code>):</strong> Multi-threaded parallel QC verification and FRI compression for committees above 32 validators.</li>
+        </ul>
+
+        <h2>5. Anti-MEV Threshold-Encrypted Mempool</h2>
+        <p>Private transactions are encrypted with <code>BLAKE3-XOF AEAD</code> under an ephemeral key in prime field <code>F_p (p = 2^255 - 19)</code>, split via <strong>Shamir Secret Sharing</strong> with <code>BLAKE3-512</code> commitments, and individually encapsulated with each validator's <strong>ML-KEM-1024</strong> public key, paired with forced inclusion lists (<code>crLists</code>).</p>
+
+        <h2>6. Deterministic Monetary Policy (2026 – 2050)</h2>
+        <div class="formula">S(t) = 100,000,000 · sqrt(1 - (1 - t / 290)^2) &nbsp;|&nbsp; 1 ROTS = 10^18 Allianz</div>
+        <ul>
+            <li><strong>Immutable Hard Cap:</strong> <code>100,000,000 ROTS</code> (<code>10^26 Allianz</code>) over 290 months (<code>187,920,000</code> blocks).</li>
+            <li><strong>Denominations:</strong> <code>1 Kelly = 10^6 Allianz</code> · <code>1 Sudaka = 10^12 Allianz</code> · <code>1 ROTS = 10^18 Allianz</code>.</li>
+            <li><strong>Recycling Pool:</strong> Slashed validator bonds are recycled into future block rewards without altering the 100M cap.</li>
+        </ul>
+
+        <h2>7. P2P Networking, Tor v3, Storage, Staking &amp; Wallets</h2>
+        <ul>
+            <li><strong>Tor v3 (<code>.onion</code>) &amp; Encrypted P2P:</strong> Strict <code>tor_only = true</code> anti-IP-leak mode and ML-KEM-1024 + AEAD encryption on direct TCP links.</li>
+            <li><strong>Sharded Storage &amp; State Sync:</strong> Hierarchical sharded <code>BlockStore</code>, 31-day rolling pruning (<code>669,600</code> blocks), and <code>state_root</code>-verified UTXO snapshot sync.</li>
+            <li><strong>Persistent Dynamic Staking:</strong> Epoch committee rotation (<code>A-Res</code>), atomic disk persistence, on-chain unbonding signals, and maturity release.</li>
+            <li><strong>Sovereign Wallets:</strong> Local <code>Argon2id</code> keystores, 33-word recovery mnemonic phrases for deterministic PQC restoration, and browser <code>rots-wasm</code> support.</li>
+        </ul>
+    </article>
+</div>
+<script>
+function setLang(lang) {
+    document.getElementById('paperEs').style.display = lang === 'es' ? 'block' : 'none';
+    document.getElementById('paperEn').style.display = lang === 'en' ? 'block' : 'none';
+    document.getElementById('langEs').classList.toggle('active', lang === 'es');
+    document.getElementById('langEn').classList.toggle('active', lang === 'en');
+    document.getElementById('backBtn').textContent = lang === 'es' ? '← Explorador' : '← Explorer';
+    document.getElementById('printBtn').textContent = lang === 'es' ? 'Imprimir / PDF' : 'Print / PDF';
+    document.getElementById('subTitle').textContent = lang === 'es'
+        ? 'Whitepaper Técnico v2.0 — Cero Curvas Elípticas'
+        : 'Technical Whitepaper v2.0 — Zero Elliptic Curves';
+    localStorage.setItem('rots_lang', lang);
+}
+const saved = localStorage.getItem('rots_lang');
+if (saved === 'en' || saved === 'es') setLang(saved);
+</script>
+</body>
+</html>

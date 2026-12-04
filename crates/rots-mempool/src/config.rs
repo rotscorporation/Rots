@@ -3,6 +3,12 @@
 /// Tiempo de expiración por defecto para transacciones en mempool (24 horas).
 pub const DEFAULT_TX_TTL_SECONDS: u64 = 86_400;
 
+/// Límite máximo canónico de peso de bloque por defecto (4 MB para 140 TPS a 4s por bloque).
+pub const DEFAULT_MAX_BLOCK_WEIGHT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Objetivo de peso dinámico de bloque para evitar saturación de memoria y congestión (3 MB).
+pub const DEFAULT_TARGET_BLOCK_WEIGHT_BYTES: usize = 3 * 1024 * 1024;
+
 /// Parámetros configurables de la mempool de transacciones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MempoolConfig {
@@ -22,10 +28,10 @@ impl Default for MempoolConfig {
     fn default() -> Self {
         Self {
             max_transactions: 50_000,
-            max_memory_bytes: 100 * 1024 * 1024, // 100 MB
-            min_fee_rate_per_byte: 1,            // 1 satoshi / byte
-            max_block_weight_bytes: 2 * 1024 * 1024, // 2 MB por bloque
-            tx_ttl_seconds: DEFAULT_TX_TTL_SECONDS,  // 86_400 s (24 horas)
+            max_memory_bytes: 128 * 1024 * 1024, // 128 MB (suficiente para txs confidenciales STARK de ~424 KB - 1.2 MB)
+            min_fee_rate_per_byte: 1,            // 1 Allianz / byte
+            max_block_weight_bytes: DEFAULT_MAX_BLOCK_WEIGHT_BYTES, // 4 MB por bloque
+            tx_ttl_seconds: DEFAULT_TX_TTL_SECONDS,                 // 86_400 s (24 horas)
         }
     }
 }

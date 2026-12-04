@@ -9,6 +9,10 @@ pub enum StorageError {
     Io(std::io::Error),
     /// Bloque no encontrado en almacenamiento por hash o altura.
     BlockNotFound(Hash512),
+    /// El bloque fue podado por la política de retención (sus transacciones se han eliminado pero su cabecera se conserva).
+    BlockPruned(rots_types::BlockHeight),
+    /// Cuenta no encontrada en el almacén de estados.
+    AccountNotFound(Hash512),
     /// Certificado QC no encontrado en almacenamiento.
     QcNotFound(Hash512),
     /// Suma de verificación corrupta o fallo de integridad (tamper detectado).
@@ -22,6 +26,8 @@ impl fmt::Display for StorageError {
         match self {
             Self::Io(e) => write!(f, "Error de E/S en almacenamiento: {e}"),
             Self::BlockNotFound(h) => write!(f, "Bloque no encontrado en disco: {h}"),
+            Self::BlockPruned(height) => write!(f, "Bloque en altura #{height} fue podado por política de retención de 31 días"),
+            Self::AccountNotFound(addr) => write!(f, "Cuenta no encontrada en el estado consolidado: {addr}"),
             Self::QcNotFound(h) => write!(f, "Certificado QC no encontrado en disco: {h}"),
             Self::ChecksumMismatch { expected, actual } => {
                 write!(f, "Fallo de integridad en almacenamiento: esperado {expected}, encontrado {actual}")

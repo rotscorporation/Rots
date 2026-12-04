@@ -192,13 +192,22 @@ impl FromStr for Amount {
         let parts: Vec<&str> = s.split('.').collect();
         match parts.len() {
             1 => {
+                if parts[0].is_empty() || !parts[0].bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(TypesError::InvalidAmountString);
+                }
                 let whole: u128 = parts[0].parse().map_err(|_| TypesError::InvalidAmountString)?;
                 Self::from_rots(whole)
             }
             2 => {
+                if parts[0].is_empty() || !parts[0].bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(TypesError::InvalidAmountString);
+                }
                 let whole: u128 = parts[0].parse().map_err(|_| TypesError::InvalidAmountString)?;
                 let frac_str = parts[1];
-                if frac_str.len() > 18 {
+                if frac_str.is_empty()
+                    || frac_str.len() > 18
+                    || !frac_str.bytes().all(|b| b.is_ascii_digit())
+                {
                     return Err(TypesError::InvalidAmountString);
                 }
 

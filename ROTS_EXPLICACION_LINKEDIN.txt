@@ -1,18 +1,18 @@
-================================================================================
+
 ROTS NETWORK: ARQUITECTURA DE UN PROTOCOLO DE LIQUIDACIÓN POST-CUÁNTICO
+
 Documento Técnico Exhaustivo de Ingeniería y Funcionamiento de Protocolo
-================================================================================
-Autor: Faustino (Arquitecto y Desarrollador Principal de Rots Network)
+
+Autor: Allianz (Arquitecto y Desarrollador Principal de Rots Network)
 Lenguaje: Rust 100% Nativo (Sin dependencias externas de nodos preexistentes)
 Consenso: BFT HotStuff de 2 Cadenas (2-Chain Commit)
 Criptografía: Híbrida Post-Cuántica (NIST FIPS 204 ML-DSA-87 / FIPS 206 Falcon-1024)
 Privacidad: Zero-Knowledge Bulletproofs + Pedersen Commitments sobre Ristretto255
 Red P2P: Tor v3 Onion Services Nativo + P2P TCP
-================================================================================
 
 
 1. EL PROBLEMA ESTRUCTURAL DE LA INDUSTRIA ACTUAL
---------------------------------------------------------------------------------
+
 La inmensa mayoría de las blockchains operativas hoy en día (Bitcoin, Ethereum,
 Solana, etc.) dependen críticamente de dos familias criptográficas clásicas:
 ECDSA (secp256k1) y Ed25519 / BLS12-381. Ambas se basan en la dificultad de resolver
@@ -37,7 +37,7 @@ vectores simultáneamente:
 
 
 2. ARQUITECTURA DEL LIBRO MAYOR: MODELO UTXO PURO
---------------------------------------------------------------------------------
+
 A diferencia de Ethereum (que maneja un árbol de estado global de cuentas y saldos
 modificados secuencialmente), ROTS utiliza un modelo UTXO (Unspent Transaction Output)
 estricto, similar a Bitcoin pero llevado al estándar post-cuántico.

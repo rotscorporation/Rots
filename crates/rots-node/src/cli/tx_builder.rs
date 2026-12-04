@@ -20,6 +20,16 @@ impl WalletTxBuilder {
         send_amount: Amount,
         fee: Amount,
     ) -> Result<Transaction, String> {
+        if send_amount.is_zero() {
+            return Err("El monto a enviar debe ser mayor que cero".into());
+        }
+        if recipient_address.is_zero() {
+            return Err("La dirección de destino no puede ser nula (0x00..00)".into());
+        }
+        if available_utxos.is_empty() {
+            return Err("No hay UTXOs disponibles para financiar la transacción".into());
+        }
+
         let total_required = send_amount
             .checked_add(fee)
             .map_err(|e| format!("Desbordamiento al calcular total necesario: {}", e))?;
@@ -57,10 +67,10 @@ impl WalletTxBuilder {
             outputs.push(TxOutput::new(change_amount, wallet.address()));
         }
 
-        // Construir entradas no firmadas
+        // Construir entradas con la clave pública del firmante
         let mut inputs = Vec::with_capacity(selected_inputs.len());
         for outpoint in &selected_inputs {
-            inputs.push(TxInput::new(*outpoint, Vec::new(), Vec::new()));
+            inputs.push(TxInput::new(*outpoint, Vec::new(), wallet.public_key().to_vec()));
         }
 
         let lock_time = BlockHeight::GENESIS;
@@ -82,7 +92,6 @@ impl WalletTxBuilder {
                 .map_err(|e| format!("Error al firmar entrada {}: {}", i, e))?;
 
             inputs[i].signature = signature;
-            inputs[i].public_key = wallet.public_key().to_vec();
         }
 
         Transaction::new(version, inputs, outputs, lock_time)

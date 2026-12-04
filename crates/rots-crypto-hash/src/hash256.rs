@@ -80,6 +80,9 @@ impl FromStr for Hash256 {
                 found: s.len(),
             });
         }
+        if !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CryptoHashError::InvalidHexFormat);
+        }
 
         let mut bytes = [0u8; 32];
         for i in 0..32 {

@@ -9,8 +9,8 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-# Compilación optimizada en release del binario rots-node
-RUN cargo build --release -p rots-node
+# Compilación optimizada y reproducible en release del binario rots-node
+RUN cargo build --release --locked -p rots-node
 
 # --- Etapa 2: Imagen mínima y segura para ejecución ---
 FROM debian:bookworm-slim AS runner

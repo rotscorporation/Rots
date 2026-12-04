@@ -54,6 +54,13 @@ impl HybridPqcSignature {
         }
 
         let mldsa_len = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+        if mldsa_len != MlDsa87Signature::BYTE_SIZE {
+            return Err(PqcError::DeserializationError(format!(
+                "Longitud de firma ML-DSA inválida: se esperaban {} bytes, se encontraron {}",
+                MlDsa87Signature::BYTE_SIZE,
+                mldsa_len
+            )));
+        }
         let mldsa_start = 4;
         let mldsa_end = mldsa_start + mldsa_len;
 
@@ -70,7 +77,9 @@ impl HybridPqcSignature {
 
         let falcon_len = u32::from_le_bytes(bytes[mldsa_end..mldsa_end + 4].try_into().unwrap()) as usize;
         let falcon_start = mldsa_end + 4;
-        let falcon_end = falcon_start + falcon_len;
+        let falcon_end = falcon_start.checked_add(falcon_len).ok_or_else(|| {
+            PqcError::DeserializationError("Desbordamiento de longitud en segmento Falcon de firma híbrida".into())
+        })?;
 
         if bytes.len() < falcon_end {
             return Err(PqcError::DeserializationError(format!(
@@ -78,6 +87,10 @@ impl HybridPqcSignature {
                 falcon_len,
                 bytes.len().saturating_sub(falcon_start)
             )));
+        }
+
+        if bytes.len() != falcon_end {
+            return Err(PqcError::DeserializationError("Bytes residuales espurios".into()));
         }
 
         let falcon_sig = Falcon1024Signature::try_from_slice(&bytes[falcon_start..falcon_end])

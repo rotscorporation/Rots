@@ -87,6 +87,12 @@ impl Clone for Falcon1024SecretKey {
     }
 }
 
+impl zeroize::Zeroize for Falcon1024SecretKey {
+    fn zeroize(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
 impl Drop for Falcon1024SecretKey {
     fn drop(&mut self) {
         self.bytes.zeroize();

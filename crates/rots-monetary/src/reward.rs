@@ -62,8 +62,11 @@ impl BlockRewardCalculator {
         if height.as_u64() == 0 {
             return Ok(Amount::ZERO);
         }
-        base.checked_add(recycled_portion)
-            .map_err(|_| MonetaryError::MathOverflow)
+        let combined = base
+            .checked_add(recycled_portion)
+            .map_err(|_| MonetaryError::MathOverflow)?;
+        Self::validate_supply_ceiling(combined)?;
+        Ok(combined)
     }
 
     /// Calcula la emisión neta correspondiente a un día dado d ∈ [1, 8700].

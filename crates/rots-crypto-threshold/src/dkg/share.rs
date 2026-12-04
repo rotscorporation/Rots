@@ -1,37 +1,74 @@
-//! Cuotas privadas generadas para los participantes en el esquema de umbral.
+//! Cuota privada post-cuántica (ML-KEM-1024 DecapsKey) de un validador participante.
 
-use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
-use curve25519_dalek::ristretto::RistrettoPoint;
-use curve25519_dalek::scalar::Scalar;
+use core::fmt;
 use zeroize::Zeroize;
 
-/// Cuota de clave secreta individual asignada a un participante $i$.
-#[derive(Clone, Debug, PartialEq, Eq)]
+use crate::error::ThresholdError;
+
+/// Cuota privada de descifrado por umbral protegida por ML-KEM-1024.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PrivateShare {
-    /// Identificador del participante (debe ser $\ge 1$).
     pub participant_id: u32,
-    /// Valor escalar secreto $s_i = f(i)$.
-    pub secret_scalar: Scalar,
+    pub pqc_decaps_key: Vec<u8>,
 }
 
-impl PrivateShare {
-    /// Crea una nueva cuota privada.
-    pub fn new(participant_id: u32, secret_scalar: Scalar) -> Self {
-        Self {
-            participant_id,
-            secret_scalar,
-        }
+impl fmt::Debug for PrivateShare {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PrivateShare")
+            .field("participant_id", &self.participant_id)
+            .field("pqc_decaps_key", &"[REDACTED]")
+            .finish()
     }
+}
 
-    /// Deriva la clave pública individual asociada a esta cuota $Y_i = s_i \cdot G$.
-    pub fn public_key_share(&self) -> RistrettoPoint {
-        self.secret_scalar * RISTRETTO_BASEPOINT_POINT
+impl Drop for PrivateShare {
+    fn drop(&mut self) {
+        self.pqc_decaps_key.zeroize();
     }
 }
 
 impl Zeroize for PrivateShare {
     fn zeroize(&mut self) {
-        self.participant_id.zeroize();
-        self.secret_scalar = Scalar::ZERO;
+        self.participant_id = 0;
+        self.pqc_decaps_key.zeroize();
+    }
+}
+
+impl PrivateShare {
+    pub fn new(participant_id: u32, pqc_decaps_key: Vec<u8>) -> Self {
+        Self {
+            participant_id,
+            pqc_decaps_key,
+        }
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(8 + self.pqc_decaps_key.len());
+        buf.extend_from_slice(&self.participant_id.to_le_bytes());
+        buf.extend_from_slice(&(self.pqc_decaps_key.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&self.pqc_decaps_key);
+        buf
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ThresholdError> {
+        if bytes.len() < 8 {
+            return Err(ThresholdError::Serialization(
+                "PrivateShare truncado".into(),
+            ));
+        }
+        let participant_id = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+        if participant_id == 0 {
+            return Err(ThresholdError::InvalidParticipantId(0));
+        }
+        let dk_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        if dk_len != 3168 || bytes.len() != 8 + dk_len {
+            return Err(ThresholdError::Serialization(
+                "Longitud inválida de DecapsKey en PrivateShare".into(),
+            ));
+        }
+        Ok(Self {
+            participant_id,
+            pqc_decaps_key: bytes[8..].to_vec(),
+        })
     }
 }

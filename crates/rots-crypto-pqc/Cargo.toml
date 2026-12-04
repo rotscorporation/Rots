@@ -6,8 +6,15 @@ authors = ["Allianz"]
 description = "Firmas digitales post-cuánticas militares basadas en retículos (ML-DSA-87 y Falcon-1024) para ROTS"
 
 [dependencies]
+fips203 = { version = "0.4", default-features = false, features = ["ml-kem-1024"] }
 fips204 = "0.4.6"
 falcon-rs = "0.3.1"
+blake3 = "1.5"
+subtle = "2.6"
+rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }

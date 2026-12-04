@@ -12,4 +12,11 @@ rots-consensus-types = { path = "../rots-consensus-types" }
 rots-tx = { path = "../rots-tx" }
 rots-mempool = { path = "../rots-mempool" }
 rots-storage = { path = "../rots-storage" }
+rots-crypto-threshold = { path = "../rots-crypto-threshold" }
+rots-crypto-pqc = { path = "../rots-crypto-pqc" }
 tokio = { version = "1", features = ["full"] }
+sha2 = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+fips203 = { version = "0.4", default-features = false, features = ["ml-kem-1024"] }
+blake3 = "1.5"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

@@ -18,4 +18,5 @@ members = [
     "crates/rots-staking",
     "crates/rots-rpc",
     "crates/rots-node",
+    "crates/rots-wasm",
 ]

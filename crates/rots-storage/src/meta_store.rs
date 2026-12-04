@@ -57,7 +57,9 @@ impl MetaStore {
 
         let raw = AtomicFile::read_with_checksum(path)?;
         if raw.len() < 64 + 8 + 8 + 4 {
-            return Ok(None);
+            return Err(StorageError::SerializationError(
+                "Archivo chain.meta corrupto o truncado".into(),
+            ));
         }
 
         let mut offset = 0;
@@ -66,11 +68,14 @@ impl MetaStore {
         let highest_view = ViewNumber::new(crate::codec::read_u64_le(&raw, &mut offset)?);
         let qc_len = crate::codec::read_u32_le(&raw, &mut offset)? as usize;
 
-        if raw.len() < offset + qc_len {
+        let qc_end = offset
+            .checked_add(qc_len)
+            .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de QC en metadatos".into()))?;
+        if raw.len() < qc_end {
             return Err(StorageError::SerializationError("QC en metadatos truncado".into()));
         }
 
-        let highest_qc = StorageCodec::decode_qc(&raw[offset..offset + qc_len])?;
+        let highest_qc = StorageCodec::decode_qc(&raw[offset..qc_end])?;
 
         Ok(Some(ChainMetadata {
             genesis_hash,

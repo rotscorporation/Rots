@@ -70,6 +70,34 @@ impl Hash512 {
     pub fn is_zero(&self) -> bool {
         self.0 == [0u8; 64]
     }
+
+    /// Convierte el Hash512 a una dirección legible Bech32m (`rots1...`) con checksum BIP-350.
+    pub fn to_bech32m(&self) -> String {
+        crate::bech32m::encode_bech32m(crate::bech32m::ROTS_ADDRESS_HRP, &self.0)
+            .expect("64 bytes y HRP 'rots' siempre son válidos en Bech32m")
+    }
+
+    /// Decodifica una dirección Bech32m (`rots1...`) a `Hash512` verificando su checksum.
+    pub fn from_bech32m(s: &str) -> Result<Self, CryptoHashError> {
+        let (hrp, bytes) = crate::bech32m::decode_bech32m(s)?;
+        if hrp != crate::bech32m::ROTS_ADDRESS_HRP {
+            return Err(CryptoHashError::InvalidHexFormat);
+        }
+        Self::try_from_slice(&bytes)
+    }
+
+    /// Parsea una dirección ROTS aceptando tanto formato Bech32m (`rots1...`) como hexadecimal de 128 chars.
+    pub fn parse_address(s: &str) -> Result<Self, CryptoHashError> {
+        let trimmed = s.trim();
+        if trimmed.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("rots1")) {
+            return Self::from_bech32m(trimmed);
+        }
+        let clean = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+            .unwrap_or(trimmed);
+        clean.parse()
+    }
 }
 
 impl AsRef<[u8]> for Hash512 {
@@ -101,6 +129,9 @@ impl FromStr for Hash512 {
                 expected: 128,
                 found: s.len(),
             });
+        }
+        if !s.is_ascii() || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(CryptoHashError::InvalidHexFormat);
         }
 
         let mut bytes = [0u8; 64];

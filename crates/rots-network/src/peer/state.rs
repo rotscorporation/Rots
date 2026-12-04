@@ -35,6 +35,14 @@ pub struct PeerInfo {
     pub ban_reason: Option<String>,
     /// Latencia estimada de ida y vuelta en milisegundos.
     pub latency_ms: u64,
+    /// Si el peer completó la autenticación criptográfica de identidad post-handshake.
+    pub authenticated: bool,
+    /// Nonce aleatorio de desafío de autenticación pendiente.
+    pub challenge_nonce: Option<Vec<u8>>,
+    /// Indica si la conexión fue entrante (`true`) o saliente (`false`) para protección anti-Eclipse.
+    pub is_inbound: bool,
+    /// Hash de transcript ML-KEM-1024 de la sesión activa (channel binding anti-MitM).
+    pub session_transcript: Option<rots_crypto_hash::Hash512>,
 }
 
 impl PeerInfo {
@@ -48,6 +56,10 @@ impl PeerInfo {
             status: PeerStatus::Known,
             ban_reason: None,
             latency_ms: 0,
+            authenticated: false,
+            challenge_nonce: None,
+            is_inbound: false,
+            session_transcript: None,
         }
     }
 }

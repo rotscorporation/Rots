@@ -34,9 +34,9 @@ impl EquivocationProof {
             ));
         }
 
-        if vote1.block_hash == vote2.block_hash {
+        if vote1.block_hash == vote2.block_hash && vote1.height == vote2.height {
             return Err(StakingError::InvalidEquivocationProof(
-                "Ambos votos son para el mismo bloque; no hay contradicción".into(),
+                "Ambos votos son para el mismo bloque y altura; no hay contradicción".into(),
             ));
         }
 
@@ -67,7 +67,7 @@ impl SlashingProcessor {
     /// Porcentaje de penalización por doble firma (100% de los fondos depositados confiscados).
     pub const EQUIVOCATION_SLASH_PERCENT: u64 = 100;
 
-    /// Aplica la penalización sobre un candidato en base a una prueba verificada.
+    /// Aplica la penalización sobre un candidato verificando formalmente la prueba de equivocación.
     pub fn process_equivocation(
         candidate: &mut ValidatorCandidate,
         proof: &EquivocationProof,
@@ -75,6 +75,42 @@ impl SlashingProcessor {
         if candidate.validator_id != proof.validator_id {
             return Err(StakingError::CandidateNotFound(proof.validator_id));
         }
+
+        if candidate.status == super::bond::StakeStatus::Slashed {
+            return Err(StakingError::CandidateSlashed(candidate.validator_id));
+        }
+        if candidate.status == super::bond::StakeStatus::Unbonded {
+            return Err(StakingError::NotUnbonding(candidate.validator_id));
+        }
+
+        // Re-verificación criptográfica e invariantes de equivocación para prevenir slashing por pruebas forjadas
+        if proof.vote1.voter != candidate.validator_id || proof.vote2.voter != candidate.validator_id {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Los votos no pertenecen al candidato especificado".into(),
+            ));
+        }
+        if proof.vote1.view != proof.vote2.view {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Los votos pertenecen a vistas distintas; no constituye equivocación".into(),
+            ));
+        }
+        if proof.vote1.block_hash == proof.vote2.block_hash
+            && proof.vote1.height == proof.vote2.height
+        {
+            return Err(StakingError::InvalidEquivocationProof(
+                "Ambos votos son para el mismo bloque y altura; no hay contradicción".into(),
+            ));
+        }
+
+        let digest1 = proof.vote1.digest();
+        Vote::verify_signature_bytes(&candidate.public_key, &proof.vote1.signature, digest1.as_bytes()).map_err(
+            |e| StakingError::InvalidEquivocationProof(format!("Firma inválida en vote1: {e}")),
+        )?;
+
+        let digest2 = proof.vote2.digest();
+        Vote::verify_signature_bytes(&candidate.public_key, &proof.vote2.signature, digest2.as_bytes()).map_err(
+            |e| StakingError::InvalidEquivocationProof(format!("Firma inválida en vote2: {e}")),
+        )?;
 
         let penalty = candidate.bonded_amount;
         let slashed = candidate.slash(penalty);

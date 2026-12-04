@@ -154,7 +154,7 @@ fn test_blind_mempool_threshold_encryption_and_promotion_flow() {
 
     // 2. El usuario cifra su transacción bajo la clave pública maestra del comité
     let tx_bytes = tx.to_bytes_with_witness();
-    let ciphertext = ThresholdEncryptor::encrypt(&key_set.master_public_key, &tx_bytes, &mut rng);
+    let ciphertext = ThresholdEncryptor::encrypt(&key_set, &tx_bytes, &mut rng).unwrap();
     let payload = EncryptedTxPayload::Classic(ciphertext);
 
     // 3. Crear entrada cifrada declarando la comisión y el outpoint gastado con su prueba de propiedad (VULN-05)
@@ -189,10 +189,10 @@ fn test_blind_mempool_threshold_encryption_and_promotion_flow() {
     let conflict_err = mempool.insert(tx_conflict, &utxo_set, BlockHeight::new(1), 205);
     assert!(matches!(conflict_err, Err(MempoolError::OutpointConflict { .. })));
 
-    // 6. Validadores envían sus cuotas de descifrado con prueba DLEQ
-    let ephemeral_point = mempool.get_encrypted(&blind_id).unwrap().payload.ephemeral_point().unwrap();
-    let share0 = DecryptionShare::create(&private_shares[0], &ephemeral_point, &mut rng);
-    let share1 = DecryptionShare::create(&private_shares[1], &ephemeral_point, &mut rng);
+    // 6. Validadores envían sus cuotas de descifrado verificables por compromiso BLAKE3-512
+    let ct_ref = mempool.get_encrypted(&blind_id).unwrap().payload.inner().clone();
+    let share0 = DecryptionShare::generate(&private_shares[0], &ct_ref).unwrap();
+    let share1 = DecryptionShare::generate(&private_shares[1], &ct_ref).unwrap();
 
     // Primera cuota (1 de 2: aún no alcanza el umbral)
     let ready0 = mempool.add_decryption_share(&blind_id, share0, &key_set).unwrap();
@@ -278,8 +278,10 @@ fn test_mempool_ttl_expiration() {
 #[test]
 fn test_mempool_eviction_when_saturated() {
     let mut utxo_set = UtxoSet::new();
-    let mut config = MempoolConfig::default();
-    config.max_transactions = 2; // Capacidad máxima de 2 transacciones
+    let config = MempoolConfig {
+        max_transactions: 2,
+        ..Default::default()
+    }; // Capacidad máxima de 2 transacciones
     let mut mempool = Mempool::new(config);
     let kp = MlDsa87KeyPair::generate().unwrap();
 
@@ -353,7 +355,7 @@ fn test_encrypted_mempool_hijack_rejection_without_proof() {
 
     let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
     let tx_bytes = tx.to_bytes_with_witness();
-    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(&key_set.master_public_key, &tx_bytes, &mut rng);
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(&key_set, &tx_bytes, &mut rng).unwrap();
     let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
 
     // Atacante intenta secuestrar el UTXO de la víctima sin enviar prueba de propiedad
@@ -386,4 +388,218 @@ fn test_encrypted_mempool_hijack_rejection_without_proof() {
 
     // Verificamos que el UTXO de la víctima NO fue reservado en mempool
     assert_eq!(mempool.encrypted_len(), 0);
+}
+
+#[test]
+fn test_mem_01_false_fee_dos_eviction_prevention() {
+    let mut rng = rand_core::OsRng;
+    let mut utxo_set = UtxoSet::new();
+    let mut mempool = Mempool::new(MempoolConfig::default());
+    let kp = MlDsa87KeyPair::generate().unwrap();
+
+    // El atacante solo posee un UTXO de 10 Allianz (polvo insignificante)
+    let dust_amount = Amount::from_allianz(10);
+    let (op, utxo, tx) = create_funded_utxo_and_tx(
+        &kp,
+        b"dust_utxo_seed",
+        dust_amount,
+        Amount::from_allianz(5),
+    );
+    utxo_set.insert(op, utxo);
+
+    let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let tx_bytes = tx.to_bytes_with_witness();
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(&key_set, &tx_bytes, &mut rng).unwrap();
+    let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
+
+    // Intento de ataque MEM-01:
+    // El atacante declara una comisión astronómica de 10,000 ROTS (10,000 * 10^9 Allianz)
+    // para desalojar a todas las transacciones legítimas de la mempool a coste cero.
+    let astronomical_fee = Amount::from_tokens(10_000).unwrap();
+    let mut enc_entry = rots_mempool::EncryptedMempoolEntry::new(
+        payload.clone(),
+        astronomical_fee,
+        vec![op],
+        200,
+    );
+    let blind_id = enc_entry.blind_id;
+    let sig = kp.sign(blind_id.as_bytes()).unwrap();
+    let proof = rots_mempool::OutpointOwnershipProof::new(
+        op,
+        kp.public_key().as_bytes().to_vec(),
+        sig.as_bytes().to_vec(),
+    );
+    enc_entry = enc_entry.with_ownership_proofs(vec![proof.clone()]);
+
+    let res = mempool.insert_encrypted(enc_entry, &utxo_set);
+    assert!(
+        matches!(res, Err(MempoolError::UtxoValidationFailed(rots_utxo::UtxoError::InsufficientFunds { .. }))),
+        "MEM-01 VULNERABILIDAD: Transacción con comisión no respaldada por saldo UTXO DEBE ser rechazada"
+    );
+
+    // Intento 2 de ataque MEM-01:
+    // El atacante declara la comisión honesta respaldada (10 Allianz) pero infla manualmente la fee_rate
+    let mut enc_entry_inflated_rate = rots_mempool::EncryptedMempoolEntry::new(
+        payload,
+        dust_amount,
+        vec![op],
+        200,
+    );
+    enc_entry_inflated_rate.fee_rate = u128::MAX; // Tasa artificialmente inflada para forzar desalojo
+    let blind_id_2 = enc_entry_inflated_rate.blind_id;
+    let sig_2 = kp.sign(blind_id_2.as_bytes()).unwrap();
+    let proof_2 = rots_mempool::OutpointOwnershipProof::new(
+        op,
+        kp.public_key().as_bytes().to_vec(),
+        sig_2.as_bytes().to_vec(),
+    );
+    enc_entry_inflated_rate = enc_entry_inflated_rate.with_ownership_proofs(vec![proof_2]);
+
+    let res_rate = mempool.insert_encrypted(enc_entry_inflated_rate, &utxo_set);
+    assert!(
+        matches!(res_rate, Err(MempoolError::FeeRateTooLow { .. })),
+        "MEM-01 VULNERABILIDAD: fee_rate artificialmente inflada por encima del respaldo DEBE ser rechazada"
+    );
+
+    assert_eq!(mempool.encrypted_len(), 0);
+}
+
+#[test]
+fn test_vuln_utxo_08_duplicate_declared_outpoints_rejected() {
+    let mut rng = rand_core::OsRng;
+    let mut utxo_set = UtxoSet::new();
+    let mut mempool = Mempool::new(MempoolConfig::default());
+    let kp = MlDsa87KeyPair::generate().unwrap();
+
+    let dust_amount = Amount::from_allianz(100);
+    let (op, utxo, tx) = create_funded_utxo_and_tx(
+        &kp,
+        b"dust_utxo_seed_dup",
+        dust_amount,
+        Amount::from_allianz(50),
+    );
+    utxo_set.insert(op, utxo);
+
+    let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let tx_bytes = tx.to_bytes_with_witness();
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(
+        &key_set,
+        &tx_bytes,
+        &mut rng,
+    ).unwrap();
+    let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
+
+    // Intento de ataque: Duplicar `op` en declared_spent_outpoints para inflar el balance declarado
+    let mut enc_entry = rots_mempool::EncryptedMempoolEntry::new(
+        payload,
+        Amount::from_allianz(150), // > 100 de saldo real; pasaría si op se sumara 2 veces
+        vec![op, op],
+        100,
+    );
+
+    let blind_id = enc_entry.blind_id;
+    let sig = kp.sign(blind_id.as_bytes()).unwrap();
+    let proof = rots_mempool::OutpointOwnershipProof::new(
+        op,
+        kp.public_key().as_bytes().to_vec(),
+        sig.as_bytes().to_vec(),
+    );
+    enc_entry = enc_entry.with_ownership_proofs(vec![proof]);
+
+    let res = mempool.insert_encrypted(enc_entry, &utxo_set);
+    assert!(
+        matches!(
+            res,
+            Err(MempoolError::UtxoValidationFailed(rots_utxo::UtxoError::DoubleSpendAttempt(_)))
+        ),
+        "VULN-UTXO-08: Outpoints duplicados en declared_spent_outpoints DEBEN ser rechazados con DoubleSpendAttempt"
+    );
+    assert_eq!(mempool.encrypted_len(), 0);
+}
+
+#[test]
+fn test_audit_mempool_forged_blind_id_and_non_destructive_eviction() {
+    let mut rng = rand_core::OsRng;
+    let mut utxo_set = UtxoSet::new();
+    let mut config = MempoolConfig {
+        max_transactions: 2,
+        ..Default::default()
+    };
+    let kp = MlDsa87KeyPair::generate().unwrap();
+
+    // 1. Verificar que una transacción demasiado grande para el límite de memoria NO desaloja txs válidas existentes
+    let (op1, utxo1, tx1) = create_funded_utxo_and_tx(
+        &kp,
+        b"nd_evict_1",
+        Amount::from_tokens(10).unwrap(),
+        Amount::from_tokens(9).unwrap(),
+    );
+    let (op2, utxo2, tx2) = create_funded_utxo_and_tx(
+        &kp,
+        b"nd_evict_2",
+        Amount::from_tokens(100).unwrap(),
+        Amount::from_tokens(10).unwrap(), // 90 ROTS de comisión, mayor fee_rate que tx1
+    );
+    let tx1_size = tx1.size_bytes();
+    config.max_memory_bytes = tx1_size + 100; // Cabe tx1 pero NO cabría tx2 + un payload inflado
+    let mut mempool = Mempool::new(config);
+    utxo_set.insert(op1, utxo1);
+    utxo_set.insert(op2, utxo2);
+
+    let id1 = mempool.insert(tx1, &utxo_set, BlockHeight::new(1), 100).unwrap();
+    assert_eq!(mempool.len(), 1);
+
+    // Crear tx2 con múltiples salidas para que exceda max_memory_bytes incluso con mempool vacía
+    let mut big_outputs = Vec::new();
+    for i in 0..40u8 {
+        big_outputs.push(rots_tx::TxOutput::new(
+            Amount::from_tokens(1).unwrap(),
+            rots_crypto_hash::hash512(&[i; 16]),
+        ));
+    }
+    let mut big_tx = rots_tx::Transaction::new(
+        1,
+        vec![rots_tx::TxInput::new(op2, vec![], kp.public_key().as_bytes().to_vec())],
+        big_outputs,
+        BlockHeight::new(0),
+    )
+    .unwrap();
+    let sighash = big_tx.sighash(0).unwrap();
+    big_tx.inputs[0].signature = kp.sign(sighash.as_bytes()).unwrap().as_bytes().to_vec();
+    assert!(big_tx.size_bytes() > tx1_size + 100);
+
+    let res_big = mempool.insert(big_tx, &utxo_set, BlockHeight::new(1), 101);
+    assert!(matches!(res_big, Err(MempoolError::MempoolFull)));
+    assert!(
+        mempool.contains(&id1),
+        "tx1 válida NO debe ser desalojada cuando la tx entrante no puede caber en mempool"
+    );
+
+    // 2. Verificar rechazo de EncryptedMempoolEntry con blind_id falsificado
+    let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let tx_bytes = tx2.to_bytes_with_witness();
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(
+        &key_set,
+        &tx_bytes,
+        &mut rng,
+    ).unwrap();
+    let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
+    let mut forged_entry = rots_mempool::EncryptedMempoolEntry::new(
+        payload,
+        Amount::from_tokens(1).unwrap(),
+        vec![op2],
+        102,
+    );
+    forged_entry.blind_id = rots_crypto_hash::hash512(b"spoofed_blind_id");
+    let sig = kp.sign(forged_entry.blind_id.as_bytes()).unwrap();
+    let proof = rots_mempool::OutpointOwnershipProof::new(
+        op2,
+        kp.public_key().as_bytes().to_vec(),
+        sig.as_bytes().to_vec(),
+    );
+    forged_entry = forged_entry.with_ownership_proofs(vec![proof]);
+
+    let mut clean_pool = Mempool::new(MempoolConfig::default());
+    assert!(clean_pool.insert_encrypted(forged_entry, &utxo_set).is_err());
+    assert_eq!(clean_pool.encrypted_len(), 0);
 }

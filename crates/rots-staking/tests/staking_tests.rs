@@ -96,9 +96,20 @@ fn test_unbonding_cycle_and_cooling_period() {
         "Candidato activo no debe fallar con CandidateNotFound sino con NotUnbonding"
     );
 
-    // Retirar después de maduración (bloque 4000 >= 3700)
+    // Retirar después de maduración (bloque 4000 >= 3700):
+    // v1 es validador fundacional de génesis sin UTXO de respaldo -> devuelve 0 (cierra C-STK-02).
     let withdraw_ok = pool.withdraw_unbonded(&v1.validator_id, 4000);
-    assert_eq!(withdraw_ok.unwrap(), MINIMUM_VALIDATOR_STAKE);
+    assert_eq!(withdraw_ok.unwrap(), Amount::ZERO);
+
+    // Un candidato registrado con depósito UTXO real sí retira su monto completo al madurar.
+    let v5 = create_test_validator(5);
+    pool.register_candidate(v5.validator_id, v5.public_key.clone(), MINIMUM_VALIDATOR_STAKE, 10)
+        .unwrap();
+    pool.start_unbonding(&v5.validator_id, 100).unwrap();
+    assert_eq!(
+        pool.withdraw_unbonded(&v5.validator_id, 4000).unwrap(),
+        MINIMUM_VALIDATOR_STAKE
+    );
 
     // Intentar retirar nuevamente una vez ya retirado (estado Unbonded) debe fallar con NotUnbonding (ALTO-2)
     let withdraw_again = pool.withdraw_unbonded(&v1.validator_id, 4001);
@@ -173,21 +184,26 @@ fn test_slashing_equivocation_double_signing() {
         "Una prueba de equivocación con firma falsa debe ser rechazada"
     );
 
-    // 2. Verificar que una prueba legítima sea aceptada
+    // 2. Verificar que una prueba legítima sea aceptada (C-STK-02: solo stake respaldado por UTXO es reciclable)
+    let extra_backed = Amount::from_tokens(500).unwrap();
+    pool.add_stake(&v1.validator_id, extra_backed).unwrap();
+    let expected_total_slashed = MINIMUM_VALIDATOR_STAKE.checked_add(extra_backed).unwrap();
+
     let proof = EquivocationProof::new(vote1, vote2, &val_set).expect("Prueba de equivocación válida");
     let slashed_amount = pool.slash_equivocation(&proof).expect("Slashing ejecutado");
 
-    assert_eq!(slashed_amount, MINIMUM_VALIDATOR_STAKE);
+    assert_eq!(slashed_amount, expected_total_slashed);
 
     let candidate = pool.all_candidates().into_iter().find(|c| c.validator_id == v1.validator_id).unwrap();
     assert_eq!(candidate.status, StakeStatus::Slashed);
     assert_eq!(candidate.bonded_amount, Amount::ZERO);
 
-    // Verificar que los fondos quedan retenidos para reciclaje de emisión
-    assert_eq!(pool.total_slashed(), MINIMUM_VALIDATOR_STAKE);
+    // Verificar que solo los fondos reales respaldados (extra_backed) pasan al pool reciclable,
+    // nunca el stake fundacional génesis sin respaldo UTXO (cierra C-STK-02).
+    assert_eq!(pool.total_slashed(), expected_total_slashed);
     let extracted = pool.take_slashed_for_recycling();
-    assert_eq!(extracted, MINIMUM_VALIDATOR_STAKE);
-    assert_eq!(pool.total_slashed(), Amount::ZERO);
+    assert_eq!(extracted, extra_backed);
+    assert_eq!(pool.take_slashed_for_recycling(), Amount::ZERO);
 }
 
 #[test]
@@ -297,4 +313,214 @@ fn test_stake_weighted_score_proportionality() {
 
     let ratio_100_to_1 = (score_100x.low / score_1x.low) as u64;
     assert_eq!(ratio_100_to_1, 100);
+}
+
+#[test]
+fn test_on_chain_stake_deposit_and_reserve_address() {
+    use rots_staking::staking_reserve_address;
+
+    let reserve = staking_reserve_address();
+    assert!(!reserve.is_zero());
+    assert_eq!(reserve, staking_reserve_address());
+
+    let v1 = create_test_validator(1);
+    let v2 = create_test_validator(2);
+    let v3 = create_test_validator(3);
+    let v4 = create_test_validator(4);
+
+    let val_set = ValidatorSet::new(vec![v1, v2, v3, v4]).unwrap();
+    let mut pool = StakingPool::new(val_set, EpochSchedule::default());
+
+    let new_pk = vec![77u8; 2592];
+    let new_id = hash512(&new_pk);
+
+    // Intento con monto menor al mínimo
+    let err = pool.process_stake_deposit(new_pk.clone(), Amount::from_atomic(100), 5);
+    assert!(err.is_err());
+
+    // Depósito válido de registro
+    let ok = pool.process_stake_deposit(new_pk.clone(), MINIMUM_VALIDATOR_STAKE, 5);
+    assert!(ok.is_ok());
+
+    let cand = pool.get_candidate(&new_id).expect("Debe existir");
+    assert_eq!(cand.bonded_amount, MINIMUM_VALIDATOR_STAKE);
+    assert_eq!(cand.status, StakeStatus::Active);
+
+    // Incremento de stake posterior
+    let extra = Amount::from_atomic(5_000 * Amount::ATOMIC_UNITS_PER_TOKEN);
+    let ok2 = pool.process_stake_deposit(new_pk, extra, 6);
+    assert!(ok2.is_ok());
+
+    let cand2 = pool.get_candidate(&new_id).unwrap();
+    assert_eq!(
+        cand2.bonded_amount,
+        MINIMUM_VALIDATOR_STAKE.checked_add(extra).unwrap()
+    );
+}
+
+#[test]
+fn test_staking_rejects_forged_equivocation_proof_and_mismatched_validator_id() {
+    use rots_consensus_types::{ViewNumber, Vote};
+    use rots_crypto_pqc::MlDsa87KeyPair;
+    use rots_staking::EquivocationProof;
+
+    let kp0 = MlDsa87KeyPair::generate().unwrap();
+    let v0_id = hash512(kp0.public_key().as_bytes());
+    let v0 = ValidatorInfo {
+        validator_id: v0_id,
+        public_key: kp0.public_key().as_bytes().to_vec(),
+        weight: 1,
+    };
+    let val_set = ValidatorSet::new(vec![v0]).unwrap();
+    let mut pool = StakingPool::new(val_set, EpochSchedule::default());
+
+    // 1. register_candidate debe rechazar public_key vacía o inconsistente con validator_id
+    assert!(pool
+        .register_candidate(hash512(b"fake_id"), vec![1, 2, 3], MINIMUM_VALIDATOR_STAKE, 1)
+        .is_err());
+    assert!(pool
+        .register_candidate(hash512(&[]), vec![], MINIMUM_VALIDATOR_STAKE, 1)
+        .is_err());
+
+    // 2. Un EquivocationProof fabricado directamente sin firmas válidas debe ser rechazado por slash_equivocation
+    let h1 = hash512(b"block_a");
+    let h2 = hash512(b"block_b");
+    let forged_proof = EquivocationProof {
+        validator_id: v0_id,
+        vote1: Vote {
+            block_hash: h1,
+            view: ViewNumber::new(1),
+            height: BlockHeight::new(1),
+            voter: v0_id,
+            signature: vec![0u8; 64],
+        },
+        vote2: Vote {
+            block_hash: h2,
+            view: ViewNumber::new(1),
+            height: BlockHeight::new(1),
+            voter: v0_id,
+            signature: vec![0u8; 64],
+        },
+    };
+    assert!(pool.slash_equivocation(&forged_proof).is_err());
+    assert_eq!(pool.total_slashed(), Amount::ZERO);
+    assert_eq!(pool.get_candidate(&v0_id).unwrap().status, StakeStatus::Active);
+
+    // 3. Prueba legítima sí aplica slashing, y re-aplicarla debe fallar (sin doble confiscación)
+    let d1 = Vote::compute_digest(&h1, ViewNumber::new(1), BlockHeight::new(1));
+    let d2 = Vote::compute_digest(&h2, ViewNumber::new(1), BlockHeight::new(1));
+    let valid_proof = EquivocationProof {
+        validator_id: v0_id,
+        vote1: Vote {
+            block_hash: h1,
+            view: ViewNumber::new(1),
+            height: BlockHeight::new(1),
+            voter: v0_id,
+            signature: kp0.sign(d1.as_bytes()).unwrap().as_bytes().to_vec(),
+        },
+        vote2: Vote {
+            block_hash: h2,
+            view: ViewNumber::new(1),
+            height: BlockHeight::new(1),
+            voter: v0_id,
+            signature: kp0.sign(d2.as_bytes()).unwrap().as_bytes().to_vec(),
+        },
+    };
+    let slashed = pool.slash_equivocation(&valid_proof).unwrap();
+    assert_eq!(slashed, MINIMUM_VALIDATOR_STAKE);
+    assert!(pool.slash_equivocation(&valid_proof).is_err());
+    // Un candidato slasheado NO puede ser eliminado (ban permanente)
+    assert!(matches!(
+        pool.remove_candidate(&v0_id),
+        Err(StakingError::CandidateSlashed(id)) if id == v0_id
+    ));
+}
+
+#[test]
+fn test_slashing_immediate_eviction_and_delegation_rewards_lifecycle() {
+    use rots_crypto_pqc::MlDsa87KeyPair;
+
+    let kp1 = MlDsa87KeyPair::generate().unwrap();
+    let v1 = ValidatorInfo {
+        validator_id: hash512(kp1.public_key().as_bytes()),
+        public_key: kp1.public_key().as_bytes().to_vec(),
+        weight: 1,
+    };
+    let v2 = create_test_validator(2);
+    let v3 = create_test_validator(3);
+    let v4 = create_test_validator(4);
+
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2.clone(), v3, v4]).unwrap();
+    let mut pool = StakingPool::new(val_set.clone(), EpochSchedule::new(50));
+
+    // Configurar comisión del 10% (1000 bps) en v2
+    pool.set_commission_rate(&v2.validator_id, 1000).unwrap();
+    assert!(pool.set_commission_rate(&v2.validator_id, 10_001).is_err());
+
+    // Dos delegadores delegan a v2 (10.000 ROTS y 30.000 ROTS -> total delegado 40.000 ROTS, auto-stake 10.000 ROTS)
+    let del_a = hash512(b"delegator_a");
+    let del_b = hash512(b"delegator_b");
+    let d_a = Amount::from_tokens(10_000).unwrap();
+    let d_b = Amount::from_tokens(30_000).unwrap();
+    pool.delegate(del_a, &v2.validator_id, d_a).unwrap();
+    pool.delegate(del_b, &v2.validator_id, d_b).unwrap();
+
+    // Distribuir 100 ROTS de recompensa a v2:
+    // auto-stake = 10k / 50k = 20% = 20 ROTS
+    // delegadores bruto = 80 ROTS; comisión 10% = 8 ROTS; neto delegadores = 72 ROTS
+    // del_a (1/4) = 18 ROTS, del_b (3/4) = 54 ROTS; validador = 28 ROTS
+    let reward = Amount::from_tokens(100).unwrap();
+    let (val_rew, del_rew) = pool.distribute_block_reward(&v2.validator_id, reward).unwrap();
+    assert_eq!(val_rew, Amount::from_tokens(28).unwrap());
+    assert_eq!(del_rew, Amount::from_tokens(72).unwrap());
+    assert_eq!(
+        pool.claim_validator_rewards(&v2.validator_id).unwrap(),
+        Amount::from_tokens(28).unwrap()
+    );
+    assert_eq!(
+        pool.claim_delegator_rewards(&del_a, &v2.validator_id).unwrap(),
+        Amount::from_tokens(18).unwrap()
+    );
+    assert_eq!(
+        pool.claim_delegator_rewards(&del_b, &v2.validator_id).unwrap(),
+        Amount::from_tokens(54).unwrap()
+    );
+
+    // Delegar a v1 y luego slashear a v1 por equivocación -> expulsa inmediatamente de active_committee y confisca delegación
+    let d_v1 = Amount::from_tokens(5_000).unwrap();
+    pool.delegate(del_a, &v1.validator_id, d_v1).unwrap();
+    let h1 = hash512(b"fork_1");
+    let h2 = hash512(b"fork_2");
+    let d1 = Vote::compute_digest(&h1, ViewNumber::new(3), BlockHeight::new(10));
+    let d2 = Vote::compute_digest(&h2, ViewNumber::new(3), BlockHeight::new(10));
+    let proof = EquivocationProof::new(
+        Vote {
+            block_hash: h1,
+            view: ViewNumber::new(3),
+            height: BlockHeight::new(10),
+            voter: v1.validator_id,
+            signature: kp1.sign(d1.as_bytes()).unwrap().as_bytes().to_vec(),
+        },
+        Vote {
+            block_hash: h2,
+            view: ViewNumber::new(3),
+            height: BlockHeight::new(10),
+            voter: v1.validator_id,
+            signature: kp1.sign(d2.as_bytes()).unwrap().as_bytes().to_vec(),
+        },
+        &val_set,
+    )
+    .unwrap();
+    let slashed = pool.slash_equivocation(&proof).unwrap();
+    assert_eq!(slashed, MINIMUM_VALIDATOR_STAKE.checked_add(d_v1).unwrap());
+    assert!(
+        !pool.active_committee().contains(&v1.validator_id),
+        "El validador slasheado debe ser expulsado inmediatamente del comité activo"
+    );
+
+    // Faro de aleatoriedad rechaza entrada vacía
+    assert!(matches!(
+        pool.try_epoch_transition(BlockHeight::new(50), &[], 4),
+        Err(StakingError::InvalidBeaconEntropy(_))
+    ));
 }

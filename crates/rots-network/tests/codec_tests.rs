@@ -91,12 +91,11 @@ fn test_handshake_roundtrip() {
 fn test_gossip_tx_roundtrip() {
     let tx = Transaction::new(
         1,
-        vec![TxInput {
-            previous_outpoint: OutPoint::new(hash512(b"PREV_TX"), 0),
-            signature: vec![1, 2, 3, 4],
-            public_key: vec![5, 6, 7, 8],
-            sequence: 0,
-        }],
+        vec![TxInput::new(
+            OutPoint::new(hash512(b"PREV_TX"), 0),
+            vec![1, 2, 3, 4],
+            vec![5, 6, 7, 8],
+        )],
         vec![TxOutput::new(
             Amount::from_tokens(100).unwrap(),
             hash512(b"RECIPIENT"),
@@ -130,12 +129,11 @@ fn test_gossip_vote_roundtrip() {
 fn test_gossip_crlist_roundtrip() {
     let tx = Transaction::new(
         1,
-        vec![TxInput {
-            previous_outpoint: OutPoint::new(hash512(b"CRLIST_PREV_TX"), 0),
-            signature: vec![1, 2, 3],
-            public_key: vec![4, 5, 6],
-            sequence: 0,
-        }],
+        vec![TxInput::new(
+            OutPoint::new(hash512(b"CRLIST_PREV_TX"), 0),
+            vec![1, 2, 3],
+            vec![4, 5, 6],
+        )],
         vec![TxOutput::new(Amount::from_tokens(5).unwrap(), hash512(b"DEST"))],
         BlockHeight::new(0),
     ).unwrap();
@@ -145,4 +143,69 @@ fn test_gossip_crlist_roundtrip() {
     let payload = MessageCodec::encode(&msg);
     let decoded = MessageCodec::decode(MessageType::GossipCrList, &payload).expect("Decodificación exitosa");
     assert_eq!(msg, decoded);
+}
+
+#[test]
+fn test_compact_block_and_pex_roundtrip() {
+    use rots_consensus_types::{BlockHeader, QuorumCertificate};
+
+    let cb = Transaction::new_coinbase(
+        1,
+        TxInput::new_coinbase(b"compact_cb"),
+        vec![TxOutput::new(Amount::from_tokens(50).unwrap(), hash512(b"miner"))],
+        BlockHeight::new(5),
+    )
+    .unwrap();
+    let header = BlockHeader {
+        parent_hash: hash512(b"parent"),
+        height: BlockHeight::new(5),
+        view: ViewNumber::new(5),
+        tx_merkle_root: hash512(b"merkle"),
+        state_root: hash512(b"state"),
+        timestamp: 1_700_000_005,
+        proposer: hash512(b"miner"),
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+    };
+
+    let compact_msg = NetworkMessage::GossipCompactBlock {
+        header: Box::new(header),
+        coinbase: Box::new(cb.clone()),
+        short_tx_ids: vec![[0x11u8; 16], [0x22u8; 16]],
+    };
+    let enc_cb = MessageCodec::encode(&compact_msg);
+    let dec_cb = MessageCodec::decode(MessageType::GossipCompactBlock, &enc_cb).unwrap();
+    assert_eq!(compact_msg, dec_cb);
+
+    let pex_req = NetworkMessage::GetPeers;
+    assert_eq!(
+        MessageCodec::decode(MessageType::GetPeers, &MessageCodec::encode(&pex_req)).unwrap(),
+        pex_req
+    );
+
+    let pex_resp = NetworkMessage::PeersList {
+        peers: vec!["abc123.onion:9001".into(), "127.0.0.1:9002".into()],
+    };
+    assert_eq!(
+        MessageCodec::decode(MessageType::PeersList, &MessageCodec::encode(&pex_resp)).unwrap(),
+        pex_resp
+    );
+
+    let get_txs = NetworkMessage::GetBlockTxs {
+        block_hash: hash512(b"bhash"),
+        missing_indices: vec![0, 2, 5],
+    };
+    assert_eq!(
+        MessageCodec::decode(MessageType::GetBlockTxs, &MessageCodec::encode(&get_txs)).unwrap(),
+        get_txs
+    );
+
+    let block_txs = NetworkMessage::BlockTxsResponse {
+        block_hash: hash512(b"bhash"),
+        transactions: vec![(0, cb)],
+    };
+    assert_eq!(
+        MessageCodec::decode(MessageType::BlockTxsResponse, &MessageCodec::encode(&block_txs)).unwrap(),
+        block_txs
+    );
 }

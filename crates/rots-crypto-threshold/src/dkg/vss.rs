@@ -1,50 +1,123 @@
-//! Esquema de Verificación de Cuotas Secretas de Feldman (Feldman VSS).
+//! Verificación de cuotas Shamir sobre F_p: compromisos BLAKE3-512 y consistencia de grado polinomial.
 
-use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
-use curve25519_dalek::ristretto::RistrettoPoint;
-use curve25519_dalek::scalar::Scalar;
+use rots_crypto_hash::{hash512_with_domain, Hash512};
 
-use super::share::PrivateShare;
 use crate::error::ThresholdError;
-use crate::scalar::participant_id_to_scalar;
+use crate::field::FieldElement;
 
-/// Verificador de cuotas secretas utilizando compromisos homomórficos en la curva elíptica.
-pub struct FeldmanVss;
+pub const DOMAIN_THRESHOLD_SHARE_COMMIT: &[u8] = b"ROTS-THRESHOLD-SHARE-COMMIT-V2";
+pub const DOMAIN_THRESHOLD_POLY_COMMIT: &[u8] = b"ROTS-THRESHOLD-POLY-COMMIT-V2";
+
+/// Compromisos verificables basados en hash BLAKE3-512 para cuotas de Shamir sobre F_p.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeldmanVss {
+    /// Compromisos individuales indexados por `participant_id`.
+    pub share_commitments: Vec<(u32, Hash512)>,
+}
 
 impl FeldmanVss {
-    /// Verifica que la cuota privada $s_i$ del participante $i$ cumpla matemáticamente la ecuación:
-    ///
-    /// \[
-    /// s_i \cdot G = \sum_{k=0}^{t} i^k \cdot C_k
-    /// \]
+    /// Calcula el compromiso hash BLAKE3-512 de una cuota `(participant_id, share_value, salt)`.
+    pub fn commit_share(participant_id: u32, share_value: &FieldElement, salt: &[u8; 32]) -> Hash512 {
+        let mut buf = Vec::with_capacity(4 + 32 + 32);
+        buf.extend_from_slice(&participant_id.to_le_bytes());
+        buf.extend_from_slice(&share_value.to_bytes());
+        buf.extend_from_slice(salt);
+        hash512_with_domain(DOMAIN_THRESHOLD_SHARE_COMMIT, &buf)
+    }
+
+    /// Calcula el compromiso hash sobre el vector completo de coeficientes de un polinomio de grado `t - 1`.
+    pub fn commit_polynomial(coefficients: &[FieldElement], salt: &[u8; 32]) -> Hash512 {
+        let mut buf = Vec::with_capacity(4 + coefficients.len() * 32 + 32);
+        buf.extend_from_slice(&(coefficients.len() as u32).to_le_bytes());
+        for c in coefficients {
+            buf.extend_from_slice(&c.to_bytes());
+        }
+        buf.extend_from_slice(salt);
+        hash512_with_domain(DOMAIN_THRESHOLD_POLY_COMMIT, &buf)
+    }
+
+    /// Verifica en tiempo O(1) que una cuota revelada coincide con su compromiso hash.
     pub fn verify_share(
-        share: &PrivateShare,
-        commitments: &[RistrettoPoint],
-    ) -> Result<(), ThresholdError> {
-        if commitments.is_empty() {
+        &self,
+        participant_id: u32,
+        share_value: &FieldElement,
+        salt: &[u8; 32],
+    ) -> bool {
+        let Some((_, expected)) = self
+            .share_commitments
+            .iter()
+            .find(|(id, _)| *id == participant_id)
+        else {
+            return false;
+        };
+        Self::commit_share(participant_id, share_value, salt) == *expected
+    }
+
+    /// Verifica algebraicamente en F_p que un conjunto de cuotas `>= threshold` pertenece a un único
+    /// polinomio de grado estricto `<= threshold - 1` mediante evaluación de Lagrange en todos los puntos adicionales.
+    /// Valida estrictamente unicidad de todos los `participant_id` y rechaza `id == 0` en todos los casos.
+    pub fn verify_degree_consistency(
+        threshold: usize,
+        shares: &[(u32, FieldElement)],
+    ) -> Result<bool, ThresholdError> {
+        if threshold == 0 {
             return Err(ThresholdError::InvalidThreshold {
-                threshold: 0,
-                total: 0,
+                threshold,
+                total: shares.len(),
+            });
+        }
+        if shares.len() < threshold {
+            return Err(ThresholdError::InsufficientShares {
+                available: shares.len(),
+                required: threshold,
             });
         }
 
-        let lhs = share.secret_scalar * RISTRETTO_BASEPOINT_POINT;
-
-        let x = participant_id_to_scalar(share.participant_id);
-        let mut x_pow = Scalar::ONE;
-        let mut rhs = RistrettoPoint::default();
-
-        for commitment in commitments {
-            rhs += x_pow * commitment;
-            x_pow *= x;
+        // Validar id != 0 y unicidad global de participant_id ANTES de cualquier retorno temprano
+        let mut seen_ids = std::collections::HashSet::with_capacity(shares.len());
+        for &(pid, _) in shares {
+            if pid == 0 {
+                return Err(ThresholdError::InvalidParticipantId(0));
+            }
+            if !seen_ids.insert(pid) {
+                return Err(ThresholdError::LagrangeInterpolationZeroDenominator);
+            }
         }
 
-        if lhs == rhs {
-            Ok(())
-        } else {
-            Err(ThresholdError::InvalidVssShare {
-                participant_id: share.participant_id,
-            })
+        if shares.len() == threshold {
+            return Ok(true);
         }
+
+        let base = &shares[..threshold];
+        for &(x_target_u32, y_expected) in &shares[threshold..] {
+            let x_target = FieldElement::from_u64(x_target_u32 as u64);
+            let mut y_interp = FieldElement::ZERO;
+
+            for (i, &(xi_u32, yi)) in base.iter().enumerate() {
+                let xi = FieldElement::from_u64(xi_u32 as u64);
+                let mut num = FieldElement::ONE;
+                let mut den = FieldElement::ONE;
+                for (j, &(xj_u32, _)) in base.iter().enumerate() {
+                    if j == i {
+                        continue;
+                    }
+                    let xj = FieldElement::from_u64(xj_u32 as u64);
+                    num = num * (x_target - xj);
+                    let diff = xi - xj;
+                    if diff == FieldElement::ZERO {
+                        return Err(ThresholdError::LagrangeInterpolationZeroDenominator);
+                    }
+                    den = den * diff;
+                }
+                let basis = num * den.invert();
+                y_interp = y_interp + (yi * basis);
+            }
+
+            if y_interp != y_expected {
+                return Ok(false);
+            }
+        }
+
+        Ok(true)
     }
 }

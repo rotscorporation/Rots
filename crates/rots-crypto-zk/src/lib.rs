@@ -1,25 +1,30 @@
-//! Crate rots-crypto-zk: Compromisos de Pedersen homomórficos, conservación de saldo y pruebas de rango en ROTS.
+//! Crate rots-crypto-zk: Pruebas Zero-Knowledge STARK/DEEP-ALI sobre Goldilocks ($\mathbb{F}_p, \mathbb{F}_{p^2}$)
+//! y compromisos algebraicos Poseidon2-Goldilocks.
 //!
-//! Implementa una arquitectura criptográfica con resistencia post-cuántica:
-//! - Generadores ortogonales $G$ (base de valores) y $H$ (NUMS para factores de cegado).
-//! - Compromisos de Pedersen aditivamente homomórficos: $C = v \cdot G + r \cdot H$ con ocultamiento
-//!   estadísticamente perfecto (Information-Theoretic Hiding, inmune al algoritmo de Shor).
-//! - Compromisos híbridos de doble vinculación (`PqcDualBindingCommitment`): combinan Pedersen con
-//!   un hash BLAKE3-512 incondicionalmente resistente a colisiones cuánticas (256 bits de seguridad
-//!   post-cuántica bajo el algoritmo de Grover), imposibilitando la falsificación de aperturas incluso
-//!   si Shor rompe el logaritmo discreto.
-//! - Verificación de conservación de saldo monetario sin revelar montos mediante firmas de exceso Schnorr.
-//! - Pruebas de rango Zero-Knowledge (Range Proofs) que garantizan $v \in [0, 2^{N}-1]$ sin valores negativos.
+//! 100% libre de curvas elípticas (cero Ristretto255, cero Bulletproofs).
 
+pub mod accumulator;
 pub mod error;
 pub mod generators;
+pub mod nullifier;
 pub mod pedersen;
 pub mod range;
+pub mod stark;
 
+pub use accumulator::{
+    hash_accumulator_node, CommitmentTree, MerkleBranch, Poseidon2CommitmentTree,
+    ACCUMULATOR_TREE_DEPTH, DOMAIN_ACCUMULATOR_EMPTY, DOMAIN_ACCUMULATOR_NODE, MAX_CACHED_ROOTS,
+};
 pub use error::ZkError;
-pub use generators::{blinding_generator, value_generator, DOMAIN_PEDERSEN_GENERATOR_H};
+pub use generators::{scalar_from_u128, Scalar, DOMAIN_PEDERSEN_GENERATOR_H};
+pub use nullifier::{PqcNullifier, DOMAIN_PQC_NULLIFIER};
 pub use pedersen::{
     verify_transaction_balance, ExcessSignature, PedersenCommitment, PqcDualBindingCommitment,
     DOMAIN_EXCESS_SIGNATURE, DOMAIN_PQC_ZK_COMMITMENT,
 };
-pub use range::{BitProof, RangeProof, DEFAULT_RANGE_BITS};
+pub use range::{BitProof, RangeProof, DEFAULT_RANGE_BITS, EXTENDED_RANGE_BITS};
+pub use stark::{
+    fri_prove, fri_verify, poseidon2_commit, prove_deep_air, verify_deep_air, ConfidentialSpendAir,
+    ConfidentialSpendProof, ConfidentialTxAir, DeepAirProof, FriProof, GoldilocksExt2,
+    GoldilocksField, RangeCommitmentAir, StarkQcProof, SPEND_MERKLE_DEPTH,
+};

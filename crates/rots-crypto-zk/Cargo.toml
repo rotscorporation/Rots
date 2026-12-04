@@ -8,10 +8,7 @@ description = "Primitivas de Compromisos de Pedersen, pruebas de balance homomó
 [dependencies]
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
-curve25519-dalek = { version = "4", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 subtle = "2.6"
 blake3 = "1.5"
-bulletproofs = "5.0.0"
-merlin = "3.0"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

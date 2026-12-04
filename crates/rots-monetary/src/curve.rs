@@ -13,8 +13,8 @@
 use rots_types::{Amount, BlockHeight, Month, U256};
 
 use crate::constants::{
-    BLOCKS_PER_DAY, MAX_SUPPLY_ALLIANZ, MAX_SUPPLY_ATOMIC, MAX_SUPPLY_TOKENS, TOTAL_DAYS,
-    TOTAL_MONTHS,
+    BLOCKS_PER_DAY, MAX_SUPPLY_ALLIANZ, MAX_SUPPLY_ATOMIC, MAX_SUPPLY_TOKENS,
+    TOTAL_BLOCKS_CANONICAL, TOTAL_DAYS, TOTAL_MONTHS,
 };
 use crate::error::MonetaryError;
 
@@ -53,15 +53,16 @@ impl MonetaryCurve {
     }
 
     /// Retorna el día de emisión al que pertenece una altura de bloque dada (1-indexado).
-    /// Altura 1..=17280 => Día 1
-    /// Altura 17281..=34560 => Día 2, etc.
+    /// Altura 1..=21600 => Día 1
+    /// Altura 21601..=43200 => Día 2, etc.
     #[inline]
     pub fn day_for_height(height: BlockHeight) -> u32 {
         let h = height.as_u64();
         if h == 0 {
             return 0;
         }
-        ((h - 1) / BLOCKS_PER_DAY + 1) as u32
+        let day_u64 = (h - 1) / BLOCKS_PER_DAY + 1;
+        u32::try_from(day_u64).unwrap_or(u32::MAX)
     }
 
     /// Evalúa la oferta acumulada exacta para un mes dado t ∈ [0, 290].
@@ -110,6 +111,27 @@ impl MonetaryCurve {
 
         if h >= total {
             return Ok(Amount::from_allianz(MAX_SUPPLY_ALLIANZ));
+        }
+
+        // Si el horizonte `total` difiere del canónico (p. ej. testnets o redes con otra cadencia),
+        // evaluamos la curva cuadrática suave exacta S(h) = S_max * sqrt(h * (2*T - h)) / T
+        // evitando cualquier salto discontinuo en el bloque final.
+        if total != TOTAL_BLOCKS_CANONICAL {
+            let h_u128 = h as u128;
+            let total_u128 = total as u128;
+            let factor = h_u128
+                .checked_mul(2 * total_u128 - h_u128)
+                .ok_or(MonetaryError::MathOverflow)?;
+            let s_max_u256 = U256::from_u128(MAX_SUPPLY_ALLIANZ);
+            let s_max_squared = s_max_u256
+                .mul_u128(MAX_SUPPLY_ALLIANZ)
+                .map_err(|_| MonetaryError::MathOverflow)?;
+            let radicand = s_max_squared
+                .mul_u128(factor)
+                .map_err(|_| MonetaryError::MathOverflow)?;
+            let sqrt_val = radicand.isqrt();
+            let allianz_result = sqrt_val / total_u128;
+            return Ok(Amount::from_allianz(allianz_result.min(MAX_SUPPLY_ALLIANZ)));
         }
 
         let day = Self::day_for_height(height);

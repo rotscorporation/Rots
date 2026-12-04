@@ -1,52 +1,68 @@
-//! Operaciones auxiliares de escalares y coeficientes de Lagrange sobre Ristretto255.
+//! Operaciones auxiliares sobre cuerpo finito F_p y coeficientes de Lagrange.
 
-use curve25519_dalek::scalar::Scalar;
+use std::collections::HashSet;
+use crate::error::ThresholdError;
+use crate::field::FieldElement;
 
 /// Calcula el coeficiente de interpolación polinomial de Lagrange en x = 0 para el participante `i`:
 ///
 /// \[
-/// \lambda_i = \prod_{j \in S, j \neq i} \frac{x_j}{x_j - x_i}
+/// \lambda_i = \prod_{j \in S, j \neq i} \frac{x_j}{x_j - x_i} \pmod p
 /// \]
-pub fn lagrange_coefficient(participant_id: u32, all_participants: &[u32]) -> Scalar {
-    debug_assert!(
-        participant_id >= 1,
-        "participant_id debe ser >= 1 (encontrado {})",
-        participant_id
-    );
-    debug_assert!(
-        !all_participants.is_empty(),
-        "all_participants no puede estar vacío"
-    );
-    debug_assert!(
-        all_participants.iter().all(|&id| id >= 1),
-        "Todos los identificadores de participantes deben ser >= 1"
-    );
+pub fn lagrange_coefficient(
+    participant_id: u32,
+    all_participants: &[u32],
+) -> Result<FieldElement, ThresholdError> {
+    if participant_id < 1 {
+        return Err(ThresholdError::InvalidParticipantId(participant_id));
+    }
+    if all_participants.is_empty() {
+        return Err(ThresholdError::InsufficientShares {
+            available: 0,
+            required: 1,
+        });
+    }
 
-    let mut numerator = Scalar::ONE;
-    let mut denominator = Scalar::ONE;
+    let mut seen = HashSet::with_capacity(all_participants.len());
+    for &id in all_participants {
+        if id < 1 {
+            return Err(ThresholdError::InvalidParticipantId(id));
+        }
+        if !seen.insert(id) {
+            return Err(ThresholdError::LagrangeInterpolationZeroDenominator);
+        }
+    }
+    if !seen.contains(&participant_id) {
+        return Err(ThresholdError::InvalidParticipantId(participant_id));
+    }
 
-    let xi = Scalar::from(participant_id);
+    let mut numerator = FieldElement::ONE;
+    let mut denominator = FieldElement::ONE;
+
+    let xi = FieldElement::from_u64(participant_id as u64);
 
     for &other_id in all_participants {
         if other_id == participant_id {
             continue;
         }
 
-        let xj = Scalar::from(other_id);
-        numerator *= xj;
-        denominator *= xj - xi;
+        let xj = FieldElement::from_u64(other_id as u64);
+        numerator = numerator * xj;
+        let diff = xj - xi;
+        if diff == FieldElement::ZERO {
+            return Err(ThresholdError::LagrangeInterpolationZeroDenominator);
+        }
+        denominator = denominator * diff;
     }
 
-    debug_assert!(
-        denominator != Scalar::ZERO,
-        "El denominador en la interpolación de Lagrange no puede ser cero"
-    );
+    if denominator == FieldElement::ZERO {
+        return Err(ThresholdError::LagrangeInterpolationZeroDenominator);
+    }
 
-    numerator * denominator.invert()
+    Ok(numerator * denominator.invert())
 }
 
-/// Convierte un identificador entero u32 a un escalar de Ristretto255.
 #[inline]
-pub fn participant_id_to_scalar(id: u32) -> Scalar {
-    Scalar::from(id)
+pub fn participant_id_to_field(id: u32) -> FieldElement {
+    FieldElement::from_u64(id as u64)
 }

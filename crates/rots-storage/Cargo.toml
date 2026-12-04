@@ -13,7 +13,7 @@ rots-crypto-zk = { path = "../rots-crypto-zk" }
 rots-tx = { path = "../rots-tx" }
 rots-utxo = { path = "../rots-utxo" }
 rots-consensus-types = { path = "../rots-consensus-types" }
+rots-staking = { path = "../rots-staking" }
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
-curve25519-dalek = { version = "4.1", default-features = false, features = ["rand_core"] }

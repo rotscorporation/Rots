@@ -9,6 +9,7 @@ use crate::mldsa::signature::MlDsa87Signature;
 use crate::traits::PqcKeyPair;
 
 /// Par de claves post-cuánticas ML-DSA-87.
+#[derive(Clone)]
 pub struct MlDsa87KeyPair {
     public_key: MlDsa87PublicKey,
     secret_key: MlDsa87SecretKey,
@@ -18,6 +19,18 @@ impl MlDsa87KeyPair {
     /// Genera un nuevo par de claves ML-DSA-87 utilizando entropía del sistema operativo.
     pub fn generate() -> Result<Self, PqcError> {
         let (pk, sk) = ml_dsa_87::try_keygen()
+            .map_err(|e| PqcError::KeyGenerationError(e.to_string()))?;
+
+        Ok(Self {
+            public_key: MlDsa87PublicKey::from_inner(pk),
+            secret_key: MlDsa87SecretKey::from_inner(sk),
+        })
+    }
+
+    /// Genera un par de claves ML-DSA-87 de forma 100% determinista a partir de una semilla maestra.
+    pub fn generate_from_seed(seed: &[u8]) -> Result<Self, PqcError> {
+        let mut rng = crate::seed::DeterministicXofRng::new("ROTS-MLDSA87-KEYGEN-V1", seed);
+        let (pk, sk) = ml_dsa_87::try_keygen_with_rng(&mut rng)
             .map_err(|e| PqcError::KeyGenerationError(e.to_string()))?;
 
         Ok(Self {

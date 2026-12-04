@@ -5,6 +5,7 @@ use rots_crypto_pqc::{
     Falcon1024PublicKey, Falcon1024SecretKey, Falcon1024Signature, HybridPqcSignature,
     HybridPublicKey, MlDsa87PublicKey, MlDsa87SecretKey, MlDsa87Signature,
 };
+use subtle::ConstantTimeEq;
 use zeroize::Zeroize;
 
 use crate::error::WalletError;
@@ -14,12 +15,34 @@ use crate::scheme::PqcScheme;
 ///
 /// La clave privada implementa `Drop` con `Zeroize`, lo que garantiza que los bytes
 /// secretos sean sobreescritos con ceros tan pronto como la billetera salga de ámbito.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct UnlockedWallet {
     scheme: PqcScheme,
     address: Hash512,
     public_key: Vec<u8>,
     secret_key: Vec<u8>,
+}
+
+impl PartialEq for UnlockedWallet {
+    fn eq(&self, other: &Self) -> bool {
+        self.scheme == other.scheme
+            && self.address == other.address
+            && self.public_key == other.public_key
+            && self.secret_key.as_slice().ct_eq(other.secret_key.as_slice()).unwrap_u8() == 1
+    }
+}
+
+impl Eq for UnlockedWallet {}
+
+impl core::fmt::Debug for UnlockedWallet {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("UnlockedWallet")
+            .field("scheme", &self.scheme)
+            .field("address", &self.address)
+            .field("public_key_len", &self.public_key.len())
+            .field("secret_key", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl UnlockedWallet {

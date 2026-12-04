@@ -11,7 +11,6 @@ Cargo.lock.orig
 mi_billetera.rots
 wallet.rots
 *.key
-!/distribuible/validator.key
 *.tmp*
 /rots_data/
 /data/
@@ -33,3 +32,4 @@ wallet.rots
 Thumbs.db
 .vscode/
 .idea/
+*.bin

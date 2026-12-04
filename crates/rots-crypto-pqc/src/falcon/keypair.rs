@@ -31,6 +31,25 @@ impl Falcon1024KeyPair {
         })
     }
 
+    /// Genera un par de claves Falcon-1024 de forma determinista a partir de una semilla maestra.
+    pub fn generate_from_seed(seed: &[u8]) -> Result<Self, PqcError> {
+        use zeroize::Zeroize;
+        let mut derived = crate::seed::derive_subseed("ROTS-FALCON1024-KEYGEN-V1", seed);
+        let res = FnDsaKeyPair::generate_deterministic(&derived, 10);
+        derived.zeroize();
+        let inner = res
+            .map_err(|_| PqcError::KeyGenerationError("Fallo al generar par Falcon-1024 determinista".into()))?;
+
+        let public_key = Falcon1024PublicKey::from_bytes(inner.public_key().to_vec())?;
+        let secret_key = Falcon1024SecretKey::from_bytes(inner.private_key().to_vec())?;
+
+        Ok(Self {
+            inner,
+            public_key,
+            secret_key,
+        })
+    }
+
     /// Retorna una referencia a la clave pública.
     #[inline]
     pub fn public_key(&self) -> &Falcon1024PublicKey {

@@ -23,14 +23,14 @@ pub const MAX_SUPPLY_TOKENS: u64 = 100_000_000;
 /// Duración total del ciclo de emisión en días (290 meses * 30 días = 8.700 días).
 pub const TOTAL_DAYS: u32 = 8_700;
 
-/// Cadencia temporal por bloque en segundos.
-pub const BLOCK_TIME_SECS: u64 = 5;
+/// Cadencia temporal por bloque en segundos (4 segundos canónico).
+pub const BLOCK_TIME_SECS: u64 = 4;
 
-/// Bloques generados por cada día completo de 24 horas (86.400s / 5s = 17.280 bloques/día).
-pub const BLOCKS_PER_DAY: u64 = 17_280;
+/// Bloques generados por cada día completo de 24 horas (86.400s / 4s = 21.600 bloques/día).
+pub const BLOCKS_PER_DAY: u64 = 21_600;
 
-/// Total canónico de bloques durante todo el ciclo (8.700 días * 17.280 bloques = 150.336.000 bloques).
-pub const TOTAL_BLOCKS_CANONICAL: u64 = 150_336_000;
+/// Total canónico de bloques durante todo el ciclo (8.700 días * 21.600 bloques = 187.920.000 bloques).
+pub const TOTAL_BLOCKS_CANONICAL: u64 = 187_920_000;
 
 /// Decimales de precisión del protocolo (18 decimales: 1 ROTS = 10^18 Allianz).
 pub const DECIMALS: u32 = 18;

@@ -42,6 +42,11 @@ impl Vote {
 
     /// Verifica que el voto pertenezca a un validador registrado y que la firma post-cuántica sea válida.
     pub fn verify(&self, validator_set: &ValidatorSet) -> Result<(), ConsensusTypeError> {
+        if self.view.as_u64() >= u64::MAX - 1 {
+            return Err(ConsensusTypeError::InvalidBlockStructure(
+                "Vista de voto cercana a u64::MAX rechazada".into(),
+            ));
+        }
         let val_info = validator_set
             .get(&self.voter)
             .ok_or(ConsensusTypeError::UnknownValidator(self.voter))?;

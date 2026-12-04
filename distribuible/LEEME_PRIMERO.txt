@@ -20,17 +20,20 @@ Solo haz doble clic en:
   3. Tu nodo publicará su dirección en la semilla global de Cloudflare
      (https://rots-network.pages.dev/api/peers) y se conectará con los demás
      validadores activos.
-  4. Comenzará a forjar y validar bloques cada 5 segundos según el consenso BFT.
+  4. Comenzará a forjar y validar bloques cada 10 segundos según el consenso BFT.
+  5. Sistema de poda automático activo: retención rodante de 31 días (267.840 bloques)
+     con preservación permanente de cabeceras criptográficas y saldo consolidado en O(1).
 
 ------------------------------------------------------------------------------
 2. MENÚ DE SCRIPTS INCLUIDOS
 ------------------------------------------------------------------------------
-  • 1_iniciar_nodo_validador.bat  -> Inicia el nodo validador en tiempo real.
-  • 2_crear_billetera.bat         -> Genera una nueva billetera criptográfica.
-  • 3_consultar_saldo.bat         -> Consulta el saldo UTXO de tus monedas Rots.
-  • 4_transferir_tokens.bat       -> Realiza transferencias confidenciales PQC.
-  • 5_ver_curva_monetaria.bat     -> Muestra la tabla de emisión y halving 2027-2050.
-  • 7_conectar_con_tor.bat        -> Diagnóstico y estado de la conexión Tor.
+  • 1_iniciar_nodo_validador.bat            -> Inicia el nodo validador en tiempo real.
+  • 2_crear_billetera.bat                   -> Genera una nueva billetera criptográfica post-cuántica.
+  • 3_consultar_saldo.bat                   -> Consulta el saldo consolidado y UTXO de tus Rots.
+  • 4_transferir_tokens.bat                 -> Realiza transferencias confidenciales anónimas.
+  • 5_ver_curva_monetaria.bat               -> Muestra la tabla de emisión y halving 2027-2050.
+  • 6_iniciar_cluster_testnet_4_nodos.bat   -> Despliega un clúster local de 4 validadores BFT.
+  • 7_conectar_con_tor.bat                  -> Diagnóstico y estado de la conexión Tor.
 
 ------------------------------------------------------------------------------
 3. APP WEB Y EXPLORADOR DE BLOQUES

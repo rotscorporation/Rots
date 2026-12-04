@@ -27,6 +27,26 @@ pub enum UtxoError {
     ConfidentialVerificationFailed(String),
     /// Error monetario en el cálculo del subsidio o emisión determinista.
     MonetaryError(String),
+    /// Intento de doble gasto post-cuántico: el Nullifier ya fue gastado previamente.
+    NullifierAlreadySpent(rots_crypto_zk::PqcNullifier),
+    /// Prueba de autenticación en el árbol acumulador de compromisos inválida.
+    InvalidAccumulatorProof(String),
+    /// Raíz de ancla del acumulador no válida o expirada.
+    InvalidAnchorRoot(rots_crypto_hash::Hash512),
+    /// La transacción viola la política de privacidad estricta obligatoria (100% confidencial).
+    NonConfidentialTransactionForbidden,
+    /// Cuenta consolidada no encontrada en el estado de balance.
+    AccountNotFound(rots_crypto_hash::Hash512),
+    /// Fondos insuficientes en la cuenta consolidada para debitar el monto requerido.
+    InsufficientAccountBalance { available: u128, required: u128 },
+    /// Secuencia nonce inválida para la cuenta consolidada (protección anti-replay).
+    InvalidAccountNonce { expected: u64, received: u64 },
+    /// Desbordamiento aritmético en la cuenta consolidada.
+    AccountArithmeticOverflow,
+    /// Error de serialización o deserialización de estado de cuentas.
+    SerializationError(String),
+    /// La transacción tiene un lock_time mayor que la altura actual del bloque.
+    TransactionLocked { lock_time: u64, current_height: u64 },
 }
 
 impl fmt::Display for UtxoError {
@@ -58,6 +78,36 @@ impl fmt::Display for UtxoError {
             }
             Self::MonetaryError(msg) => {
                 write!(f, "Error monetario en subsidio o emisión: {msg}")
+            }
+            Self::NullifierAlreadySpent(nullifier) => {
+                write!(f, "Doble gasto post-cuántico detectado: el Nullifier {nullifier} ya fue gastado")
+            }
+            Self::InvalidAccumulatorProof(msg) => {
+                write!(f, "Prueba de pertenencia en acumulador post-cuántico inválida: {msg}")
+            }
+            Self::InvalidAnchorRoot(root) => {
+                write!(f, "Raíz ancla del acumulador {root} desconocida o expirada en el historial de consenso")
+            }
+            Self::NonConfidentialTransactionForbidden => {
+                write!(f, "Rechazo de política: la transacción viola la privacidad estricta forzosa (100% confidencial)")
+            }
+            Self::AccountNotFound(addr) => {
+                write!(f, "Cuenta no encontrada en el estado consolidado: {addr}")
+            }
+            Self::InsufficientAccountBalance { available, required } => {
+                write!(f, "Saldo insuficiente en cuenta: disponible {available}, requerido {required}")
+            }
+            Self::InvalidAccountNonce { expected, received } => {
+                write!(f, "Nonce de transacción en cuenta inválido: esperado {expected}, recibido {received}")
+            }
+            Self::AccountArithmeticOverflow => {
+                write!(f, "Desbordamiento aritmético en saldo de cuenta consolidada")
+            }
+            Self::SerializationError(msg) => {
+                write!(f, "Error de serialización de cuenta: {msg}")
+            }
+            Self::TransactionLocked { lock_time, current_height } => {
+                write!(f, "Transacción bloqueada por tiempo: lock_time #{lock_time} > altura actual #{current_height}")
             }
         }
     }

@@ -19,6 +19,8 @@ pub enum ThresholdError {
     InvalidCurvePoint,
     /// El tag de autenticación o suma de comprobación del texto cifrado no coincide.
     AuthenticationTagMismatch,
+    /// Denominador nulo o participantes duplicados durante interpolación de Lagrange.
+    LagrangeInterpolationZeroDenominator,
     /// Error de serialización o deserialización de datos criptográficos.
     Serialization(String),
 }
@@ -62,6 +64,12 @@ impl fmt::Display for ThresholdError {
             Self::InvalidCurvePoint => write!(f, "Punto Ristretto255 inválido en la curva"),
             Self::AuthenticationTagMismatch => {
                 write!(f, "Tag de autenticación MAC no coincide en el descifrado simétrico")
+            }
+            Self::LagrangeInterpolationZeroDenominator => {
+                write!(
+                    f,
+                    "Denominador nulo o participantes duplicados durante la interpolación de Lagrange"
+                )
             }
             Self::Serialization(e) => write!(f, "Fallo de serialización en criptografía por umbral: {}", e),
         }

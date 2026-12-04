@@ -63,6 +63,16 @@ impl ClusterBootstrap {
         CommitteeManager::save_committee(&committee_path, &validators)?;
         println!("  • Archivo de comité:   {}", committee_path.display());
 
+        // 2b. Generar un único ThresholdKeySet compartido del comité y distribuir solo su cuota a cada nodo (cierra C-THR-01)
+        let threshold_t = ((num_nodes * 2) / 3 + 1).min(num_nodes).max(1);
+        let mut rng = rand_core::OsRng;
+        let (shared_threshold_ks, shared_threshold_shares) =
+            rots_crypto_threshold::dkg::ThresholdKeySet::generate(threshold_t, num_nodes, &mut rng)
+                .map_err(|e| format!("Error al generar ThresholdKeySet compartido del comité: {}", e))?;
+        let mut sorted_val_ids: Vec<rots_crypto_hash::Hash512> =
+            validators.iter().map(|v| v.validator_id).collect();
+        sorted_val_ids.sort();
+
         // 3. Crear directorios y configuraciones para cada nodo
         let mut configs = Vec::with_capacity(num_nodes);
 
@@ -79,17 +89,44 @@ impl ClusterBootstrap {
             // Guardar clave privada
             ClusterKeyManager::save_keypair(&key_path, &keypairs[i - 1])?;
 
+            // Persistir ThresholdKeySet compartido y únicamente la cuota privada correspondiente a este nodo
+            let keys_dir = data_dir.join("keys");
+            let ks_path = keys_dir.join("threshold.keyset");
+            let share_path = keys_dir.join("threshold.share");
+            rots_storage::AtomicFile::write_atomic(&ks_path, &shared_threshold_ks.to_bytes())
+                .map_err(|e| format!("Error escribiendo threshold.keyset para nodo {}: {}", i, e))?;
+            if let Some(pos) = sorted_val_ids
+                .iter()
+                .position(|id| *id == validators[i - 1].validator_id)
+            {
+                let pid = (pos + 1) as u32;
+                if let Some(share) = shared_threshold_shares
+                    .iter()
+                    .find(|s| s.participant_id == pid)
+                {
+                    let sealed_share = ClusterKeyManager::seal_secret_bytes(&share.to_bytes())?;
+                    rots_storage::AtomicFile::write_atomic_restricted(&share_path, &sealed_share)
+                        .map_err(|e| {
+                            format!("Error escribiendo threshold.share para nodo {}: {}", i, e)
+                        })?;
+                }
+            }
+
             // Copiar comité
             fs::copy(&committee_path, &node_committee)
                 .map_err(|e| format!("Error al copiar comité a nodo {}: {}", i, e))?;
 
             // Inicializar base de datos con Génesis
-            let db = Database::open(data_dir.to_str().unwrap())
+            let db = Database::open(&data_dir)
                 .map_err(|e| format!("Error al abrir DB para nodo {}: {}", i, e))?;
             let genesis_hash = ClusterGenesis::init_database(&db)?;
             println!("  • Nodo {}: Génesis hash {}", i, genesis_hash);
 
-            let port = base_port + (i as u16) - 1;
+            let offset = u16::try_from(i - 1)
+                .map_err(|_| format!("Índice de nodo {} excede rango de puertos u16", i))?;
+            let port = base_port
+                .checked_add(offset)
+                .ok_or_else(|| format!("Desbordamiento de puerto P2P para nodo {}", i))?;
             let listen_addr: SocketAddr = format!("0.0.0.0:{}", port)
                 .parse()
                 .map_err(|e| format!("Error en listen_addr de nodo {}: {}", i, e))?;
@@ -98,14 +135,21 @@ impl ClusterBootstrap {
             let mut peers = Vec::new();
             for j in 1..=num_nodes {
                 if i != j {
-                    let peer_port = base_port + (j as u16) - 1;
+                    let peer_offset = u16::try_from(j - 1)
+                        .map_err(|_| format!("Índice de peer {} excede rango u16", j))?;
+                    let peer_port = base_port
+                        .checked_add(peer_offset)
+                        .ok_or_else(|| format!("Desbordamiento de puerto P2P para peer {}", j))?;
                     let peer_addr = format!("127.0.0.1:{}", peer_port);
                     peers.push(peer_addr);
                 }
             }
 
-            let rpc_port = 8545 + (i as u16) - 1;
-            let rpc_addr: SocketAddr = format!("0.0.0.0:{}", rpc_port).parse().unwrap();
+            let rpc_port = 8545u16
+                .checked_add(offset)
+                .ok_or_else(|| format!("Desbordamiento de puerto RPC para nodo {}", i))?;
+            // Confinar RPC a loopback por defecto (cierra exposición 0.0.0.0 sin autenticación)
+            let rpc_addr: SocketAddr = format!("127.0.0.1:{}", rpc_port).parse().unwrap();
 
             let config = ClusterNodeConfig {
                 node_id: i,
@@ -115,12 +159,16 @@ impl ClusterBootstrap {
                 key_path: PathBuf::from("./validator.key"),
                 reward_address: None,
                 committee_path: PathBuf::from("./committee.txt"),
-                block_time_secs: 5,
+                block_time_secs: 4,
                 rpc_addr: Some(rpc_addr),
                 max_peers: 50,
                 discovery_url: None,
+                discovery_urls: Vec::new(),
                 discovery_interval_secs: 300,
                 max_rounds: None,
+                tor_only: false,
+                tor_control_password: None,
+                view_timeout_ticks: None,
             };
 
             ConfigLoader::save_to_file(&conf_path, &config)?;

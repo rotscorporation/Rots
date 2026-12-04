@@ -16,6 +16,16 @@ pub enum ZkError {
     InvalidRangeProof(String),
     /// Error de serialización o deserialización de datos criptográficos.
     Serialization(String),
+    /// El árbol acumulador de compromisos alcanzó su capacidad máxima.
+    TreeFull,
+    /// Hoja no encontrada en el árbol acumulador.
+    LeafNotFound(u64),
+    /// La prueba de autenticación de Merkle en el acumulador es matemáticamente inválida.
+    InvalidMerkleProof,
+    /// La raíz ancla del acumulador no coincide con la actual ni con las históricas válidas.
+    InvalidAnchorRoot,
+    /// Nullifier post-cuántico inválido.
+    InvalidNullifier(String),
 }
 
 impl std::error::Error for ZkError {}
@@ -35,6 +45,11 @@ impl fmt::Display for ZkError {
             }
             Self::InvalidRangeProof(msg) => write!(f, "Prueba de rango inválida: {}", msg),
             Self::Serialization(e) => write!(f, "Error de serialización ZK: {}", e),
+            Self::TreeFull => write!(f, "Árbol acumulador de compromisos saturado (capacidad máxima alcanzada)"),
+            Self::LeafNotFound(idx) => write!(f, "Hoja con índice {} no encontrada en el árbol acumulador", idx),
+            Self::InvalidMerkleProof => write!(f, "Prueba de pertenencia Merkle post-cuántica inválida"),
+            Self::InvalidAnchorRoot => write!(f, "Raíz de ancla del acumulador expirada o no reconocida en consenso"),
+            Self::InvalidNullifier(msg) => write!(f, "Nullifier post-cuántico inválido: {}", msg),
         }
     }
 }

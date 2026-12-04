@@ -41,6 +41,25 @@ impl ValidatorInfo {
     }
 }
 
+impl ValidatorSet {
+    /// Calcula la raíz Merkle BLAKE3-512 determinista del comité de validadores para pruebas STARK.
+    pub fn merkle_root(&self) -> Hash512 {
+        let leaves: Vec<Hash512> = self
+            .validators
+            .iter()
+            .map(|v| {
+                let mut buf = Vec::with_capacity(64 + 8);
+                buf.extend_from_slice(v.validator_id.as_bytes());
+                buf.extend_from_slice(&v.weight.to_le_bytes());
+                hash512(&buf)
+            })
+            .collect();
+        rots_crypto_hash::MerkleTree512::from_leaves(&leaves)
+            .map(|t| t.root())
+            .unwrap_or(Hash512::ZERO)
+    }
+}
+
 /// Conjunto inmutable de validadores para una época de consenso.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValidatorSet {
@@ -64,6 +83,12 @@ impl ValidatorSet {
         let mut by_pubkey = HashMap::new();
 
         for val in &validators {
+            if val.weight == 0 {
+                return Err(ConsensusTypeError::InvalidBlockStructure(
+                    "Validador con peso 0 no permitido".into(),
+                ));
+            }
+
             if val.public_key.is_empty() {
                 return Err(ConsensusTypeError::InvalidValidatorPublicKey(
                     "Clave pública de validador no puede estar vacía".into(),
@@ -171,7 +196,7 @@ impl ValidatorSet {
 
     /// Elección determinista del proponente de bloque para una vista dada.
     pub fn select_leader(&self, view: ViewNumber) -> &ValidatorInfo {
-        let index = (view.as_u64() as usize) % self.validators.len();
+        let index = (view.as_u64() % (self.validators.len() as u64)) as usize;
         &self.validators[index]
     }
 

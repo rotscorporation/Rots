@@ -21,10 +21,14 @@ pub enum WalletError {
     KdfError(String),
     /// Error criptográfico en operaciones post-cuánticas.
     PqcError(String),
+    /// Frase semilla de recuperación inválida o corrupta.
+    InvalidMnemonic(String),
     /// Ya existe un archivo de billetera en la ruta indicada.
     WalletAlreadyExists(String),
     /// No se encontró el archivo de billetera en la ruta indicada.
     WalletNotFound(String),
+    /// Error en la construcción o firma de transacción.
+    TransactionError(String),
 }
 
 impl std::error::Error for WalletError {
@@ -49,8 +53,10 @@ impl fmt::Display for WalletError {
             Self::CorruptedKeystore(msg) => write!(f, "Archivo de billetera corrupto: {}", msg),
             Self::KdfError(msg) => write!(f, "Fallo en derivación de clave Argon2id: {}", msg),
             Self::PqcError(msg) => write!(f, "Fallo en criptografía post-cuántica: {}", msg),
+            Self::InvalidMnemonic(msg) => write!(f, "Frase semilla inválida: {}", msg),
             Self::WalletAlreadyExists(p) => write!(f, "Ya existe una billetera en la ruta: {}", p),
             Self::WalletNotFound(p) => write!(f, "No se encontró ningún archivo de billetera en: {}", p),
+            Self::TransactionError(msg) => write!(f, "Error en transacción de billetera: {}", msg),
         }
     }
 }

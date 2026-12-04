@@ -59,18 +59,19 @@ impl EpochSchedule {
     /// Calcula la época correspondiente a una altura de bloque dada.
     #[inline]
     pub fn epoch_at_height(&self, height: BlockHeight) -> EpochNumber {
-        EpochNumber(height.as_u64() / self.blocks_per_epoch)
+        EpochNumber(height.as_u64() / self.blocks_per_epoch.max(1))
     }
 
     /// Determina si una altura de bloque dada es la frontera de una nueva época.
     #[inline]
     pub fn is_epoch_boundary(&self, height: BlockHeight) -> bool {
-        height.as_u64() > 0 && height.as_u64().is_multiple_of(self.blocks_per_epoch)
+        let bpe = self.blocks_per_epoch.max(1);
+        height.as_u64() > 0 && height.as_u64().is_multiple_of(bpe)
     }
 
     /// Retorna la altura del primer bloque de la época indicada.
     #[inline]
     pub fn first_block_of_epoch(&self, epoch: EpochNumber) -> BlockHeight {
-        BlockHeight::new(epoch.as_u64() * self.blocks_per_epoch)
+        BlockHeight::new(epoch.as_u64().saturating_mul(self.blocks_per_epoch.max(1)))
     }
 }

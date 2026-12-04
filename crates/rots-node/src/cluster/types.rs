@@ -5,6 +5,10 @@ use std::path::PathBuf;
 
 use rots_crypto_hash::Hash512;
 
+/// Semillas P2P / Tor `.onion` fijas estilo Bitcoin (sin depender de servidores HTTP centrales).
+/// Agrega aquí las direcciones IP o `.onion:puerto` de los nodos semilla oficiales de Mainnet antes de distribuir el binario.
+pub const DEFAULT_P2P_SEEDS: &[&str] = &[];
+
 /// Configuración operativa para un nodo validador distribuido en un clúster multi-servidor.
 #[derive(Clone, Debug)]
 pub struct ClusterNodeConfig {
@@ -22,7 +26,7 @@ pub struct ClusterNodeConfig {
     pub reward_address: Option<Hash512>,
     /// Ruta al archivo descriptor del comité de validadores del clúster.
     pub committee_path: PathBuf,
-    /// Intervalo de tiempo objetivo por bloque en segundos (ej. 5 segundos optimizado para Tor y P2P global).
+    /// Intervalo de tiempo objetivo por bloque en segundos (10 segundos estándar de producción).
     pub block_time_secs: u64,
     /// Dirección opcional para el servidor API JSON-RPC 2.0 (ej. 127.0.0.1:8545).
     pub rpc_addr: Option<SocketAddr>,
@@ -30,10 +34,18 @@ pub struct ClusterNodeConfig {
     pub max_peers: usize,
     /// URL de auto-descubrimiento HTTP/HTTPS de peers (ej. Cloudflare Pages /peers.json o API Worker).
     pub discovery_url: Option<String>,
+    /// URLs adicionales de descubrimiento de peers para redundancia multi-semilla.
+    pub discovery_urls: Vec<String>,
     /// Intervalo en segundos para refrescar la lista de peers desde discovery_url (ej. 300 segundos = 5 minutos).
     pub discovery_interval_secs: u64,
     /// Número máximo de rondas a ejecutar (None para ejecución continua como daemon).
     pub max_rounds: Option<u64>,
+    /// Modo estricto Tor-only: escucha solo en loopback y enruta/acepta únicamente tráfico por Tor.
+    pub tor_only: bool,
+    /// Contraseña opcional para `HashedControlPassword` del puerto de control de Tor.
+    pub tor_control_password: Option<String>,
+    /// Ticks de inactividad antes de disparar timeout de vista en el Pacemaker (None = automático: 3 directo, 6 en Tor).
+    pub view_timeout_ticks: Option<u64>,
 }
 
 impl Default for ClusterNodeConfig {
@@ -46,12 +58,34 @@ impl Default for ClusterNodeConfig {
             key_path: PathBuf::from("./rots_data_node1/validator.key"),
             reward_address: None,
             committee_path: PathBuf::from("./rots_data_node1/committee.txt"),
-            block_time_secs: 5,
+            block_time_secs: 4,
             rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),
             max_peers: 50,
             discovery_url: None,
+            discovery_urls: Vec::new(),
             discovery_interval_secs: 300,
             max_rounds: None,
+            tor_only: false,
+            tor_control_password: None,
+            view_timeout_ticks: None,
         }
+    }
+}
+
+impl ClusterNodeConfig {
+    /// Retorna todas las URLs de descubrimiento configuradas sin duplicados.
+    pub fn all_discovery_urls(&self) -> Vec<String> {
+        let mut urls = Vec::new();
+        if let Some(ref primary) = self.discovery_url {
+            if !primary.is_empty() && !urls.contains(primary) {
+                urls.push(primary.clone());
+            }
+        }
+        for u in &self.discovery_urls {
+            if !u.is_empty() && !urls.contains(u) {
+                urls.push(u.clone());
+            }
+        }
+        urls
     }
 }

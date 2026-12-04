@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# ROTS NETWORK — SCRIPT DE INSTALACIÓN Y DESPLIEGUE EN ORACLE CLOUD
-# Soporta: Ubuntu, Debian y Oracle Linux (x86_64 y ARM Ampere)
+# ROTS NETWORK — SCRIPT DE INSTALACIÓN Y DESPLIEGUE EN DIGITALOCEAN
+# Soporta: Ubuntu y Debian (x86_64 y ARM64)
 # ==============================================================================
 
 set -euo pipefail
 
 echo "=============================================================================="
-echo "         INICIANDO INSTALACIÓN DE NODO ROTS EN ORACLE CLOUD                   "
+echo "         INICIANDO INSTALACIÓN DE NODO ROTS EN DIGITALOCEAN                   "
 echo "=============================================================================="
 
 # 1. Comprobar permisos de root
@@ -43,10 +43,9 @@ elif command -v dnf >/dev/null 2>&1; then
     dnf install -y gcc gcc-c++ make curl pkgconfig openssl-devel git iptables firewalld || true
 fi
 
-# 4. Configuración crítica de Firewall en Oracle Cloud
-echo ">> [2/6] Configurando cortafuegos local para puertos 9001 (P2P) y 8545 (RPC)..."
+# 4. Configuración crítica de Firewall (INFRA-01: Solo puerto P2P 9001 y SSH 22; RPC 8545 queda confinado a 127.0.0.1)
+echo ">> [2/6] Configurando cortafuegos local para puerto 9001 (P2P)..."
 iptables -I INPUT 6 -p tcp --dport 9001 -m state --state NEW,ESTABLISHED -j ACCEPT 2>/dev/null || true
-iptables -I INPUT 6 -p tcp --dport 8545 -m state --state NEW,ESTABLISHED -j ACCEPT 2>/dev/null || true
 
 if command -v netfilter-persistent >/dev/null 2>&1; then
     netfilter-persistent save 2>/dev/null || true
@@ -55,13 +54,11 @@ fi
 if command -v ufw >/dev/null 2>&1; then
     ufw allow 22/tcp || true
     ufw allow 9001/tcp || true
-    ufw allow 8545/tcp || true
     ufw --force enable || true
 elif command -v firewall-cmd >/dev/null 2>&1; then
     systemctl start firewalld || true
     systemctl enable firewalld || true
     firewall-cmd --permanent --add-port=9001/tcp || true
-    firewall-cmd --permanent --add-port=8545/tcp || true
     firewall-cmd --reload || true
 fi
 
@@ -100,15 +97,16 @@ fi
 
 echo ">> [4/6] Compilando rots-node en modo release nativo..."
 cd "$ROTS_SRC_DIR"
-cargo build --release --bin rots-node
+cargo build --release --locked --bin rots-node
 
 # Instalar binario en /usr/local/bin
 cp "$ROTS_SRC_DIR/target/release/rots-node" /usr/local/bin/rots-node
 chmod +x /usr/local/bin/rots-node
 echo ">> Binario instalado exitosamente en /usr/local/bin/rots-node"
 
-# 7. Crear estructura de datos del sistema
-echo ">> [5/6] Configurando directorios del servicio en /var/lib/rots..."
+# 7. Crear estructura de datos del sistema y usuario sin privilegios (INFRA-02 / INFRA-03)
+echo ">> [5/6] Configurando usuario del sistema 'rots' y directorios en /var/lib/rots..."
+id -u rots >/dev/null 2>&1 || useradd -r -s /bin/false -d /var/lib/rots rots || true
 mkdir -p /var/lib/rots/data
 mkdir -p /etc/rots
 
@@ -118,23 +116,39 @@ else
     cat << 'EOF' > /etc/rots/rots.conf
 node_id = 1
 listen = 0.0.0.0:9001
-rpc = 0.0.0.0:8545
+rpc_addr = 127.0.0.1:8545
 data_dir = /var/lib/rots/data
 validator_key = /var/lib/rots/validator_1.key
-committee_file = /var/lib/rots/committee.json
-block_time_secs = 5
+committee_file = /var/lib/rots/committee.txt
+block_time_secs = 4
 EOF
 fi
 
 cd /var/lib/rots
-if [ ! -f "/var/lib/rots/committee.json" ]; then
-    echo ">> Inicializando configuración génesis y comité local..."
-    /usr/local/bin/rots-node cluster-init 10 /var/lib/rots/cluster_init 9001
-    cp /var/lib/rots/cluster_init/committee.json /var/lib/rots/committee.json
-    cp /var/lib/rots/cluster_init/node_0/keys/validator.key /var/lib/rots/validator_1.key
+if [ ! -f "/var/lib/rots/committee.txt" ]; then
+    if [ -f "$SCRIPT_DIR/committee.txt" ]; then
+        cp "$SCRIPT_DIR/committee.txt" /var/lib/rots/committee.txt
+    elif [ "${ROTS_SINGLE_NODE_DEV:-0}" = "1" ]; then
+        echo ">> Inicializando comité local de 1 nodo (ROTS_SINGLE_NODE_DEV=1)..."
+        TMP_INIT="/var/lib/rots/cluster_init_tmp"
+        rm -rf "$TMP_INIT"
+        /usr/local/bin/rots-node cluster-init 1 "$TMP_INIT" 9001
+        cp "$TMP_INIT/committee.txt" /var/lib/rots/committee.txt
+        cp "$TMP_INIT/node1/validator.key" /var/lib/rots/validator_1.key
+        rm -rf "$TMP_INIT"
+    else
+        echo "[!] Error: Falta /var/lib/rots/committee.txt oficial de la red."
+        echo "    Copia el committee.txt oficial a /var/lib/rots/committee.txt antes de desplegar"
+        echo "    (o ejecuta con ROTS_SINGLE_NODE_DEV=1 para un nodo de pruebas aislado)."
+        exit 1
+    fi
 fi
 
-# 8. Configurar demonio Systemd
+# INFRA-03: Permisos estrictos 600 para claves privadas del validador
+chmod 600 /var/lib/rots/*.key 2>/dev/null || true
+chown -R rots:rots /var/lib/rots /etc/rots
+
+# 8. Configurar demonio Systemd ejecutado como usuario no privilegiado (INFRA-02)
 echo ">> [6/6] Configurando demonio de Systemd para ejecución 24/7..."
 cat << 'EOF' > /etc/systemd/system/rots-node.service
 [Unit]
@@ -143,7 +157,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=rots
+Group=rots
 WorkingDirectory=/var/lib/rots
 ExecStart=/usr/local/bin/rots-node start /etc/rots/rots.conf
 Restart=always

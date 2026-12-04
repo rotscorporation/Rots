@@ -43,6 +43,28 @@ impl HybridKeyPair {
         })
     }
 
+    /// Genera un par de claves híbrido de forma determinista a partir de una semilla maestra.
+    pub fn generate_from_seed(seed: &[u8]) -> Result<Self, PqcError> {
+        let mldsa_kp = MlDsa87KeyPair::generate_from_seed(seed)?;
+        let falcon_kp = Falcon1024KeyPair::generate_from_seed(seed)?;
+        let public_key = HybridPublicKey::new(
+            mldsa_kp.public_key().clone(),
+            falcon_kp.public_key().clone(),
+        );
+        let secret_key = HybridSecretKey::new(
+            mldsa_kp.secret_key().clone(),
+            falcon_kp.secret_key().clone(),
+        );
+        Ok(Self {
+            inner: Box::new(HybridKeyPairInner {
+                mldsa_kp,
+                falcon_kp,
+                public_key,
+                secret_key,
+            }),
+        })
+    }
+
     /// Retorna una referencia a la clave pública compuesta.
     #[inline]
     pub fn public_key(&self) -> &HybridPublicKey {

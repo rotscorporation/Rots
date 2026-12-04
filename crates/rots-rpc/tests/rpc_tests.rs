@@ -58,6 +58,9 @@ fn setup_test_context() -> RpcContext {
         mempool: Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default()))),
         staking_pool: Arc::new(std::sync::Mutex::new(staking_pool)),
         tx_broadcaster: None,
+        account_state: None,
+        pruning_policy: None,
+        nullifier_set: None,
     }
 }
 
@@ -98,19 +101,41 @@ fn test_json_rpc_method_get_balance() {
 fn test_http_processor_cors_preflight_and_post() {
     let ctx = setup_test_context();
 
-    // 1. Preflight CORS
+    // 1. Preflight CORS con política por defecto (estricta, sin wildcard '*')
     let options_req = "OPTIONS / HTTP/1.1\r\nHost: localhost\r\n\r\n";
     let options_resp = HttpProcessor::process_http_request(options_req, &ctx);
     assert!(options_resp.contains("200 OK"));
-    assert!(options_resp.contains("Access-Control-Allow-Origin: *"));
+    assert!(!options_resp.contains("Access-Control-Allow-Origin: *"));
 
-    // 2. Llamada POST JSON-RPC
+    // 1b. Preflight CORS con origen explícito configurado + Bearer Auth en tiempo constante
+    let cfg = rots_rpc::RpcHttpConfig {
+        auth_token: Some("secreto_rots_2026".into()),
+        cors_allowed_origin: Some("http://localhost:3000".into()),
+    };
+    let cors_resp = HttpProcessor::process_http_request_with_config(options_req, &ctx, &cfg);
+    assert!(cors_resp.contains("Access-Control-Allow-Origin: http://localhost:3000"));
+
+    // Sin token Bearer debe responder 401 Unauthorized
     let post_body = r#"{"jsonrpc":"2.0","method":"rots_getStakeInfo","params":[],"id":99}"#;
     let post_req = format!(
         "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
         post_body.len(),
         post_body
     );
+    let unauth_resp = HttpProcessor::process_http_request_with_config(&post_req, &ctx, &cfg);
+    assert!(unauth_resp.starts_with("HTTP/1.1 401 Unauthorized"));
+
+    // Con token Bearer válido responde 200 OK
+    let auth_req = format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secreto_rots_2026\r\nContent-Length: {}\r\n\r\n{}",
+        post_body.len(),
+        post_body
+    );
+    let auth_resp = HttpProcessor::process_http_request_with_config(&auth_req, &ctx, &cfg);
+    assert!(auth_resp.contains("200 OK"));
+    assert!(auth_resp.contains("total_staked"));
+
+    // 2. Llamada POST JSON-RPC sin auth configurada
     let post_resp = HttpProcessor::process_http_request(&post_req, &ctx);
     assert!(post_resp.contains("200 OK"));
     assert!(post_resp.contains("total_staked"));
@@ -312,3 +337,229 @@ fn test_tx_broadcaster_invoked_on_send_raw_transaction() {
     assert!(resp.result.is_some(), "Error en respuesta: {:?}", resp.error);
     assert_eq!(broadcasted_count.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn test_rpc_account_balance_o1() {
+    let mut ctx = setup_test_context();
+    let alice = hash512(b"alice_o1_test");
+    let alice_hex = hex_encode(alice.as_bytes());
+
+    let mut state = rots_utxo::AccountLedgerState::new();
+    state
+        .credit(
+            &alice,
+            Amount::from_tokens(250).unwrap(),
+            rots_types::BlockHeight::new(42),
+        )
+        .unwrap();
+
+    ctx.account_state = Some(Arc::new(std::sync::Mutex::new(state)));
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getAccountBalance".into(),
+        params: vec![alice_hex],
+        id: 101,
+    };
+
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    assert!(resp.result.is_some(), "Fallo en getAccountBalance: {:?}", resp.error);
+    let json = resp.result.unwrap();
+    assert!(json.contains("\"balance\":250000000000000000000"));
+    assert!(json.contains("\"nonce\":0"));
+    assert!(json.contains("\"last_updated_height\":42"));
+}
+
+#[test]
+fn test_rpc_pruning_status_31_days() {
+    let mut ctx = setup_test_context();
+    ctx.pruning_policy = Some(rots_storage::PruningPolicy::new_31_days());
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getPruningStatus".into(),
+        params: vec![],
+        id: 102,
+    };
+
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    assert!(resp.result.is_some(), "Fallo en getPruningStatus: {:?}", resp.error);
+    let json = resp.result.unwrap();
+    assert!(json.contains("\"pruning_enabled\":true"));
+    assert!(json.contains("\"retention_days\":31"));
+    assert!(json.contains("\"retention_blocks\":669600"));
+    assert!(json.contains("\"headers_permanently_preserved\":true"));
+}
+
+#[test]
+fn test_rpc_account_history_within_31_days() {
+    let ctx = setup_test_context();
+    let addr = hash512(b"allianz_wallet");
+    let addr_hex = hex_encode(addr.as_bytes());
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getAccountHistory".into(),
+        params: vec![addr_hex, "10".into()],
+        id: 103,
+    };
+
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    assert!(resp.result.is_some(), "Fallo en getAccountHistory: {:?}", resp.error);
+    let json = resp.result.unwrap();
+    assert!(json.contains("\"scan_range\":"));
+    assert!(json.contains("\"transactions\":"));
+}
+
+#[test]
+fn test_rpc_check_nullifiers_anonymous() {
+    let mut ctx = setup_test_context();
+    let mut nullifier_set = rots_utxo::NullifierSet::new();
+
+    let n_spent = rots_crypto_zk::PqcNullifier::from_bytes([99u8; 64]);
+    let n_unspent = rots_crypto_zk::PqcNullifier::from_bytes([11u8; 64]);
+
+    nullifier_set.mark_spent(n_spent).unwrap();
+    ctx.nullifier_set = Some(Arc::new(std::sync::Mutex::new(nullifier_set)));
+
+    let spent_hex = hex_encode(n_spent.as_bytes());
+    let unspent_hex = hex_encode(n_unspent.as_bytes());
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_checkNullifiers".into(),
+        params: vec![format!("[\"{}\",\"{}\"]", spent_hex, unspent_hex)],
+        id: 104,
+    };
+
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    assert!(resp.result.is_some(), "Fallo en checkNullifiers: {:?}", resp.error);
+    let json = resp.result.unwrap();
+    assert!(json.contains(&format!("\"nullifier\":\"{}\",\"spent\":true", spent_hex)));
+    assert!(json.contains(&format!("\"nullifier\":\"{}\",\"spent\":false", unspent_hex)));
+}
+
+#[test]
+fn test_audit_rpc_utf8_hex_safety_limit_zero_utxo_amount_str_and_nullifier_fallback() {
+    let ctx = setup_test_context();
+
+    // 1. Hex con caracteres UTF-8 multibyte o '+' no debe causar panic en el servidor RPC
+    let bad_utf8_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getBalance".into(),
+        params: vec!["é".repeat(64)],
+        id: 201,
+    };
+    let resp_utf8 = RpcDispatcher::dispatch(bad_utf8_req, &ctx);
+    assert!(resp_utf8.error.is_some());
+
+    let bad_plus_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getBalance".into(),
+        params: vec!["+a".repeat(64)],
+        id: 202,
+    };
+    let resp_plus = RpcDispatcher::dispatch(bad_plus_req, &ctx);
+    assert!(resp_plus.error.is_some());
+
+    // 2. rots_getLatestBlocks con limit=0 debe retornar "[]"
+    let limit_zero_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getLatestBlocks".into(),
+        params: vec!["0".into()],
+        id: 203,
+    };
+    let resp_zero = RpcDispatcher::dispatch(limit_zero_req, &ctx);
+    assert_eq!(resp_zero.result.as_deref(), Some("[]"));
+
+    // 3. rots_getUtxos debe emitir amount_str exacto para montos > Number.MAX_SAFE_INTEGER (18 decimales)
+    let addr = hash512(b"big_balance_user");
+    let big_amount = Amount::from_tokens(123).unwrap(); // 123 * 10^18 > 2^53
+    let op = rots_tx::OutPoint::new(hash512(b"big_tx"), 0);
+    ctx.utxo_set
+        .lock()
+        .unwrap()
+        .add_utxo(
+            op,
+            rots_utxo::UtxoEntry::new_regular(
+                rots_tx::TxOutput::new(big_amount, addr),
+                rots_types::BlockHeight::new(1),
+            ),
+        )
+        .unwrap();
+
+    let utxos_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getUtxos".into(),
+        params: vec![hex_encode(addr.as_bytes())],
+        id: 204,
+    };
+    let utxos_resp = RpcDispatcher::dispatch(utxos_req, &ctx);
+    let utxos_json = utxos_resp.result.expect("Resultado UTXOs");
+    assert!(utxos_json.contains("\"amount_str\":\"123000000000000000000\""));
+
+    // 4. rots_checkNullifiers con ctx.nullifier_set == None debe consultar el nullifier_set interno de utxo_set
+    let n_spent = rots_crypto_zk::PqcNullifier::from_bytes([0x77u8; 64]);
+    ctx.utxo_set
+        .lock()
+        .unwrap()
+        .nullifier_set_mut()
+        .mark_spent(n_spent)
+        .unwrap();
+    let spent_hex = hex_encode(n_spent.as_bytes());
+    let nf_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_checkNullifiers".into(),
+        params: vec![format!("[\"{}\"]", spent_hex)],
+        id: 205,
+    };
+    let nf_resp = RpcDispatcher::dispatch(nf_req, &ctx);
+    let nf_json = nf_resp.result.expect("Resultado nullifiers");
+    assert!(nf_json.contains(&format!("\"nullifier\":\"{}\",\"spent\":true", spent_hex)));
+}
+
+#[test]
+fn test_rpc_get_light_proof() {
+    use rots_consensus_types::{Block, BlockHeader, QuorumCertificate, ViewNumber};
+    use rots_crypto_hash::{Hash512, MerkleTree512};
+    use rots_tx::CoinbaseBuilder;
+    use rots_types::BlockHeight;
+
+    let ctx = setup_test_context();
+    let cb = CoinbaseBuilder::build(
+        BlockHeight::new(1),
+        Amount::from_tokens(50).unwrap(),
+        hash512(b"miner"),
+        b"light_proof_cb",
+    )
+    .unwrap();
+    let tx_id = cb.tx_id();
+    let tree = MerkleTree512::from_leaves(&[tx_id]).unwrap();
+    let header = BlockHeader {
+        parent_hash: Hash512::ZERO,
+        height: BlockHeight::new(1),
+        view: ViewNumber::new(1),
+        tx_merkle_root: tree.root(),
+        state_root: Hash512::ZERO,
+        timestamp: 1_700_000_001,
+        proposer: hash512(b"miner"),
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+    };
+    let block = Block::new(header, vec![cb]).unwrap();
+    ctx.db.lock().unwrap().put_block(&block).unwrap();
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getLightProof".into(),
+        params: vec!["1".into(), hex_encode(tx_id.as_bytes())],
+        id: 301,
+    };
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    let json = resp.result.expect("Debe devolver proof JSON");
+    assert!(json.contains("\"tx_index\":0"));
+    assert!(json.contains("\"total_leaves\":1"));
+    assert!(json.contains("\"proof_steps\":[]"));
+    assert!(json.contains(&hex_encode(tx_id.as_bytes())));
+}
+

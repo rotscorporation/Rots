@@ -1,0 +1,229 @@
+================================================================================
+PLAN MAESTRO DE IMPLEMENTACIÓN: PRESUPUESTO ECONÓMICO DE ALMACENAMIENTO
+Y ESCALABILIDAD HARDWARE EN ROTS NETWORK
+================================================================================
+Versión del Documento: 1.0.0
+Fecha: Octubre 2026
+Estado: Aprobado para Diseño y Desarrollo
+Idioma: Español (Estricto)
+================================================================================
+
+1. RESUMEN EJECUTIVO Y OBJETIVO
+--------------------------------------------------------------------------------
+El presente plan establece la arquitectura, diseño matemático e ingeniería de 
+software necesaria para fijar un presupuesto estricto de crecimiento en disco en 
+la red ROTS. 
+
+Objetivo fundamental:
+Garantizar que un operador de nodo validador con hardware de consumo estándar 
+(disco SSD NVMe de 1 TB, con un costo de mercado de $60 - $80 USD) pueda mantener 
+su nodo plenamente operativo a lo largo del tiempo sin sufrir obsolescencia de 
+hardware ni incurrir en costos crecientes de almacenamiento.
+
+Premisa económica del usuario:
+"De crecimiento estadístico de costo por GB, llevarlo a un 70%, ajustarse a eso. 
+Es decir, si compro por ejemplo un disco de 1 TB, que cada 1 año por ese mismo 
+costo me pueda comprar 1 TB".
+
+Métricas objetivo del diseño:
+- Ritmo de generación: 1 bloque cada 5 segundos (17.280 bloques/día = 6.307.200 bloques/año).
+- Límite de crecimiento con historial completo (sin poda): <= 700 GB/año (70% de 1 TB).
+- Límite de crecimiento en modo validador podado (con poda de testigos): <= 50 GB/año.
+- Durabilidad proyectada de 1 disco de 1 TB en modo validador: > 15 años.
+
+
+================================================================================
+2. FUNDAMENTO MATEMÁTICO Y ARQUITECTURA DE DATOS
+================================================================================
+
+2.1. Desglose del Bloque PQC en ROTS
+En ROTS, una transacción criptográfica post-cuántica NIST Nivel 5 (ML-DSA-87 / Dilithium5) 
+se divide físicamente en dos componentes:
+
+  A. Datos Contables Canónicos (Core Body):
+     - OutPoints gastados: 68 bytes por entrada.
+     - Salidas (Outputs): 80 bytes por salida (monto + hash de dirección).
+     - Metadatos (versión, locktime, conteos): ~16 bytes.
+     - Subtotal por transacción típica (1 entrada, 2 salidas): ~244 bytes.
+
+  B. Testigos Criptográficos (Witness Data):
+     - Clave pública ML-DSA-87: 2.592 bytes (deduplicada en entradas repetidas).
+     - Firma digital ML-DSA-87: 4.627 bytes.
+     - Subtotal por entrada: ~7.219 bytes.
+
+Conclusión física:
+El 96.7% del peso de una transacción corresponde a testigos criptográficos que 
+solo necesitan ser verificados al momento de procesar el consenso BFT. Una vez 
+finalizado el bloque (2 rondas BFT = 10 segundos), el estado UTXO resultante es 
+inmutable y está garantizado matemáticamente por la raíz de estado (state_root).
+
+2.2. Modelo de Dos Niveles de Almacenamiento
+  - Nodo de Archivo Histórico (Archive Node): Almacena 100% de bloques y firmas PQC.
+  - Nodo Validador de Consenso (Validator Node): Valida firmas PQC en tiempo real, 
+    compromete la transición UTXO en disco y descarta firmas de bloques confirmados 
+    más allá de la ventana de finalidad segura K.
+
+
+================================================================================
+3. FASES DE IMPLEMENTACIÓN DETALLADAS
+================================================================================
+
+--------------------------------------------------------------------------------
+FASE 1: POLÍTICA DE PESO DINÁMICO DE BLOQUE (TARGET VS. BURST LIMIT)
+--------------------------------------------------------------------------------
+Ubicación: 
+  - crates/rots-consensus-types/src/block.rs
+  - crates/rots-mempool/src/config.rs
+  - crates/rots-mempool/src/pool.rs
+
+Objetivos y Acciones:
+1. Establecer el Target Dinámico de Bloque:
+   - TARGET_BLOCK_WEIGHT_BYTES = 128 * 1024 (128 KB).
+   - BURST_BLOCK_WEIGHT_BYTES  = 512 * 1024 (512 KB, límite de ráfaga).
+
+2. Cálculo del Impacto Anual a Régimen de Target:
+   6.307.200 bloques/año * 128 KB = ~807 GB/año brutos (sin poda).
+   Con factor de ocupación medio del 80%: ~645 GB/año (< 70% de 1 TB).
+
+3. Mecanismo de Mercado de Comisiones Anti-Congestión (EIP-1559 adaptado a PQC):
+   - Si el bloque anterior superó el Target (peso > 128 KB), la tasa de comisión 
+     mínima por byte (base_fee_per_byte) se incrementa proporcionalmente para 
+     el siguiente bloque (fórmula matemática de control PI).
+   - Si el bloque anterior estuvo por debajo del Target (peso < 128 KB), la tasa 
+     de comisión mínima se reduce hasta el piso de 1 Allianz/byte.
+   - Esto evita que los líderes BFT llenen bloques a 512 KB constantemente salvo 
+     que exista una demanda real que pague la tarifa de saturación.
+
+
+--------------------------------------------------------------------------------
+FASE 2: ARQUITECTURA DE PODA DE TESTIGOS PQC (WITNESS PRUNING)
+--------------------------------------------------------------------------------
+Ubicación:
+  - crates/rots-storage/src/block_store.rs
+  - crates/rots-storage/src/codec.rs
+  - crates/rots-storage/src/database.rs
+
+Objetivos y Acciones:
+1. Segregación física de tablas en RocksDB:
+   - CF_HEADERS: Cabeceras canónicas + QC de consenso (~15 KB por bloque).
+   - CF_BODIES: Transacciones sin testigos (inputs con tx_id/index + outputs).
+   - CF_WITNESSES: Firmas digitales PQC (ML-DSA-87 / Falcon) indexadas por TxId.
+
+2. Motor de Poda Automática para Nodos Validadores:
+   - Parámetro configurable: PRUNING_RETENTION_BLOCKS = 2.000 bloques (~2,7 horas).
+   - HotStuff BFT finaliza bloques irreversiblemente tras 2 rondas consecutivas (10s).
+     Una ventana de retención de 2.000 bloques brinda un margen de seguridad de más 
+     de 2 horas para sincronización de pares retrasados.
+   - Al alcanzarse la altura H + 2.000, un worker en segundo plano elimina las 
+     entradas correspondientes en CF_WITNESSES para los bloques <= H.
+   - El cuerpo del bloque (CF_BODIES) y el conjunto UTXO permanecen intactos.
+
+3. Resultado en Consumo de Disco Permanente:
+   - Peso por bloque podado: ~6 KB a 8 KB.
+   - Crecimiento anual de disco en modo validador:
+     6.307.200 bloques * 8 KB = ~50,4 GB / año.
+   - Duración de un disco de 1 TB: > 15 años sin reemplazar hardware.
+
+
+--------------------------------------------------------------------------------
+FASE 3: CONTROL DE FRAGMENTACIÓN DEL ESTADO UTXO (DUST & STATE BLOAT)
+--------------------------------------------------------------------------------
+Ubicación:
+  - crates/rots-utxo/src/block_applicator.rs
+  - crates/rots-tx/src/output.rs
+  - crates/rots-mempool/src/pool.rs
+
+Objetivos y Acciones:
+1. Regla de Salida Mínima Económica (Dust Threshold):
+   - Crear una salida UTXO consume memoria RAM permanente en el índice del nodo 
+     hasta que dicha salida sea gastada.
+   - Se establece un umbral mínimo de valor por salida:
+     DUST_THRESHOLD = 50.000 Allianz.
+   - Cualquier transacción que intente crear un UTXO con un valor inferior al 
+     umbral es rechazada en la mempool y en la validación de bloque.
+
+2. Bonificación por Consolidación de Salidas:
+   - Transacciones que reducen el tamaño neto del conjunto UTXO (por ejemplo: 
+     gastan 5 UTXOs previos y generan solo 1 o 2 nuevas salidas) reciben un 
+     descuento en la comisión de bloque (Consolidation Fee Rebate).
+   - Incentiva a las billeteras y exchanges a fusionar sus monedas, desinflando 
+     el tamaño del estado activo en memoria RAM.
+
+
+--------------------------------------------------------------------------------
+FASE 4: MODOS DE OPERACIÓN EN EL NODO Y CONFIGURACIÓN
+--------------------------------------------------------------------------------
+Ubicación:
+  - crates/rots-node/src/cluster/config_loader.rs
+  - crates/rots-node/src/cluster/server_daemon.rs
+  - distribuible/rots.conf
+
+Objetivos y Acciones:
+1. Agregar directiva en archivo de configuración (rots.conf):
+   ```
+   # Modo de almacenamiento:
+   # "validator" -> Aplica poda automática de firmas históricas (consumo: ~50 GB/año).
+   # "archive"   -> Almacena bloques y firmas completas históricas (consumo: ~600 GB/año).
+   storage_mode = "validator"
+
+   # Alturas de retención antes de poda (por defecto 2000 bloques):
+   pruning_retention_blocks = 2000
+   ```
+
+2. Integración en el arranque del daemon:
+   - Si `storage_mode = "validator"`, inicializa la tarea asíncrona periódica de poda 
+     cada 100 bloques procesados.
+
+
+--------------------------------------------------------------------------------
+FASE 5: BATERÍA DE PRUEBAS, BENCHMARKS Y VERIFICACIÓN
+--------------------------------------------------------------------------------
+Ubicación:
+  - crates/rots-storage/tests/pruning_tests.rs
+  - crates/rots-node/tests/storage_budget_tests.rs
+
+Objetivos y Acciones:
+1. Prueba de Integridad Criptográfica Post-Poda:
+   - Validar que un nodo podado pueda seguir verificando bloques nuevos, calculando 
+     la raíz de estado UTXO (state_root) y participando en el quórum BFT sin errores.
+2. Prueba de Liberación Física de Disco:
+   - Simulación de generación de 5.000 bloques continuos con carga PQC.
+   - Verificación de que RocksDB ejecuta compactaciones y recupera espacio en disco 
+     manteniendo la cota estricta de crecimiento.
+3. Verificación de Compatibilidad RPC:
+   - Asegurar que `rots_getBlockByHeight` informe adecuadamente si los testigos 
+     están disponibles o si han sido podados, devolviendo la cabecera canónica y 
+     el estado en ambos casos.
+
+
+================================================================================
+4. MATRIZ DE RIESGOS Y MITIGACIONES
+================================================================================
+
+Riesgo 1: Pérdida de capacidad para sincronizar nodos nuevos desde cero (Initial Block Download).
+Mitigación: Los nodos nuevos pueden sincronizarse mediante "Fast Sync" descargando 
+un snapshot autenticado del conjunto UTXO firmado por el comité BFT supermayoritario, 
+o sincronizarse de manera completa consultando a nodos con perfil `storage_mode = "archive"`.
+
+Riesgo 2: Fragmentación de memoria por llamadas frecuentes a la poda.
+Mitigación: La eliminación en RocksDB se ejecuta en lotes atómicos (WriteBatch) 
+únicamente cada 100 bloques, ejecutando un `compact_range` programado en horas de baja carga.
+
+Riesgo 3: Ataque de spam inflando el tamaño del bloque hasta 512 KB de forma continua.
+Mitigación: El mecanismo adaptativo tipo EIP-1559 encarece el costo de transacción 
+de forma exponencial tras pocos bloques consecutivos de congestión, haciendo 
+económicamente inviable sostener el ataque.
+
+
+================================================================================
+5. CRONOGRAMA DE EJECUCIÓN TÉCNICA
+================================================================================
+- Hito 1: Parámetros de Target de Bloque (128 KB) y Mercado de Comisiones en `rots-mempool`.
+- Hito 2: Separación de Column Families (Headers, Bodies, Witnesses) en `rots-storage`.
+- Hito 3: Tarea de Poda Automática de Testigos en `rots-storage` y `rots-node`.
+- Hito 4: Reglas anti-dust y bonificación por consolidación en `rots-utxo`.
+- Hito 5: Pruebas integrales de simulación de disco y actualización de documentación.
+
+================================================================================
+Fin del Plan de Implementación
+================================================================================

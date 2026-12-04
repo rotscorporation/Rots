@@ -1,5 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
+cd /d "%~dp0"
 title ROTS Network — Nodo Validador y Minado
 echo ==============================================================================
 echo        ROTS NETWORK — NODO VALIDADOR Y MINADO EN TIEMPO REAL
@@ -47,6 +48,14 @@ if defined TOR_EXE (
 
 :tor_ready
 echo.
+REM 2. Verificación de identidad criptográfica única del validador
+if not exist "validator.key" (
+    echo [*] No se detecto clave previa en validator.key.
+    echo [*] Generando clave criptografica post-cuantica UNICA (ML-DSA-87) para este operador...
+) else (
+    echo [OK] Clave de validador unica existente detectada en validator.key.
+)
+echo.
 echo ==============================================================================
 echo BILLETERA DE RECOMPENSAS DE MINADO (COINBASE)
 echo ==============================================================================
@@ -55,26 +64,34 @@ echo   • Presiona ENTER directamente para usar la Billetera del Nodo Validador
 echo   • O pega la direccion de tu billetera (Hash512 de 128 caracteres).
 echo.
 set "CUSTOM_REWARD="
-set /p CUSTOM_REWARD="Ingresa direccion de destino [ENTER = Validador]: "
+set /p "CUSTOM_REWARD=Ingresa direccion de destino [ENTER = Validador]: "
 
 if not "!CUSTOM_REWARD!"=="" (
+    echo(!CUSTOM_REWARD!| findstr /r /c:"^[0-9a-fA-F][0-9a-fA-F]*$" >nul
+    if errorlevel 1 (
+        echo [!] Error: La direccion debe contener solo caracteres hexadecimales validos.
+        pause
+        exit /b 1
+    )
     echo [OK] Recompensas de minado dirigidas a: !CUSTOM_REWARD!
-    set "START_ARGS=rots.conf !CUSTOM_REWARD!"
 ) else (
     echo [OK] Recompensas de minado dirigidas a la Billetera del Nodo Validador.
-    set "START_ARGS=rots.conf"
 )
 
 echo.
 echo Iniciando demonio de validacion HotStuff BFT...
 echo   • Criptografia: ML-DSA-87 + Falcon-1024 (NIST Nivel 5)
-echo   • Tiempo de Bloque: 5 segundos
+echo   • Tiempo de Bloque: 4 segundos (Canónico ROTS)
 echo   • RPC JSON-RPC: http://127.0.0.1:8545
 echo   • Puerto Consenso P2P: 0.0.0.0:9001
 echo.
 echo ==============================================================================
 echo.
 
-rots-node.exe start !START_ARGS!
+if not "!CUSTOM_REWARD!"=="" (
+    "%~dp0rots-node.exe" start "rots.conf" "!CUSTOM_REWARD!"
+) else (
+    "%~dp0rots-node.exe" start "rots.conf"
+)
 
 pause

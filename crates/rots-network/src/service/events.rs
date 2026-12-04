@@ -1,8 +1,12 @@
 //! Definición de eventos y comandos de la red P2P.
 
 use std::net::SocketAddr;
-use rots_consensus_types::{Block, QuorumCertificate, Vote};
-use rots_mempool::InclusionList;
+use rots_consensus_types::{
+    Block, BlockHeader, QuorumCertificate, TimeoutCertificate, TimeoutVote, Vote,
+};
+use rots_crypto_hash::Hash512;
+use rots_crypto_threshold::decryption::DecryptionShare;
+use rots_mempool::{EncryptedMempoolEntry, InclusionList, SignedInclusionList};
 use rots_tx::Transaction;
 use rots_types::BlockHeight;
 
@@ -45,6 +49,22 @@ pub enum NetworkEvent {
         cr_list: InclusionList,
         from: SocketAddr,
     },
+    /// Lista de inclusión firmada criptográficamente por un validador del comité.
+    SignedCrListReceived {
+        signed_cr_list: SignedInclusionList,
+        from: SocketAddr,
+    },
+    /// Transacción cifrada por umbral recibida vía gossip para la mempool a ciegas.
+    EncryptedTxReceived {
+        entry: Box<EncryptedMempoolEntry>,
+        from: SocketAddr,
+    },
+    /// Cuota parcial de descifrado por umbral recibida vía gossip.
+    DecryptionShareReceived {
+        blind_id: Hash512,
+        share: DecryptionShare,
+        from: SocketAddr,
+    },
     /// Petición de bloques solicitada por un peer en proceso de sincronización.
     GetBlocksRequested {
         start_height: BlockHeight,
@@ -56,6 +76,59 @@ pub enum NetworkEvent {
         blocks: Vec<Block>,
         from: SocketAddr,
     },
+    /// Desafío criptográfico recibido desde un peer para autenticación mutua vinculada al transcript ML-KEM.
+    ChallengeReceived {
+        nonce: Vec<u8>,
+        session_transcript: [u8; 64],
+        from: SocketAddr,
+    },
+    /// Propuesta de bloque compacto recibida vía gossip.
+    CompactBlockReceived {
+        header: Box<BlockHeader>,
+        coinbase: Box<Transaction>,
+        short_tx_ids: Vec<[u8; 16]>,
+        from: SocketAddr,
+    },
+    /// Solicitud de transacciones faltantes de un bloque compacto.
+    GetBlockTxsRequested {
+        block_hash: Hash512,
+        missing_indices: Vec<u32>,
+        from: SocketAddr,
+    },
+    /// Transacciones faltantes recibidas para completar un bloque compacto.
+    BlockTxsReceived {
+        block_hash: Hash512,
+        transactions: Vec<(u32, Transaction)>,
+        from: SocketAddr,
+    },
+    /// Lista de endpoints descubiertos vía PEX nativo.
+    PeersDiscovered {
+        peers: Vec<String>,
+        from: SocketAddr,
+    },
+    /// Voto de expiración de vista recibido vía gossip.
+    TimeoutVoteReceived {
+        timeout_vote: TimeoutVote,
+        from: SocketAddr,
+    },
+    /// Certificado de expiración de vista recibido vía gossip.
+    TimeoutCertReceived {
+        timeout_cert: TimeoutCertificate,
+        from: SocketAddr,
+    },
+    /// Un peer solicita el snapshot del estado UTXO para State Sync.
+    StateSnapshotRequested {
+        from: SocketAddr,
+    },
+    /// Snapshot de estado UTXO recibido de un peer, acompañado opcionalmente por su cabecera y QC BFT.
+    StateSnapshotReceived {
+        height: BlockHeight,
+        state_root: Hash512,
+        snapshot_bytes: Vec<u8>,
+        header: Option<Box<BlockHeader>>,
+        quorum_cert: Option<QuorumCertificate>,
+        from: SocketAddr,
+    },
 }
 
 /// Comandos enviados desde los módulos locales del nodo hacia el subsistema de red.
@@ -65,12 +138,33 @@ pub enum NetworkCommand {
     BroadcastTx(Transaction),
     /// Transmite una propuesta de bloque local a todos los peers activos.
     BroadcastBlock(Box<Block>),
+    /// Transmite un bloque compacto (header + coinbase + IDs cortos) a todos los peers activos.
+    BroadcastCompactBlock {
+        header: Box<BlockHeader>,
+        coinbase: Box<Transaction>,
+        short_tx_ids: Vec<[u8; 16]>,
+    },
+    /// Registra un endpoint propio o conocido para compartir vía PEX.
+    RegisterKnownEndpoint(String),
     /// Transmite un voto BFT local a todos los peers activos.
     BroadcastVote(Vote),
     /// Transmite un Quorum Certificate local a todos los peers activos.
     BroadcastQc(QuorumCertificate),
     /// Transmite una lista de inclusión (crList) local a todos los peers activos.
     BroadcastCrList(InclusionList),
+    /// Transmite una lista de inclusión firmada por el validador local.
+    BroadcastSignedCrList(SignedInclusionList),
+    /// Transmite una transacción cifrada por umbral a la mempool a ciegas de los peers.
+    BroadcastEncryptedTx(Box<EncryptedMempoolEntry>),
+    /// Transmite una cuota parcial de descifrado por umbral para una transacción cifrada.
+    BroadcastDecryptionShare {
+        blind_id: Hash512,
+        share: DecryptionShare,
+    },
+    /// Transmite un voto de expiración de vista (TimeoutVote) a todos los peers.
+    BroadcastTimeoutVote(TimeoutVote),
+    /// Transmite un certificado de expiración de vista (TimeoutCertificate) a todos los peers.
+    BroadcastTimeoutCert(TimeoutCertificate),
     /// Envía un mensaje directo a un peer específico.
     SendDirect {
         to: SocketAddr,
@@ -93,4 +187,6 @@ pub enum NetworkCommand {
         addr: SocketAddr,
         reason: String,
     },
+    /// Actualiza la altura local máxima conocida para anunciar en handshakes P2P.
+    UpdateLocalHeight(BlockHeight),
 }

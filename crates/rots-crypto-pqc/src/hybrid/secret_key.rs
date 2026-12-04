@@ -1,6 +1,7 @@
 //! Clave privada dual híbrida (ML-DSA-87 + Falcon-1024).
 
 use std::borrow::Cow;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::PqcError;
 use crate::falcon::Falcon1024SecretKey;
@@ -27,13 +28,41 @@ impl HybridSecretKey {
         }
     }
 
-    /// Retorna los bytes serializados de la clave privada híbrida generados bajo demanda.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(self.mldsa_sk.as_bytes().len() + self.falcon_sk.as_bytes().len());
+    /// Deserializa la clave privada híbrida a partir de una secuencia de bytes
+    /// envolviendo las claves intermedias en `Zeroizing` para evitar que queden claves
+    /// privadas militares en memoria no inicializada.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PqcError> {
+        let expected_len = MlDsa87SecretKey::BYTE_SIZE + Falcon1024SecretKey::BYTE_SIZE;
+        if bytes.len() != expected_len {
+            return Err(PqcError::InvalidSecretKeyLength {
+                expected: expected_len,
+                found: bytes.len(),
+            });
+        }
+
+        let mldsa_intermediate = Zeroizing::new(bytes[..MlDsa87SecretKey::BYTE_SIZE].to_vec());
+        let mldsa_sk = MlDsa87SecretKey::try_from_slice(&mldsa_intermediate)?;
+
+        let falcon_intermediate = Zeroizing::new(bytes[MlDsa87SecretKey::BYTE_SIZE..].to_vec());
+        let falcon_sk = Falcon1024SecretKey::try_from_slice(&falcon_intermediate)?;
+
+        Ok(Self::new(mldsa_sk, falcon_sk))
+    }
+
+    /// Retorna los bytes serializados de la clave privada híbrida envueltos en `Zeroizing`
+    /// para asegurar la limpieza automática de la memoria cuando se descarte.
+    pub fn to_zeroizing_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(
+            Vec::with_capacity(self.mldsa_sk.as_bytes().len() + self.falcon_sk.as_bytes().len()),
+        );
         out.extend_from_slice(self.mldsa_sk.as_bytes().as_ref());
         out.extend_from_slice(self.falcon_sk.as_bytes().as_ref());
         out
+    }
+
+    /// Retorna los bytes serializados de la clave privada híbrida generados bajo demanda.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.to_zeroizing_bytes().to_vec()
     }
 }
 
@@ -48,5 +77,18 @@ impl PqcSecretKey for HybridSecretKey {
         let falcon_sig = self.falcon_sk.sign_message(message)?;
         let hybrid_sig = crate::hybrid::HybridPqcSignature::new(mldsa_sig, falcon_sig);
         Ok(hybrid_sig.to_bytes())
+    }
+}
+
+impl Zeroize for HybridSecretKey {
+    fn zeroize(&mut self) {
+        self.mldsa_sk.zeroize();
+        self.falcon_sk.zeroize();
+    }
+}
+
+impl Drop for HybridSecretKey {
+    fn drop(&mut self) {
+        self.zeroize();
     }
 }

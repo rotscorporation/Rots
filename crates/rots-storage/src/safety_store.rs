@@ -73,10 +73,14 @@ impl SafetyStore {
                 .try_into()
                 .map_err(|e: std::array::TryFromSliceError| StorageError::SerializationError(e.to_string()))?,
         );
-        let last_voted_view = if has_view == 1 {
-            Some(ViewNumber::new(view_val))
-        } else {
-            None
+        let last_voted_view = match has_view {
+            0 => None,
+            1 => Some(ViewNumber::new(view_val)),
+            other => {
+                return Err(StorageError::SerializationError(format!(
+                    "Tag de vista inválido ({other}) en SafetyState"
+                )));
+            }
         };
 
         let qc_len = u32::from_le_bytes(
@@ -84,13 +88,16 @@ impl SafetyStore {
                 .try_into()
                 .map_err(|e: std::array::TryFromSliceError| StorageError::SerializationError(e.to_string()))?,
         ) as usize;
-        if raw.len() < 13 + qc_len {
+        let qc_end = 13usize
+            .checked_add(qc_len)
+            .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de QC en SafetyState".into()))?;
+        if raw.len() < qc_end {
             return Err(StorageError::SerializationError(
                 "QC truncado en el archivo de SafetyState".into(),
             ));
         }
 
-        let locked_qc = StorageCodec::decode_qc(&raw[13..13 + qc_len])?;
+        let locked_qc = StorageCodec::decode_qc(&raw[13..qc_end])?;
 
         Ok(Some(SafetyState {
             last_voted_view,

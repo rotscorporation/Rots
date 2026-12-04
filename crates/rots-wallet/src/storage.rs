@@ -11,10 +11,10 @@ pub struct WalletStore;
 
 impl WalletStore {
     /// Guarda un archivo de keystore en disco de forma atómica y segura contra caídas de energía,
-    /// incluyendo suma de verificación BLAKE3-512 mediante rots-storage.
+    /// con permisos restringidos (`0600` en Unix) y suma de verificación BLAKE3-512.
     pub fn save(path: &Path, keystore: &KeystoreFile) -> Result<(), WalletError> {
         let data = keystore.to_bytes();
-        AtomicFile::write_with_checksum(path, &data).map_err(WalletError::from)
+        AtomicFile::write_with_checksum_restricted(path, &data).map_err(WalletError::from)
     }
 
     /// Carga un archivo de keystore desde disco validando rigurosamente su suma de verificación BLAKE3-512 y estructura.

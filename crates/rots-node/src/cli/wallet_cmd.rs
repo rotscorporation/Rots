@@ -5,6 +5,7 @@ use std::path::Path;
 use rand_core::OsRng;
 
 use rots_wallet::keystore::KeystoreFile;
+use rots_wallet::mnemonic::MnemonicPhrase;
 use rots_wallet::scheme::PqcScheme;
 use rots_wallet::storage::WalletStore;
 
@@ -18,6 +19,9 @@ impl WalletCmd {
             "create" => {
                 Self::create_wallet(path, scheme_str, password_opt);
             }
+            "restore" => {
+                Self::restore_wallet(path, scheme_str, password_opt);
+            }
             "show" => {
                 Self::show_wallet(path, password_opt);
             }
@@ -26,7 +30,7 @@ impl WalletCmd {
             }
             _ => {
                 println!("Acción de billetera no reconocida: {}", action);
-                println!("Uso: rots-node wallet <create|show|export> [RUTA] [ESQUEMA] [PASSWORD]");
+                println!("Uso: rots-node wallet <create|restore|show|export> [RUTA] [ESQUEMA] [PASSWORD]");
             }
         }
     }
@@ -57,9 +61,10 @@ impl WalletCmd {
             _ => PqcScheme::Hybrid,
         };
 
-        println!("\n>> Generando identidad matemática post-cuántica...");
+        println!("\n>> Generando identidad matemática post-cuántica determinista...");
         let mut rng = OsRng;
-        let (keystore, _unlocked) = match KeystoreFile::create(scheme, &password, &mut rng) {
+        let mnemonic = MnemonicPhrase::generate(&mut rng);
+        let (keystore, _unlocked) = match KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng) {
             Ok(res) => res,
             Err(e) => {
                 println!("Error al crear billetera: {}", e);
@@ -79,10 +84,67 @@ impl WalletCmd {
         println!("  • Archivo Keystore:       {}", path.display());
         println!("  • Cifrado Local:          Argon2id (64 MiB RAM, 3 iter) + BLAKE3-XOF Keyed MAC");
         println!("--------------------------------------------------------------------------------");
+        println!("FRASE SEMILLA DE RECUPERACIÓN (33 PALABRAS — ANÓTALA EN PAPEL):");
+        println!("  {}", mnemonic.as_phrase());
+        println!("--------------------------------------------------------------------------------");
         println!("IMPORTANTE:");
-        println!("Tu clave privada ha sido cifrada en disco con tu contraseña personal.");
-        println!("Sin tu contraseña es MATEMÁTICAMENTE IMPOSIBLE descifrar o gastar tus monedas.");
-        println!("Guarda tu contraseña en un lugar seguro.");
+        println!("Con estas 33 palabras puedes restaurar tu dirección y claves en cualquier equipo");
+        println!("usando: rots-node wallet restore {} {} <PASSWORD>", path.display(), scheme_str);
+        println!("--------------------------------------------------------------------------------");
+    }
+
+    fn restore_wallet(path: &Path, scheme_str: &str, password_opt: Option<String>) {
+        println!("[Rots] Restauración de Billetera desde Frase Semilla (33 palabras)");
+        println!("--------------------------------------------------------------------------------");
+
+        if WalletStore::exists(path) {
+            println!("Error: Ya existe un archivo de billetera en: {}", path.display());
+            return;
+        }
+
+        let phrase_input = Self::prompt_password("Ingresa las 33 palabras de recuperación separadas por espacios: ");
+        let mnemonic = match MnemonicPhrase::from_phrase(&phrase_input) {
+            Ok(m) => m,
+            Err(e) => {
+                println!("Error en frase semilla: {}", e);
+                return;
+            }
+        };
+
+        let password = match password_opt {
+            Some(p) => p,
+            None => Self::prompt_password("Ingresa la nueva contraseña local para cifrar la billetera: "),
+        };
+
+        if password.trim().len() < 4 {
+            println!("Error: La contraseña debe tener al menos 4 caracteres.");
+            return;
+        }
+
+        let scheme = match scheme_str.to_lowercase().as_str() {
+            "falcon" => PqcScheme::Falcon1024,
+            "mldsa" => PqcScheme::MlDsa87,
+            _ => PqcScheme::Hybrid,
+        };
+
+        let mut rng = OsRng;
+        let (keystore, _unlocked) = match KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng) {
+            Ok(res) => res,
+            Err(e) => {
+                println!("Error al restaurar billetera: {}", e);
+                return;
+            }
+        };
+
+        if let Err(e) = WalletStore::save(path, &keystore) {
+            println!("Error al guardar billetera restaurada: {}", e);
+            return;
+        }
+
+        println!("¡Billetera restaurada con éxito!");
+        println!("  • Dirección Pública Rots: {}", keystore.address());
+        println!("  • Algoritmo de Firma:     {}", scheme.name());
+        println!("  • Archivo Keystore:       {}", path.display());
         println!("--------------------------------------------------------------------------------");
     }
 

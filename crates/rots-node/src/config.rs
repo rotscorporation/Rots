@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use rots_monetary::constants::TOTAL_BLOCKS_CANONICAL;
 use rots_types::BlockHeight;
 
 /// Puerto por defecto para el protocolo de red P2P (8333).
@@ -64,7 +65,7 @@ impl Default for NodeConfig {
             p2p_port: DEFAULT_P2P_PORT,
             rpc_port: DEFAULT_RPC_PORT,
             max_peers: DEFAULT_MAX_PEERS,
-            total_emission_blocks: BlockHeight::new(382_665_600), // ~24 años a 2 seg/bloque
+            total_emission_blocks: BlockHeight::new(TOTAL_BLOCKS_CANONICAL), // 8.700 días a 4s/bloque (whitepaper canónico)
         }
     }
 }

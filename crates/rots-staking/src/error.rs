@@ -35,6 +35,19 @@ pub enum StakingError {
     },
     /// Desbordamiento aritmético en el cálculo o acumulación de stake.
     ArithmeticOverflow,
+    /// Error en la construcción o validación de un comité de validadores.
+    InvalidCommittee(String),
+    /// Entropía de faro insuficiente o inválida para la elección de época.
+    InvalidBeaconEntropy(String),
+    /// Delegación no encontrada para el par (delegador, validador).
+    DelegationNotFound {
+        delegator: Hash512,
+        validator_id: Hash512,
+    },
+    /// Tasa de comisión fuera del rango permitido [0, 10_000] bps.
+    InvalidCommissionRate(u16),
+    /// Monto inválido (cero o superior al balance disponible).
+    InvalidAmount,
 }
 
 impl fmt::Display for StakingError {
@@ -60,6 +73,17 @@ impl fmt::Display for StakingError {
                 active, minimum_required
             ),
             Self::ArithmeticOverflow => write!(f, "Desbordamiento aritmético en operación de stake"),
+            Self::InvalidCommittee(msg) => write!(f, "Comité de validadores inválido: {}", msg),
+            Self::InvalidBeaconEntropy(msg) => write!(f, "Entropía de faro inválida: {}", msg),
+            Self::DelegationNotFound { delegator, validator_id } => write!(
+                f,
+                "Delegación no encontrada del delegador {} hacia el validador {}",
+                delegator, validator_id
+            ),
+            Self::InvalidCommissionRate(bps) => {
+                write!(f, "Tasa de comisión inválida: {} bps (máximo 10000)", bps)
+            }
+            Self::InvalidAmount => write!(f, "Monto de staking o delegación inválido"),
         }
     }
 }

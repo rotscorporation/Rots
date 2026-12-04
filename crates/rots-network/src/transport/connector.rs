@@ -1,6 +1,7 @@
 //! Conector de red P2P con soporte para IP directa, resolución DNS y circuitos Tor Onion v3 (SOCKS5).
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -8,6 +9,8 @@ use crate::error::NetworkError;
 
 pub const DEFAULT_TOR_SOCKS_PROXY: &str = "127.0.0.1:9050";
 pub const TOR_BROWSER_SOCKS_PROXY: &str = "127.0.0.1:9150";
+pub const TOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
+pub const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Conector universal para nodos pares en la red P2P de ROTS.
 pub struct PeerConnector;
@@ -16,28 +19,71 @@ impl PeerConnector {
     /// Conecta con un endpoint remoto que puede ser una IP:puerto ("192.168.1.1:9001"),
     /// un nombre de dominio ("nodo.rots.net:9001") o un servicio oculto Tor v3 ("xyz...onion:9001").
     pub async fn connect(endpoint: &str) -> Result<(TcpStream, SocketAddr), NetworkError> {
+        Self::connect_with_policy(endpoint, false).await
+    }
+
+    /// Conecta con un endpoint aplicando la política `tor_only` (anti-fuga de IP).
+    /// Si `tor_only` es `true`, rechaza cualquier endpoint que no sea `.onion` antes de realizar DNS o TCP directo.
+    pub async fn connect_with_policy(
+        endpoint: &str,
+        tor_only: bool,
+    ) -> Result<(TcpStream, SocketAddr), NetworkError> {
         let (host, port, is_onion) = Self::parse_endpoint(endpoint)?;
+
+        if tor_only && !is_onion {
+            return Err(NetworkError::ConnectionFailed(format!(
+                "Modo tor_only activo: endpoint no-.onion rechazado ({endpoint}) para evitar fuga de IP"
+            )));
+        }
 
         if is_onion {
             let proxy_addr = Self::detect_tor_proxy().await?;
-            let stream = Self::connect_socks5(proxy_addr, &host, port).await?;
+            let stream = tokio::time::timeout(
+                TOR_CONNECT_TIMEOUT,
+                Self::connect_socks5(proxy_addr, &host, port),
+            )
+            .await
+            .map_err(|_| {
+                NetworkError::ConnectionFailed(format!(
+                    "Timeout conectando por circuito Tor a {}:{}",
+                    host, port
+                ))
+            })??;
             let virtual_addr = Self::derive_virtual_addr(&host, port);
             Ok((stream, virtual_addr))
         } else {
             // Intentar parsear directo como SocketAddr
             if let Ok(addr) = format!("{}:{}", host, port).parse::<SocketAddr>() {
-                let stream = TcpStream::connect(addr)
+                let stream = tokio::time::timeout(DIRECT_CONNECT_TIMEOUT, TcpStream::connect(addr))
                     .await
+                    .map_err(|_| NetworkError::ConnectionFailed(format!("Timeout conectando a {addr}")))?
                     .map_err(|e| NetworkError::ConnectionFailed(e.to_string()))?;
                 Ok((stream, addr))
             } else {
-                // Resolución DNS para hostnames
+                // Resolución DNS para hostnames con filtro anti-SSRF sobre IPs resueltas
                 let lookup = tokio::net::lookup_host(format!("{}:{}", host, port))
                     .await
                     .map_err(|e| NetworkError::ConnectionFailed(format!("Error DNS en {}: {}", host, e)))?;
 
                 for addr in lookup {
-                    if let Ok(stream) = TcpStream::connect(addr).await {
+                    let is_private_or_local = match addr.ip() {
+                        IpAddr::V4(v4) => {
+                            v4.is_loopback()
+                                || v4.is_private()
+                                || v4.is_link_local()
+                                || v4.is_unspecified()
+                                || v4.is_multicast()
+                        }
+                        IpAddr::V6(v6) => {
+                            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
+                        }
+                    };
+                    if is_private_or_local {
+                        continue;
+                    }
+                    if let Ok(Ok(stream)) =
+                        tokio::time::timeout(DIRECT_CONNECT_TIMEOUT, TcpStream::connect(addr)).await
+                    {
                         return Ok((stream, addr));
                     }
                 }
@@ -57,9 +103,24 @@ impl PeerConnector {
             .trim_start_matches("p2p://")
             .trim_end_matches('/');
 
-        let is_onion = clean.contains(".onion");
-
-        let (host, port) = if let Some((h, p)) = clean.rsplit_once(':') {
+        let (host, port) = if clean.starts_with('[') {
+            if let Some(bracket_end) = clean.find(']') {
+                let h = clean[..=bracket_end].to_string();
+                let rest = &clean[bracket_end + 1..];
+                if let Some(p_str) = rest.strip_prefix(':') {
+                    let port_num = p_str
+                        .parse::<u16>()
+                        .map_err(|e| NetworkError::InvalidAddress(format!("Puerto inválido '{}': {}", p_str, e)))?;
+                    (h, port_num)
+                } else if rest.is_empty() {
+                    (h, 9001)
+                } else {
+                    return Err(NetworkError::InvalidAddress(format!("Endpoint IPv6 inválido '{}'", clean)));
+                }
+            } else {
+                return Err(NetworkError::InvalidAddress(format!("Corchete IPv6 sin cerrar '{}'", clean)));
+            }
+        } else if let Some((h, p)) = clean.rsplit_once(':') {
             let port_num = p
                 .parse::<u16>()
                 .map_err(|e| NetworkError::InvalidAddress(format!("Puerto inválido '{}': {}", p, e)))?;
@@ -72,26 +133,44 @@ impl PeerConnector {
             return Err(NetworkError::InvalidAddress("Host de peer vacío".into()));
         }
 
+        let host_lower = host.to_ascii_lowercase();
+        let is_onion = if let Some(label) = host_lower.strip_suffix(".onion") {
+            if label.len() != 56 || !label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7')) {
+                return Err(NetworkError::InvalidAddress(format!(
+                    "Dirección .onion v3 inválida (debe tener 56 caracteres base32): '{host}'"
+                )));
+            }
+            true
+        } else {
+            if host_lower.contains(".onion") {
+                return Err(NetworkError::InvalidAddress(format!(
+                    "Hostname con sufijo .onion falsificado rechazado: '{host}'"
+                )));
+            }
+            false
+        };
+
         Ok((host, port, is_onion))
     }
 
-    /// Deriva un SocketAddr virtual determinista para peers Onion dentro del rango privado 127.128.0.0/16.
-    /// Esto permite a PeerBook y las tablas de enrutamiento registrar el peer de forma unívoca en memoria.
+    /// Deriva un SocketAddr virtual determinista para peers Onion dentro del bloque `127.128.0.0/10`
+    /// usando BLAKE3-512 (~4 millones de direcciones sin colisiones FNV-1a).
     pub fn derive_virtual_addr(onion_host: &str, port: u16) -> SocketAddr {
-        let mut hasher_state = 0x811c9dc5u32; // FNV-1a simple y determinista
-        for b in onion_host.as_bytes() {
-            hasher_state ^= *b as u32;
-            hasher_state = hasher_state.wrapping_mul(0x01000193);
-        }
+        let digest = rots_crypto_hash::hash512_with_domain(
+            b"ROTS-ONION-VIRTUAL-ADDR-V2",
+            onion_host.to_ascii_lowercase().as_bytes(),
+        );
+        let b = digest.as_bytes();
+        // 127.(128..=191).b1.(b2 | 1) => 64 * 256 * 128 = 2.097.152 direcciones distintas
+        let octet2 = 128u8 + (b[0] & 0x3F);
+        let octet3 = b[1];
+        let octet4 = (b[2] & 0xFE) | 1;
 
-        let octet3 = ((hasher_state >> 8) & 0xFF) as u8;
-        let octet4 = ((hasher_state) & 0xFE) as u8 | 1; // Asegurar que sea >= 1
-
-        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 128, octet3, octet4)), port)
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, octet2, octet3, octet4)), port)
     }
 
     /// Detecta el proxy SOCKS5 local disponible para Tor.
-    async fn detect_tor_proxy() -> Result<SocketAddr, NetworkError> {
+    pub async fn detect_tor_proxy() -> Result<SocketAddr, NetworkError> {
         if let Ok(env_proxy) = std::env::var("TOR_PROXY") {
             if let Ok(addr) = env_proxy.parse::<SocketAddr>() {
                 return Ok(addr);
@@ -115,8 +194,8 @@ impl PeerConnector {
         ))
     }
 
-    /// Conexión SOCKS5 RFC 1928 pura sobre Tokio TCP para enrutar hacia dominios .onion.
-    async fn connect_socks5(
+    /// Conexión SOCKS5 RFC 1928 pura sobre Tokio TCP para enrutar hacia dominios .onion o proxies Tor.
+    pub async fn connect_socks5(
         proxy_addr: SocketAddr,
         target_host: &str,
         target_port: u16,
@@ -171,23 +250,39 @@ impl PeerConnector {
             )));
         }
 
-        // Consumir dirección y puerto devueltos por el proxy
+        // Consumir dirección y puerto devueltos por el proxy propagando errores de lectura
         match resp_header[3] {
             0x01 => {
                 let mut buf = [0u8; 4 + 2];
-                let _ = stream.read_exact(&mut buf).await;
+                stream
+                    .read_exact(&mut buf)
+                    .await
+                    .map_err(|e| NetworkError::ConnectionFailed(format!("Fallo leyendo BND.ADDR IPv4 SOCKS5: {e}")))?;
             }
             0x03 => {
                 let mut len_buf = [0u8; 1];
-                let _ = stream.read_exact(&mut len_buf).await;
+                stream
+                    .read_exact(&mut len_buf)
+                    .await
+                    .map_err(|e| NetworkError::ConnectionFailed(format!("Fallo leyendo longitud BND.ADDR SOCKS5: {e}")))?;
                 let mut domain_buf = vec![0u8; len_buf[0] as usize + 2];
-                let _ = stream.read_exact(&mut domain_buf).await;
+                stream
+                    .read_exact(&mut domain_buf)
+                    .await
+                    .map_err(|e| NetworkError::ConnectionFailed(format!("Fallo leyendo BND.ADDR dominio SOCKS5: {e}")))?;
             }
             0x04 => {
                 let mut buf = [0u8; 16 + 2];
-                let _ = stream.read_exact(&mut buf).await;
+                stream
+                    .read_exact(&mut buf)
+                    .await
+                    .map_err(|e| NetworkError::ConnectionFailed(format!("Fallo leyendo BND.ADDR IPv6 SOCKS5: {e}")))?;
             }
-            _ => {}
+            other => {
+                return Err(NetworkError::ConnectionFailed(format!(
+                    "Tipo de dirección BND.ADDR SOCKS5 desconocido: 0x{other:02x}"
+                )));
+            }
         }
 
         Ok(stream)

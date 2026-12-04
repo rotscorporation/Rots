@@ -31,6 +31,9 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
         initial_height: BlockHeight::new(10),
         ping_interval_secs: 5,
         max_peers: 50,
+        tor_only: false,
+        require_peer_auth: false,
+        allowed_committee_ids: Vec::new(),
     };
 
     let config2 = NetworkConfig {
@@ -39,6 +42,9 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
         initial_height: BlockHeight::new(10),
         ping_interval_secs: 5,
         max_peers: 50,
+        tor_only: false,
+        require_peer_auth: false,
+        allowed_committee_ids: Vec::new(),
     };
 
     let (server1, handle1, mut event_rx1) = NetworkServer::new(config1, 100);
@@ -77,12 +83,11 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
     // 1. Nodo 1 difunde una transacción vía Gossip
     let tx = Transaction::new(
         1,
-        vec![TxInput {
-            previous_outpoint: OutPoint::new(hash512(b"PREV_OUTPUT"), 0),
-            signature: vec![10, 20, 30],
-            public_key: vec![40, 50, 60],
-            sequence: 0,
-        }],
+        vec![TxInput::new(
+            OutPoint::new(hash512(b"PREV_OUTPUT"), 0),
+            vec![10, 20, 30],
+            vec![40, 50, 60],
+        )],
         vec![TxOutput::new(
             Amount::from_tokens(25).unwrap(),
             hash512(b"RECIPIENT_ADDR"),
@@ -111,7 +116,7 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
         view: ViewNumber::new(1),
         height: BlockHeight::new(11),
         voter: hash512(b"VALIDATOR_PQC_PUBKEY"),
-        signature: vec![1, 2, 3, 4, 5, 6],
+        signature: vec![1u8; 64],
     };
 
     handle2.broadcast_vote(vote.clone()).await.expect("Difusión de Voto");
@@ -145,6 +150,9 @@ async fn test_max_peers_limit_enforcement() {
         initial_height: BlockHeight::new(1),
         ping_interval_secs: 5,
         max_peers: 1,
+        tor_only: false,
+        require_peer_auth: false,
+        allowed_committee_ids: Vec::new(),
     };
 
     let config_peer1 = NetworkConfig {
@@ -153,6 +161,9 @@ async fn test_max_peers_limit_enforcement() {
         initial_height: BlockHeight::new(1),
         ping_interval_secs: 5,
         max_peers: 10,
+        tor_only: false,
+        require_peer_auth: false,
+        allowed_committee_ids: Vec::new(),
     };
 
     let config_peer2 = NetworkConfig {
@@ -161,6 +172,9 @@ async fn test_max_peers_limit_enforcement() {
         initial_height: BlockHeight::new(1),
         ping_interval_secs: 5,
         max_peers: 10,
+        tor_only: false,
+        require_peer_auth: false,
+        allowed_committee_ids: Vec::new(),
     };
 
     let (server, _handle_server, mut event_rx_server) = NetworkServer::new(config_server, 100);
@@ -208,7 +222,16 @@ async fn test_tor_control_add_onion_negotiation() {
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
 
+        // 0. Recibir PROTOCOLINFO 1
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("PROTOCOLINFO"));
+        write_half
+            .write_all(b"250-PROTOCOLINFO 1\r\n250-AUTH METHODS=NULL\r\n250 OK\r\n")
+            .await
+            .unwrap();
+
         // 1. Recibir AUTHENTICATE ""
+        line.clear();
         reader.read_line(&mut line).await.unwrap();
         assert!(line.starts_with("AUTHENTICATE"));
         write_half.write_all(b"250 OK\r\n").await.unwrap();
@@ -240,4 +263,104 @@ async fn test_tor_control_add_onion_negotiation() {
     assert_eq!(info.private_key, "ED25519-V3:mock_secret_key_bytes_1234567890");
     assert_eq!(info.virtual_port, 9001);
     assert_eq!(info.local_target, target);
+}
+
+#[tokio::test]
+async fn test_tor_only_rejects_clearnet_and_safecookie_auth_works() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // 1. Modo tor_only debe rechazar endpoints IP/DNS antes de abrir sockets
+    let err = rots_network::PeerConnector::connect_with_policy("127.0.0.1:9001", true)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("tor_only"));
+
+    // 2. Handshake SAFECOOKIE completo con verificación HMAC-SHA256 bidireccional
+    let cookie = [0x42u8; 32];
+    let cookie_path = std::env::temp_dir().join("rots_test_safecookie.authcookie");
+    std::fs::write(&cookie_path, cookie).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let control_addr = listener.local_addr().unwrap();
+    let cookie_path_srv = cookie_path.clone();
+
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        // PROTOCOLINFO
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("PROTOCOLINFO"));
+        let proto_resp = format!(
+            "250-PROTOCOLINFO 1\r\n250-AUTH METHODS=SAFECOOKIE,COOKIE COOKIEFILE=\"{}\"\r\n250 OK\r\n",
+            cookie_path_srv.display().to_string().replace('\\', "\\\\")
+        );
+        write_half.write_all(proto_resp.as_bytes()).await.unwrap();
+
+        // AUTHCHALLENGE SAFECOOKIE <client_nonce>
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        let client_nonce_hex = line.trim().strip_prefix("AUTHCHALLENGE SAFECOOKIE ").unwrap();
+        let mut client_nonce = [0u8; 32];
+        for i in 0..32 {
+            client_nonce[i] = u8::from_str_radix(&client_nonce_hex[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        let server_nonce = [0x77u8; 32];
+
+        let mut msg = Vec::new();
+        msg.extend_from_slice(&cookie);
+        msg.extend_from_slice(&client_nonce);
+        msg.extend_from_slice(&server_nonce);
+
+        let server_hash = rots_network::transport::tor_control::hmac_sha256(
+            b"Tor safe cookie authentication server-to-controller hash",
+            &msg,
+        );
+        let expected_client_hash = rots_network::transport::tor_control::hmac_sha256(
+            b"Tor safe cookie authentication controller-to-server hash",
+            &msg,
+        );
+
+        let to_hex = |b: &[u8]| b.iter().map(|x| format!("{:02x}", x)).collect::<String>();
+        let chall_resp = format!(
+            "250 AUTHCHALLENGE SERVERHASH={} SERVERNONCE={}\r\n",
+            to_hex(&server_hash),
+            to_hex(&server_nonce)
+        );
+        write_half.write_all(chall_resp.as_bytes()).await.unwrap();
+
+        // AUTHENTICATE <client_hash>
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert_eq!(line.trim(), format!("AUTHENTICATE {}", to_hex(&expected_client_hash)));
+        write_half.write_all(b"250 OK\r\n").await.unwrap();
+
+        // ADD_ONION
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("ADD_ONION"));
+        write_half
+            .write_all(b"250-ServiceID=rotssafecookie123456789012345678901234567890123456\r\n250 OK\r\n")
+            .await
+            .unwrap();
+    });
+
+    let target: SocketAddr = "127.0.0.1:9001".parse().unwrap();
+    let info = rots_network::TorControlClient::setup_hidden_service(
+        &control_addr.to_string(),
+        Some(&cookie_path),
+        None,
+        9001,
+        target,
+    )
+    .await
+    .expect("SAFECOOKIE setup_hidden_service exitoso");
+
+    assert_eq!(
+        info.onion_address,
+        "rotssafecookie123456789012345678901234567890123456.onion"
+    );
+    let _ = std::fs::remove_file(&cookie_path);
 }

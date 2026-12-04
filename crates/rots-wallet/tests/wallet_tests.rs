@@ -135,3 +135,19 @@ fn test_wallet_disk_persistence_atomic_and_tamper_detection() {
         "La corrupción del archivo debe ser detectada inmediatamente por el checksum en disco"
     );
 }
+
+#[test]
+fn test_keystore_v2_authenticates_header_metadata() {
+    let mut rng = OsRng;
+    let password = "HeaderAuthPassword2026!";
+    let (keystore, _) = KeystoreFile::create(PqcScheme::MlDsa87, password, &mut rng).unwrap();
+    let mut raw = keystore.to_bytes();
+
+    // Alterar el campo `created_at` (bytes 9..17) sin tocar el ciphertext ni el tag
+    raw[9] ^= 0x01;
+    let tampered = KeystoreFile::from_bytes(&raw).expect("Deserialización binaria válida");
+    assert!(
+        matches!(tampered.unlock(password), Err(WalletError::InvalidPassword)),
+        "Alterar metadatos de cabecera (created_at) debe invalidar el MAC V2"
+    );
+}

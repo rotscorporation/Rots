@@ -27,13 +27,13 @@ services:
     volumes:
       - ./cluster/node1:/rots/config:ro
       - rots-data-node1:/rots/data
-    command: ["start", "/rots/config/rots.conf"]
+    command: ["start", "/rots/config/rots-docker.conf"]
     networks:
       rots-net:
         ipv4_address: 172.28.0.2
     ports:
       - "9001:9001"
-      - "8545:8545"
+      - "127.0.0.1:8545:8545"
     environment:
       - RUST_BACKTRACE=1
 
@@ -46,13 +46,13 @@ services:
     volumes:
       - ./cluster/node2:/rots/config:ro
       - rots-data-node2:/rots/data
-    command: ["start", "/rots/config/rots.conf"]
+    command: ["start", "/rots/config/rots-docker.conf"]
     networks:
       rots-net:
         ipv4_address: 172.28.0.3
     ports:
       - "9002:9002"
-      - "8546:8546"
+      - "127.0.0.1:8546:8546"
     environment:
       - RUST_BACKTRACE=1
 
@@ -65,13 +65,13 @@ services:
     volumes:
       - ./cluster/node3:/rots/config:ro
       - rots-data-node3:/rots/data
-    command: ["start", "/rots/config/rots.conf"]
+    command: ["start", "/rots/config/rots-docker.conf"]
     networks:
       rots-net:
         ipv4_address: 172.28.0.4
     ports:
       - "9003:9003"
-      - "8547:8547"
+      - "127.0.0.1:8547:8547"
     environment:
       - RUST_BACKTRACE=1
 
@@ -84,12 +84,12 @@ services:
     volumes:
       - ./cluster/node4:/rots/config:ro
       - rots-data-node4:/rots/data
-    command: ["start", "/rots/config/rots.conf"]
+    command: ["start", "/rots/config/rots-docker.conf"]
     networks:
       rots-net:
         ipv4_address: 172.28.0.5
     ports:
       - "9004:9004"
-      - "8548:8548"
+      - "127.0.0.1:8548:8548"
     environment:
       - RUST_BACKTRACE=1

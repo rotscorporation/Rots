@@ -1,7 +1,7 @@
 //! Implementación del árbol de Merkle BLAKE3-512 inmune a CVE-2012-2459.
 
 use crate::error::CryptoHashError;
-use crate::hasher::{combine_merkle_nodes, hash_merkle_leaf};
+use crate::hasher::{combine_merkle_nodes, combine_promoted_merkle_node, hash_merkle_leaf};
 use crate::hash512::Hash512;
 use crate::merkle::node::{Direction, ProofStep};
 use crate::merkle::proof::MerkleProof;
@@ -34,9 +34,11 @@ impl MerkleTree512 {
                     next_level.push(parent);
                     i += 2;
                 } else {
-                    // Si el número de elementos es impar, se promueve directamente al siguiente nivel
-                    // sin duplicar el nodo (eliminando de raíz la vulnerabilidad de Bitcoin CVE-2012-2459).
-                    next_level.push(current_level[i]);
+                    // Si el número de elementos es impar, no se promueve sin hashearlo. Se aplica
+                    // un hash con etiqueta de dominio de separación b"ROTS-MERKLE-PROMOTED-NODE-V1"
+                    // para evitar colisiones de raíz entre árboles con distinto número de hojas.
+                    let promoted = combine_promoted_merkle_node(&current_level[i]);
+                    next_level.push(promoted);
                     i += 1;
                 }
             }
@@ -103,8 +105,13 @@ impl MerkleTree512 {
                         direction: Direction::Right,
                         sibling_hash: level[idx + 1],
                     });
+                } else {
+                    // Si es el elemento impar final sin hermano, se añade el paso de promoción con dominio separado
+                    steps.push(ProofStep {
+                        direction: Direction::Promoted,
+                        sibling_hash: Hash512::ZERO,
+                    });
                 }
-                // Si es el elemento impar final sin hermano, no se añade paso en este nivel
             } else {
                 steps.push(ProofStep {
                     direction: Direction::Left,

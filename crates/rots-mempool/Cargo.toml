@@ -13,6 +13,5 @@ rots-crypto-zk = { path = "../rots-crypto-zk" }
 rots-crypto-threshold = { path = "../rots-crypto-threshold" }
 rots-tx = { path = "../rots-tx" }
 rots-utxo = { path = "../rots-utxo" }
-curve25519-dalek = { version = "4", default-features = false }
 fips203 = { version = "0.4", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }

@@ -35,8 +35,6 @@ if ! grep -q "HiddenServiceDir /var/lib/tor/rots_service" "$TORRC_FILE"; then
 SOCKSPort 127.0.0.1:9050
 HiddenServiceDir /var/lib/tor/rots_service/
 HiddenServiceVersion 3
-HiddenServicePort 80 127.0.0.1:8545
-HiddenServicePort 8545 127.0.0.1:8545
 HiddenServicePort 9001 127.0.0.1:9001
 EOF
     echo "  -> Reglas agregadas exitosamente a $TORRC_FILE"
@@ -58,18 +56,17 @@ if [ -f "$HOSTNAME_FILE" ]; then
     echo "=============================================================================="
     echo "  ¡ÉXITO! TU NODO ROTS YA TIENE IDENTIDAD SOBERANA EN LA RED TOR"
     echo "=============================================================================="
-    echo "  Dirección Onion: http://$ONION_ADDR"
+    echo "  Dirección Onion: $ONION_ADDR"
     echo ""
     echo "  Consenso P2P HotStuff BFT disponible en:"
     echo "    • $ONION_ADDR:9001"
     echo "    (Para conectar otros validadores, añade en su rots.conf: peer = $ONION_ADDR:9001)"
     echo ""
-    echo "  API JSON-RPC disponible en:"
-    echo "    • http://$ONION_ADDR"
-    echo "    • http://$ONION_ADDR:8545"
+    echo "  API JSON-RPC protegida localmente en 127.0.0.1:8545 (INFRA-01)."
+    echo "  Solo el puerto P2P 9001 está expuesto a través del servicio oculto Tor."
     echo ""
-    echo "  Para enviar transacciones desde la billetera CLI con Tor:"
-    echo "    rots-node wallet send ./mi_billetera.rots <DESTINO> <MONTO> <PASS> http://$ONION_ADDR"
+    echo "  Para enviar transacciones desde la billetera CLI de forma local:"
+    echo "    rots-node wallet send ./mi_billetera.rots <DESTINO> <MONTO> <PASS> http://127.0.0.1:8545"
     echo "=============================================================================="
 else
     echo "[!] Advertencia: No se encontró $HOSTNAME_FILE todavía. Verifica con: sudo cat /var/lib/tor/rots_service/hostname"

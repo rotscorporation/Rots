@@ -106,7 +106,25 @@ impl ConfigLoader {
                 "discovery_url" | "seed_url" | "peer_discovery_url" => {
                     let u = val.trim().to_string();
                     if !u.is_empty() {
-                        config.discovery_url = Some(u);
+                        if config.discovery_url.is_none() {
+                            config.discovery_url = Some(u.clone());
+                        }
+                        if !config.discovery_urls.contains(&u) {
+                            config.discovery_urls.push(u);
+                        }
+                    }
+                }
+                "discovery_urls" | "seed_urls" => {
+                    for part in val.split(',') {
+                        let u = part.trim().to_string();
+                        if !u.is_empty() {
+                            if config.discovery_url.is_none() {
+                                config.discovery_url = Some(u.clone());
+                            }
+                            if !config.discovery_urls.contains(&u) {
+                                config.discovery_urls.push(u);
+                            }
+                        }
                     }
                 }
                 "discovery_interval_secs" | "discovery_interval" => {
@@ -130,6 +148,23 @@ impl ConfigLoader {
                             let mut arr = [0u8; 64];
                             arr.copy_from_slice(&bytes);
                             config.reward_address = Some(Hash512::from_bytes(arr));
+                        }
+                    }
+                }
+                "tor_only" => {
+                    let lower = val.trim().to_ascii_lowercase();
+                    config.tor_only = matches!(lower.as_str(), "true" | "1" | "yes" | "si");
+                }
+                "tor_control_password" => {
+                    let pw = val.trim();
+                    if !pw.is_empty() {
+                        config.tor_control_password = Some(pw.to_string());
+                    }
+                }
+                "view_timeout_ticks" => {
+                    if let Ok(ticks) = val.parse::<u64>() {
+                        if ticks > 0 {
+                            config.view_timeout_ticks = Some(ticks);
                         }
                     }
                 }
@@ -162,6 +197,22 @@ impl ConfigLoader {
             lines.push(format!("rpc_addr = {}", rpc));
         }
         lines.push(format!("max_peers = {}", config.max_peers));
+        let disc_urls = config.all_discovery_urls();
+        if !disc_urls.is_empty() {
+            for url in &disc_urls {
+                lines.push(format!("discovery_url = {}", url));
+            }
+            lines.push(format!("discovery_interval_secs = {}", config.discovery_interval_secs));
+        }
+        if let Some(ref reward_addr) = config.reward_address {
+            lines.push(format!("reward_address = {}", reward_addr));
+        }
+        if config.tor_only {
+            lines.push("tor_only = true".to_string());
+        }
+        if let Some(ticks) = config.view_timeout_ticks {
+            lines.push(format!("view_timeout_ticks = {}", ticks));
+        }
         if let Some(r) = config.max_rounds {
             lines.push(format!("max_rounds = {}", r));
         }

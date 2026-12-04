@@ -1,6 +1,6 @@
 //! Funciones de hashing directo y streaming basadas en BLAKE3-512 y BLAKE3-256.
 
-use crate::domain::{DOMAIN_MERKLE_LEAF, DOMAIN_MERKLE_NODE};
+use crate::domain::{DOMAIN_MERKLE_LEAF, DOMAIN_MERKLE_NODE, DOMAIN_MERKLE_PROMOTED};
 use crate::hash256::Hash256;
 use crate::hash512::Hash512;
 
@@ -45,6 +45,12 @@ impl Blake3XofHasher {
     pub fn finalize_256(&self) -> Hash256 {
         let hash = self.inner.finalize();
         Hash256::from_bytes(*hash.as_bytes())
+    }
+
+    /// Extiende la salida XOF nativa de BLAKE3 llenando `output` con bytes pseudoaleatorios.
+    pub fn finalize_xof(&self, output: &mut [u8]) {
+        let mut reader = self.inner.finalize_xof();
+        reader.fill(output);
     }
 }
 
@@ -100,4 +106,20 @@ pub fn hash_merkle_leaf(item: &[u8]) -> Hash512 {
     let mut hasher = Blake3XofHasher::new_with_domain(DOMAIN_MERKLE_LEAF);
     hasher.update(item);
     hasher.finalize_512()
+}
+
+/// Aplica un hash con etiqueta de dominio de separación b"ROTS-MERKLE-PROMOTED-NODE-V1"
+/// a un nodo sin hermano en niveles impares del árbol de Merkle para evitar colisiones
+/// de raíz entre árboles con distinto número de hojas.
+#[inline]
+pub fn combine_promoted_merkle_node(node: &Hash512) -> Hash512 {
+    let mut hasher = Blake3XofHasher::new_with_domain(DOMAIN_MERKLE_PROMOTED);
+    hasher.update(node.as_bytes());
+    hasher.finalize_512()
+}
+
+/// Alias canónico para `combine_promoted_merkle_node`.
+#[inline]
+pub fn hash_promoted_merkle_node(node: &Hash512) -> Hash512 {
+    combine_promoted_merkle_node(node)
 }

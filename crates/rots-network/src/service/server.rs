@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tokio::net::{TcpListener, TcpStream};
@@ -26,6 +26,13 @@ pub const NETWORK_PROTOCOL_VERSION: u32 = 1;
 /// Límite por defecto de peers concurrentes conectados a nivel P2P.
 pub const DEFAULT_MAX_PEERS: usize = 50;
 
+/// Máximo de conexiones entrantes simultáneas permitidas desde una misma IP externa (anti-Sybil/Eclipse).
+pub const MAX_INBOUND_PER_IP: usize = 4;
+
+fn lock_unpoison<T>(m: &std::sync::Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Configuración para inicializar el servidor de red.
 #[derive(Clone, Debug)]
 pub struct NetworkConfig {
@@ -39,6 +46,12 @@ pub struct NetworkConfig {
     pub ping_interval_secs: u64,
     /// Límite máximo de conexiones peer simultáneas activas.
     pub max_peers: usize,
+    /// Modo estricto Tor-only: escucha únicamente en loopback y rechaza endpoints salientes no-.onion.
+    pub tor_only: bool,
+    /// Si es `true`, exige completar `HandshakeChallengeResponse` PQC vinculada al transcript ML-KEM antes de aceptar gossip.
+    pub require_peer_auth: bool,
+    /// Lista opcional de `validator_id` permitidos del comité BFT (si está no vacía, solo miembros del comité autentican sesión P2P).
+    pub allowed_committee_ids: Vec<Hash512>,
 }
 
 impl Default for NetworkConfig {
@@ -49,11 +62,18 @@ impl Default for NetworkConfig {
             initial_height: BlockHeight::GENESIS,
             ping_interval_secs: 15,
             max_peers: DEFAULT_MAX_PEERS,
+            tor_only: false,
+            require_peer_auth: false,
+            allowed_committee_ids: Vec::new(),
         }
     }
 }
 
-/// Servidor central de red P2P de ROTS.
+/// # Orden de Adquisición de Mutex (NET-03: Prevención estricta de deadlocks)
+///
+/// 1. `peer_book` (`std::sync::Mutex`) — primero y de corta duración.
+/// 2. `gossip_engine` (`std::sync::Mutex`) — segundo.
+/// 3. `peer_senders` (`tokio::sync::Mutex`) — tercero y último.
 pub struct NetworkServer {
     config: NetworkConfig,
     best_height: Arc<AtomicU64>,
@@ -99,12 +119,17 @@ impl NetworkServer {
 
     /// Obtiene una copia del libro de peers en memoria.
     pub fn peer_book(&self) -> PeerBook {
-        self.peer_book.lock().unwrap().clone()
+        lock_unpoison(&self.peer_book).clone()
     }
 
     /// Ejecuta el bucle principal del servidor de red como tarea asíncrona.
     pub async fn run(mut self) -> Result<(), NetworkError> {
-        let listener = TcpListener::bind(self.config.listen_addr).await?;
+        let bind_addr = if self.config.tor_only && !self.config.listen_addr.ip().is_loopback() {
+            SocketAddr::from(([127, 0, 0, 1], self.config.listen_addr.port()))
+        } else {
+            self.config.listen_addr
+        };
+        let listener = TcpListener::bind(bind_addr).await?;
         let actual_addr = listener.local_addr()?;
 
         // Tarea en segundo plano para escuchar conexiones entrantes
@@ -116,17 +141,48 @@ impl NetworkServer {
         let genesis_hash = self.config.genesis_hash;
         let listen_port = actual_addr.port();
         let max_peers = self.config.max_peers;
+        let ping_interval_secs = self.config.ping_interval_secs;
+        let require_peer_auth = self.config.require_peer_auth;
+        let tor_only_listener = self.config.tor_only;
+        let allowed_committee_arc: Arc<Vec<Hash512>> =
+            Arc::new(self.config.allowed_committee_ids.clone());
+        let allowed_committee_listener = Arc::clone(&allowed_committee_arc);
+        // Reservar al menos 25% de slots para conexiones salientes (anti-Eclipse cuando max_peers >= 4)
+        let max_inbound_slots = if max_peers >= 4 {
+            max_peers.saturating_sub(max_peers / 4)
+        } else {
+            max_peers
+        };
+        let connection_semaphore = Arc::new(tokio::sync::Semaphore::new(max_peers.saturating_mul(2).max(2)));
 
         tokio::spawn(async move {
             while let Ok((stream, remote_addr)) = listener.accept().await {
-                let is_banned = {
-                    peer_book_listener.lock().unwrap().is_banned(&remote_addr)
+                let reject_inbound = {
+                    let book = lock_unpoison(&peer_book_listener);
+                    if book.is_banned(&remote_addr) {
+                        true
+                    } else if (!remote_addr.ip().is_loopback() || tor_only_listener)
+                        && book.count_active_for_ip(remote_addr.ip())
+                            >= if tor_only_listener {
+                                max_inbound_slots
+                            } else {
+                                MAX_INBOUND_PER_IP
+                            }
+                    {
+                        true
+                    } else {
+                        book.count_inbound_active() >= max_inbound_slots
+                    }
                 };
-                if is_banned {
+                if reject_inbound {
                     continue;
                 }
 
-                // Verificar límite máximo de peers conectados simultáneamente
+                let permit = match connection_semaphore.clone().try_acquire_owned() {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+
                 let current_peers = peer_senders_listener.lock().await.len();
                 if current_peers >= max_peers {
                     continue;
@@ -138,9 +194,11 @@ impl NetworkServer {
                 let p_senders = Arc::clone(&peer_senders_listener);
                 let ev_tx = event_tx_listener.clone();
                 let height_arc = Arc::clone(&best_height_listener);
+                let allowed_comm = Arc::clone(&allowed_committee_listener);
 
                 tokio::spawn(async move {
-                    if let Err(e) = Self::handle_inbound_connection(
+                    let _permit = permit;
+                    let _ = Self::handle_inbound_connection(
                         conn,
                         remote_addr,
                         genesis_hash,
@@ -151,12 +209,11 @@ impl NetworkServer {
                         p_senders,
                         ev_tx,
                         max_peers,
+                        ping_interval_secs,
+                        require_peer_auth,
+                        allowed_comm,
                     )
-                    .await
-                    {
-                        // Error de conexión o cierre ordenado
-                        let _ = e;
-                    }
+                    .await;
                 });
             }
         });
@@ -166,36 +223,91 @@ impl NetworkServer {
             match command {
                 NetworkCommand::BroadcastTx(tx) => {
                     let msg = NetworkMessage::GossipTx { tx };
-                    self.gossip_engine.lock().unwrap().register_outbound(&msg);
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
                     self.broadcast_message(&msg, None).await;
                 }
                 NetworkCommand::BroadcastBlock(block) => {
                     let msg = NetworkMessage::GossipBlock { block };
-                    self.gossip_engine.lock().unwrap().register_outbound(&msg);
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
                     self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastCompactBlock {
+                    header,
+                    coinbase,
+                    short_tx_ids,
+                } => {
+                    let msg = NetworkMessage::GossipCompactBlock {
+                        header,
+                        coinbase,
+                        short_tx_ids,
+                    };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::RegisterKnownEndpoint(endpoint) => {
+                    lock_unpoison(&self.peer_book).add_known_endpoint(endpoint);
                 }
                 NetworkCommand::BroadcastVote(vote) => {
                     let msg = NetworkMessage::GossipVote { vote };
-                    self.gossip_engine.lock().unwrap().register_outbound(&msg);
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
                     self.broadcast_message(&msg, None).await;
                 }
                 NetworkCommand::BroadcastQc(qc) => {
                     let msg = NetworkMessage::GossipQc { qc };
-                    self.gossip_engine.lock().unwrap().register_outbound(&msg);
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
                     self.broadcast_message(&msg, None).await;
                 }
                 NetworkCommand::BroadcastCrList(cr_list) => {
                     let msg = NetworkMessage::GossipCrList { cr_list };
-                    self.gossip_engine.lock().unwrap().register_outbound(&msg);
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastSignedCrList(signed_cr_list) => {
+                    let msg = NetworkMessage::GossipSignedCrList { signed_cr_list };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastEncryptedTx(entry) => {
+                    let msg = NetworkMessage::GossipEncryptedTx { entry };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastDecryptionShare { blind_id, share } => {
+                    let msg = NetworkMessage::GossipDecryptionShare { blind_id, share };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastTimeoutVote(timeout_vote) => {
+                    let msg = NetworkMessage::GossipTimeoutVote { timeout_vote };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
+                    self.broadcast_message(&msg, None).await;
+                }
+                NetworkCommand::BroadcastTimeoutCert(timeout_cert) => {
+                    let msg = NetworkMessage::GossipTimeoutCert { timeout_cert };
+                    lock_unpoison(&self.gossip_engine).register_outbound(&msg);
                     self.broadcast_message(&msg, None).await;
                 }
                 NetworkCommand::SendDirect { to, message } => {
-                    let senders = self.peer_senders.lock().await;
-                    if let Some(sender) = senders.get(&to) {
-                        let _ = sender.send(message).await;
+                    if let NetworkMessage::HandshakeChallenge { ref nonce } = message {
+                        lock_unpoison(&self.peer_book).set_challenge_nonce(&to, nonce.clone());
+                    }
+                    let sender_opt = {
+                        let senders = self.peer_senders.lock().await;
+                        senders.get(&to).cloned()
+                    };
+                    if let Some(sender) = sender_opt {
+                        if let Err(mpsc::error::TrySendError::Full(_)) = sender.try_send(message) {
+                            // Peer lento con cola saturada: desconectar sin bloquear el servidor
+                            let mut senders = self.peer_senders.lock().await;
+                            senders.remove(&to);
+                        }
                     }
                 }
                 NetworkCommand::ConnectPeer { addr } => {
+                    // Respetar estrictamente `tor_only` también en ConnectPeer (anti-fuga de IP)
+                    if self.config.tor_only && !addr.ip().is_loopback() {
+                        continue;
+                    }
                     let p_book = Arc::clone(&self.peer_book);
                     let g_engine = Arc::clone(&self.gossip_engine);
                     let p_senders = Arc::clone(&self.peer_senders);
@@ -204,16 +316,24 @@ impl NetworkServer {
                     let gen_hash = self.config.genesis_hash;
                     let l_port = actual_addr.port();
                     let max_peers = self.config.max_peers;
+                    let ping_secs = self.config.ping_interval_secs;
+                    let require_auth = self.config.require_peer_auth;
+                    let allowed_comm = Arc::clone(&allowed_committee_arc);
 
                     tokio::spawn(async move {
-                        let is_banned = p_book.lock().unwrap().is_banned(&addr);
+                        let is_banned = lock_unpoison(&p_book).is_banned(&addr);
                         if !is_banned {
                             let current_peers = p_senders.lock().await.len();
                             if current_peers >= max_peers {
                                 return;
                             }
 
-                            if let Ok(stream) = TcpStream::connect(addr).await {
+                            if let Ok(Ok(stream)) = tokio::time::timeout(
+                                std::time::Duration::from_secs(15),
+                                TcpStream::connect(addr),
+                            )
+                            .await
+                            {
                                 let conn = FramedConnection::new(stream, addr);
                                 let _ = Self::handle_outbound_connection(
                                     conn,
@@ -226,6 +346,9 @@ impl NetworkServer {
                                     p_senders,
                                     ev_tx,
                                     max_peers,
+                                    ping_secs,
+                                    require_auth,
+                                    allowed_comm,
                                 )
                                 .await;
                             }
@@ -241,6 +364,10 @@ impl NetworkServer {
                     let gen_hash = self.config.genesis_hash;
                     let l_port = actual_addr.port();
                     let max_peers = self.config.max_peers;
+                    let ping_secs = self.config.ping_interval_secs;
+                    let tor_only = self.config.tor_only;
+                    let require_auth = self.config.require_peer_auth;
+                    let allowed_comm = Arc::clone(&allowed_committee_arc);
 
                     tokio::spawn(async move {
                         let current_peers = p_senders.lock().await.len();
@@ -248,9 +375,9 @@ impl NetworkServer {
                             return;
                         }
 
-                        match PeerConnector::connect(&endpoint).await {
+                        match PeerConnector::connect_with_policy(&endpoint, tor_only).await {
                             Ok((stream, peer_addr)) => {
-                                let is_banned = p_book.lock().unwrap().is_banned(&peer_addr);
+                                let is_banned = lock_unpoison(&p_book).is_banned(&peer_addr);
                                 if !is_banned {
                                     let conn = FramedConnection::new(stream, peer_addr);
                                     let _ = Self::handle_outbound_connection(
@@ -264,6 +391,9 @@ impl NetworkServer {
                                         p_senders,
                                         ev_tx,
                                         max_peers,
+                                        ping_secs,
+                                        require_auth,
+                                        allowed_comm,
                                     )
                                     .await;
                                 }
@@ -275,16 +405,27 @@ impl NetworkServer {
                     });
                 }
                 NetworkCommand::DisconnectPeer { addr } => {
-                    let mut senders = self.peer_senders.lock().await;
-                    senders.remove(&addr);
-                    self.peer_book.lock().unwrap().mark_disconnected(&addr);
-                    let _ = self.event_tx.send(NetworkEvent::PeerDisconnected { addr }).await;
+                    lock_unpoison(&self.peer_book).mark_disconnected(&addr);
+                    let removed = {
+                        let mut senders = self.peer_senders.lock().await;
+                        senders.remove(&addr).is_some()
+                    };
+                    if removed {
+                        let _ = self.event_tx.send(NetworkEvent::PeerDisconnected { addr }).await;
+                    }
                 }
                 NetworkCommand::BanPeer { addr, reason } => {
-                    let mut senders = self.peer_senders.lock().await;
-                    senders.remove(&addr);
-                    self.peer_book.lock().unwrap().ban(addr, reason);
-                    let _ = self.event_tx.send(NetworkEvent::PeerDisconnected { addr }).await;
+                    lock_unpoison(&self.peer_book).ban(addr, reason);
+                    let removed = {
+                        let mut senders = self.peer_senders.lock().await;
+                        senders.remove(&addr).is_some()
+                    };
+                    if removed {
+                        let _ = self.event_tx.send(NetworkEvent::PeerDisconnected { addr }).await;
+                    }
+                }
+                NetworkCommand::UpdateLocalHeight(height) => {
+                    self.update_local_height(height);
                 }
             }
         }
@@ -292,12 +433,31 @@ impl NetworkServer {
         Ok(())
     }
 
-    /// Transmite un mensaje a todos los peers conectados excepto al excluido si se especifica.
+    /// Transmite un mensaje a todos los peers conectados sin bloqueo (anti-deadlock / anti-HOL).
+    /// Si la cola de un peer está saturada (`Full`), se expulsa ese peer sin bloquear al resto.
     async fn broadcast_message(&self, msg: &NetworkMessage, exclude: Option<SocketAddr>) {
-        let senders = self.peer_senders.lock().await;
-        for (addr, sender) in senders.iter() {
-            if Some(*addr) != exclude {
-                let _ = sender.send(msg.clone()).await;
+        let targets: Vec<(SocketAddr, mpsc::Sender<NetworkMessage>)> = {
+            let senders_guard = self.peer_senders.lock().await;
+            senders_guard
+                .iter()
+                .filter(|(addr, _)| Some(**addr) != exclude)
+                .map(|(addr, sender)| (*addr, sender.clone()))
+                .collect()
+        };
+        let mut congested = Vec::new();
+        for (addr, sender) in targets {
+            match sender.try_send(msg.clone()) {
+                Ok(()) => {}
+                Err(mpsc::error::TrySendError::Full(_))
+                | Err(mpsc::error::TrySendError::Closed(_)) => {
+                    congested.push(addr);
+                }
+            }
+        }
+        if !congested.is_empty() {
+            let mut senders_guard = self.peer_senders.lock().await;
+            for addr in congested {
+                senders_guard.remove(&addr);
             }
         }
     }
@@ -315,8 +475,12 @@ impl NetworkServer {
         peer_senders: Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
         event_tx: mpsc::Sender<NetworkEvent>,
         max_peers: usize,
+        ping_interval_secs: u64,
+        require_peer_auth: bool,
+        allowed_committee_ids: Arc<Vec<Hash512>>,
     ) -> Result<(), NetworkError> {
-        // 1. Recibir Handshake del cliente
+        conn.perform_pqc_key_exchange_responder().await?;
+
         let handshake_msg = conn.recv_message().await?;
         let (_peer_version, peer_listen_port, peer_genesis, peer_best_height) = match handshake_msg {
             NetworkMessage::Handshake {
@@ -332,7 +496,6 @@ impl NetworkServer {
             }
         };
 
-        // Validar compatibilidad de versión y de cadena Génesis
         if peer_genesis != expected_genesis {
             let _ = conn
                 .send_message(&NetworkMessage::HandshakeAck {
@@ -343,7 +506,6 @@ impl NetworkServer {
             return Err(NetworkError::HandshakeFailed("Génesis incompatible".into()));
         }
 
-        // 2. Responder con Handshake propio y HandshakeAck exitoso
         let local_height = BlockHeight::new(best_height.load(Ordering::Acquire));
         conn.send_message(&NetworkMessage::Handshake {
             version: NETWORK_PROTOCOL_VERSION,
@@ -359,7 +521,6 @@ impl NetworkServer {
         })
         .await?;
 
-        // 3. Recibir HandshakeAck del cliente
         let ack_msg = conn.recv_message().await?;
         match ack_msg {
             NetworkMessage::HandshakeAck { success, message } => {
@@ -377,75 +538,22 @@ impl NetworkServer {
             }
         }
 
-        // 4. Registrar peer como activo
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-
-        peer_book.lock().unwrap().mark_active(
+        Self::run_peer_session(
+            conn,
             remote_addr,
             peer_listen_port,
             peer_best_height,
-            now,
-        );
-
-        let _ = event_tx
-            .send(NetworkEvent::PeerConnected {
-                addr: remote_addr,
-                best_height: peer_best_height,
-            })
-            .await;
-
-        // 5. Iniciar canales de despacho
-        let (outbound_tx, mut outbound_rx) = mpsc::channel::<NetworkMessage>(100);
-        {
-            let mut senders = peer_senders.lock().await;
-            if senders.len() >= max_peers {
-                return Err(NetworkError::MaxPeersReached);
-            }
-            senders.insert(remote_addr, outbound_tx);
-        }
-
-        // 6. Bucle de comunicación bidireccional
-        let loop_err: NetworkError = loop {
-            tokio::select! {
-                inbound_result = conn.recv_message() => {
-                    match inbound_result {
-                        Ok(msg) => {
-                            Self::process_peer_message(
-                                msg,
-                                remote_addr,
-                                &peer_book,
-                                &gossip_engine,
-                                &peer_senders,
-                                &event_tx,
-                                &mut conn,
-                            ).await;
-                        }
-                        Err(e) => {
-                            break e;
-                        }
-                    }
-                }
-                Some(outbound_msg) = outbound_rx.recv() => {
-                    if let Err(e) = conn.send_message(&outbound_msg).await {
-                        break e;
-                    }
-                }
-            }
-        };
-
-        // Limpieza tras desconexión
-        {
-            peer_senders.lock().await.remove(&remote_addr);
-        }
-        peer_book.lock().unwrap().mark_disconnected(&remote_addr);
-        let _ = event_tx
-            .send(NetworkEvent::PeerDisconnected { addr: remote_addr })
-            .await;
-
-        Err(loop_err)
+            true,
+            peer_book,
+            gossip_engine,
+            peer_senders,
+            event_tx,
+            max_peers,
+            ping_interval_secs,
+            require_peer_auth,
+            allowed_committee_ids,
+        )
+        .await
     }
 
     /// Gestiona el ciclo de vida de una conexión de salida iniciada hacia un peer remoto.
@@ -461,8 +569,12 @@ impl NetworkServer {
         peer_senders: Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
         event_tx: mpsc::Sender<NetworkEvent>,
         max_peers: usize,
+        ping_interval_secs: u64,
+        require_peer_auth: bool,
+        allowed_committee_ids: Arc<Vec<Hash512>>,
     ) -> Result<(), NetworkError> {
-        // 1. Enviar Handshake al peer remoto
+        conn.perform_pqc_key_exchange_initiator().await?;
+
         let local_height = BlockHeight::new(best_height.load(Ordering::Acquire));
         conn.send_message(&NetworkMessage::Handshake {
             version: NETWORK_PROTOCOL_VERSION,
@@ -472,7 +584,6 @@ impl NetworkServer {
         })
         .await?;
 
-        // 2. Recibir Handshake del peer remoto
         let handshake_msg = conn.recv_message().await?;
         let (_peer_version, peer_listen_port, peer_genesis, peer_best_height) = match handshake_msg {
             NetworkMessage::Handshake {
@@ -492,7 +603,6 @@ impl NetworkServer {
             return Err(NetworkError::HandshakeFailed("Génesis remoto incompatible".into()));
         }
 
-        // 3. Recibir HandshakeAck del peer remoto
         let ack_msg = conn.recv_message().await?;
         match ack_msg {
             NetworkMessage::HandshakeAck { success, message } => {
@@ -510,25 +620,82 @@ impl NetworkServer {
             }
         }
 
-        // 4. Enviar HandshakeAck de confirmación
         conn.send_message(&NetworkMessage::HandshakeAck {
             success: true,
             message: "Conexión saliente confirmada".into(),
         })
         .await?;
 
-        // 5. Registrar peer y canal
+        Self::run_peer_session(
+            conn,
+            remote_addr,
+            peer_listen_port,
+            peer_best_height,
+            false,
+            peer_book,
+            gossip_engine,
+            peer_senders,
+            event_tx,
+            max_peers,
+            ping_interval_secs,
+            require_peer_auth,
+            allowed_committee_ids,
+        )
+        .await
+    }
+
+    /// Ejecuta la sesión bidireccional cancel-safe de un peer conectado.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_peer_session(
+        conn: FramedConnection,
+        remote_addr: SocketAddr,
+        peer_listen_port: u16,
+        peer_best_height: BlockHeight,
+        is_inbound: bool,
+        peer_book: Arc<std::sync::Mutex<PeerBook>>,
+        gossip_engine: Arc<std::sync::Mutex<GossipEngine>>,
+        peer_senders: Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
+        event_tx: mpsc::Sender<NetworkEvent>,
+        max_peers: usize,
+        ping_interval_secs: u64,
+        require_peer_auth: bool,
+        allowed_committee_ids: Arc<Vec<Hash512>>,
+    ) -> Result<(), NetworkError> {
+        let session_transcript = conn.session_transcript();
+        let (outbound_tx, mut outbound_rx) = mpsc::channel::<NetworkMessage>(128);
+        let weak_outbound_tx = outbound_tx.downgrade();
+        {
+            let mut senders = peer_senders.lock().await;
+            if senders.len() >= max_peers {
+                return Err(NetworkError::MaxPeersReached);
+            }
+            senders.insert(remote_addr, outbound_tx.clone());
+        }
+
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
 
-        peer_book.lock().unwrap().mark_active(
+        lock_unpoison(&peer_book).mark_active_with_meta(
             remote_addr,
             peer_listen_port,
             peer_best_height,
             now,
+            is_inbound,
+            session_transcript,
         );
+
+        // C-NET-01: Emitir desafío criptográfico aleatorio de 32 bytes inmediatamente tras el handshake ML-KEM
+        if require_peer_auth {
+            use rand_core::{OsRng, RngCore};
+            let mut challenge_nonce = [0u8; 32];
+            OsRng.fill_bytes(&mut challenge_nonce);
+            let nonce_vec = challenge_nonce.to_vec();
+            lock_unpoison(&peer_book).set_challenge_nonce(&remote_addr, nonce_vec.clone());
+            let _ = outbound_tx.try_send(NetworkMessage::HandshakeChallenge { nonce: nonce_vec });
+        }
+        drop(outbound_tx);
 
         let _ = event_tx
             .send(NetworkEvent::PeerConnected {
@@ -537,18 +704,65 @@ impl NetworkServer {
             })
             .await;
 
-        let (outbound_tx, mut outbound_rx) = mpsc::channel::<NetworkMessage>(100);
-        {
-            let mut senders = peer_senders.lock().await;
-            if senders.len() >= max_peers {
-                return Err(NetworkError::MaxPeersReached);
-            }
-            senders.insert(remote_addr, outbound_tx);
-        }
+        let is_virtual_onion = match remote_addr.ip() {
+            std::net::IpAddr::V4(v4) => v4.octets()[0] == 127 && v4.octets()[1] >= 128 && v4.octets()[1] <= 191,
+            std::net::IpAddr::V6(_) => false,
+        };
+        let read_timeout_secs = if is_virtual_onion {
+            ping_interval_secs.saturating_mul(5).max(90)
+        } else {
+            ping_interval_secs.saturating_mul(3).max(45)
+        };
+        let (mut reader, mut writer) =
+            conn.into_split(std::time::Duration::from_secs(read_timeout_secs));
+        let (writer_done_tx, mut writer_done_rx) = tokio::sync::oneshot::channel::<NetworkError>();
+
+        let writer_handle = tokio::spawn(async move {
+            let mut ping_nonce: u64 = 1;
+            let ping_secs = ping_interval_secs.max(1);
+            let mut ping_interval =
+                tokio::time::interval(std::time::Duration::from_secs(ping_secs));
+            ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ping_interval.tick().await;
+
+            let err = loop {
+                if ping_interval_secs > 0 {
+                    tokio::select! {
+                        outbound_opt = outbound_rx.recv() => {
+                            match outbound_opt {
+                                Some(outbound_msg) => {
+                                    if let Err(e) = writer.send_message(&outbound_msg).await {
+                                        break e;
+                                    }
+                                }
+                                None => break NetworkError::ConnectionClosed,
+                            }
+                        }
+                        _ = ping_interval.tick() => {
+                            let nonce = ping_nonce;
+                            ping_nonce = ping_nonce.wrapping_add(1);
+                            if let Err(e) = writer.send_message(&NetworkMessage::Ping { nonce }).await {
+                                break e;
+                            }
+                        }
+                    }
+                } else {
+                    match outbound_rx.recv().await {
+                        Some(outbound_msg) => {
+                            if let Err(e) = writer.send_message(&outbound_msg).await {
+                                break e;
+                            }
+                        }
+                        None => break NetworkError::ConnectionClosed,
+                    }
+                }
+            };
+            let _ = writer_done_tx.send(err);
+        });
 
         let loop_err: NetworkError = loop {
             tokio::select! {
-                inbound_result = conn.recv_message() => {
+                inbound_result = reader.recv_message() => {
                     match inbound_result {
                         Ok(msg) => {
                             Self::process_peer_message(
@@ -558,7 +772,10 @@ impl NetworkServer {
                                 &gossip_engine,
                                 &peer_senders,
                                 &event_tx,
-                                &mut conn,
+                                &weak_outbound_tx,
+                                require_peer_auth,
+                                &allowed_committee_ids,
+                                session_transcript,
                             ).await;
                         }
                         Err(e) => {
@@ -566,166 +783,294 @@ impl NetworkServer {
                         }
                     }
                 }
-                Some(outbound_msg) = outbound_rx.recv() => {
-                    if let Err(e) = conn.send_message(&outbound_msg).await {
-                        break e;
-                    }
+                writer_res = &mut writer_done_rx => {
+                    break writer_res.unwrap_or(NetworkError::ConnectionClosed);
                 }
             }
         };
 
-        {
-            peer_senders.lock().await.remove(&remote_addr);
+        writer_handle.abort();
+
+        lock_unpoison(&peer_book).mark_disconnected(&remote_addr);
+        let removed = {
+            let mut senders = peer_senders.lock().await;
+            let is_same = senders
+                .get(&remote_addr)
+                .and_then(|s| weak_outbound_tx.upgrade().map(|w| s.same_channel(&w)))
+                .unwrap_or(false);
+            if is_same {
+                senders.remove(&remote_addr);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            let _ = event_tx
+                .send(NetworkEvent::PeerDisconnected { addr: remote_addr })
+                .await;
         }
-        peer_book.lock().unwrap().mark_disconnected(&remote_addr);
-        let _ = event_tx
-            .send(NetworkEvent::PeerDisconnected { addr: remote_addr })
-            .await;
 
         Err(loop_err)
     }
 
-    /// Procesa un mensaje recibido desde un peer, retransmitiendo por gossip si es nuevo.
+    /// Procesa un mensaje recibido desde un peer.
+    /// NO reenvía gossip a ciegas antes de que la capa de consenso/mempool valide criptográficamente el mensaje.
+    #[allow(clippy::too_many_arguments)]
     async fn process_peer_message(
         msg: NetworkMessage,
         from_addr: SocketAddr,
         peer_book: &Arc<std::sync::Mutex<PeerBook>>,
         gossip_engine: &Arc<std::sync::Mutex<GossipEngine>>,
-        peer_senders: &Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
+        _peer_senders: &Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
         event_tx: &mpsc::Sender<NetworkEvent>,
-        conn: &mut FramedConnection,
+        weak_outbound_tx: &mpsc::WeakSender<NetworkMessage>,
+        require_peer_auth: bool,
+        allowed_committee_ids: &[Hash512],
+        session_transcript: Option<Hash512>,
     ) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
 
-        peer_book.lock().unwrap().update_last_seen(&from_addr, now);
+        let is_authenticated = {
+            let mut book = lock_unpoison(peer_book);
+            book.update_last_seen(&from_addr, now);
+            book.is_authenticated(&from_addr)
+        };
+
+        // Si `require_peer_auth` está activo, solo permitir control/handshake hasta que se autentique
+        if require_peer_auth
+            && !is_authenticated
+            && !matches!(
+                msg,
+                NetworkMessage::Ping { .. }
+                    | NetworkMessage::Pong { .. }
+                    | NetworkMessage::Handshake { .. }
+                    | NetworkMessage::HandshakeAck { .. }
+                    | NetworkMessage::HandshakeChallenge { .. }
+                    | NetworkMessage::HandshakeChallengeResponse { .. }
+            )
+        {
+            return;
+        }
 
         match msg {
             NetworkMessage::Ping { nonce } => {
-                let _ = conn.send_message(&NetworkMessage::Pong { nonce }).await;
+                if let Some(tx) = weak_outbound_tx.upgrade() {
+                    let _ = tx.try_send(NetworkMessage::Pong { nonce });
+                }
             }
-            NetworkMessage::Pong { .. } => {
-                // Latido recibido correctamente
-            }
+            NetworkMessage::Pong { .. } => {}
             NetworkMessage::GossipTx { tx } => {
-                let is_new = gossip_engine
-                    .lock()
-                    .unwrap()
+                if tx.is_coinbase()
+                    || tx.inputs.is_empty()
+                    || tx.outputs.is_empty()
+                    || tx.size_bytes() > 4_000_000
+                {
+                    return;
+                }
+
+                let is_new = lock_unpoison(gossip_engine)
                     .process_inbound(&NetworkMessage::GossipTx { tx: tx.clone() });
                 if is_new {
                     let _ = event_tx
                         .send(NetworkEvent::TxReceived {
-                            tx: tx.clone(),
+                            tx,
                             from: from_addr,
                         })
                         .await;
-
-                    // Retransmitir a los demás pares (gossip flood)
-                    Self::forward_gossip(
-                        NetworkMessage::GossipTx { tx },
-                        from_addr,
-                        peer_senders,
-                    )
-                    .await;
                 }
             }
             NetworkMessage::GossipBlock { block } => {
-                let is_new = gossip_engine
-                    .lock()
-                    .unwrap()
-                    .process_inbound(&NetworkMessage::GossipBlock { block: block.clone() });
-                if is_new {
-                    peer_book
-                        .lock()
-                        .unwrap()
-                        .update_height(&from_addr, block.header.height);
+                if block.transactions.is_empty()
+                    || !block.transactions[0].is_coinbase()
+                    || !block.verify_merkle_root()
+                {
+                    return;
+                }
 
+                let is_new = lock_unpoison(gossip_engine)
+                    .process_inbound(&NetworkMessage::GossipBlock {
+                        block: block.clone(),
+                    });
+                if is_new {
                     let _ = event_tx
                         .send(NetworkEvent::BlockReceived {
-                            block: block.clone(),
+                            block,
                             from: from_addr,
                         })
                         .await;
-
-                    Self::forward_gossip(
-                        NetworkMessage::GossipBlock { block },
-                        from_addr,
-                        peer_senders,
-                    )
-                    .await;
                 }
             }
             NetworkMessage::GossipVote { vote } => {
-                let is_new = gossip_engine
-                    .lock()
-                    .unwrap()
+                if vote.signature.len() < 64
+                    || vote.voter.is_zero()
+                    || vote.block_hash.is_zero()
+                    || vote.height.as_u64() == 0
+                {
+                    return;
+                }
+
+                let is_new = lock_unpoison(gossip_engine)
                     .process_inbound(&NetworkMessage::GossipVote { vote: vote.clone() });
                 if is_new {
                     let _ = event_tx
                         .send(NetworkEvent::VoteReceived {
-                            vote: vote.clone(),
+                            vote,
                             from: from_addr,
                         })
                         .await;
-
-                    Self::forward_gossip(
-                        NetworkMessage::GossipVote { vote },
-                        from_addr,
-                        peer_senders,
-                    )
-                    .await;
                 }
             }
             NetworkMessage::GossipQc { qc } => {
-                let is_new = gossip_engine
-                    .lock()
-                    .unwrap()
+                if qc.signatures.is_empty() && !qc.is_genesis() {
+                    return;
+                }
+
+                let is_new = lock_unpoison(gossip_engine)
                     .process_inbound(&NetworkMessage::GossipQc { qc: qc.clone() });
                 if is_new {
-                    peer_book
-                        .lock()
-                        .unwrap()
-                        .update_height(&from_addr, qc.height);
-
                     let _ = event_tx
                         .send(NetworkEvent::QcReceived {
-                            qc: qc.clone(),
+                            qc,
                             from: from_addr,
                         })
                         .await;
-
-                    Self::forward_gossip(
-                        NetworkMessage::GossipQc { qc },
-                        from_addr,
-                        peer_senders,
-                    )
-                    .await;
                 }
             }
-            NetworkMessage::GossipCrList { cr_list } => {
-                let is_new = gossip_engine
-                    .lock()
-                    .unwrap()
-                    .process_inbound(&NetworkMessage::GossipCrList {
-                        cr_list: cr_list.clone(),
-                    });
+            NetworkMessage::GossipCrList { cr_list: _ } => {
+                // Las crLists sin firma de validador no se reenvían ni amplifican por gossip.
+            }
+            NetworkMessage::GossipSignedCrList { signed_cr_list } => {
+                if signed_cr_list.signature.len() < 64 || signed_cr_list.validator_id.is_zero() {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipSignedCrList {
+                        signed_cr_list: signed_cr_list.clone(),
+                    },
+                );
                 if is_new {
                     let _ = event_tx
-                        .send(NetworkEvent::CrListReceived {
-                            cr_list: cr_list.clone(),
+                        .send(NetworkEvent::SignedCrListReceived {
+                            signed_cr_list,
                             from: from_addr,
                         })
                         .await;
-
-                    Self::forward_gossip(
-                        NetworkMessage::GossipCrList { cr_list },
-                        from_addr,
-                        peer_senders,
-                    )
-                    .await;
                 }
+            }
+            NetworkMessage::GossipEncryptedTx { entry } => {
+                if entry.declared_spent_outpoints.is_empty()
+                    || !entry.decryption_shares.is_empty()
+                    || entry.ownership_proofs.len() != entry.declared_spent_outpoints.len()
+                {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipEncryptedTx {
+                        entry: entry.clone(),
+                    },
+                );
+                if is_new {
+                    let _ = event_tx
+                        .send(NetworkEvent::EncryptedTxReceived {
+                            entry,
+                            from: from_addr,
+                        })
+                        .await;
+                }
+            }
+            NetworkMessage::GossipDecryptionShare { blind_id, share } => {
+                if blind_id.is_zero() || share.participant_id == 0 {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipDecryptionShare {
+                        blind_id,
+                        share: share.clone(),
+                    },
+                );
+                if is_new {
+                    let _ = event_tx
+                        .send(NetworkEvent::DecryptionShareReceived {
+                            blind_id,
+                            share,
+                            from: from_addr,
+                        })
+                        .await;
+                }
+            }
+            NetworkMessage::GossipCompactBlock {
+                header,
+                coinbase,
+                short_tx_ids,
+            } => {
+                if !coinbase.is_coinbase() || header.height.as_u64() == 0 {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipCompactBlock {
+                        header: header.clone(),
+                        coinbase: coinbase.clone(),
+                        short_tx_ids: short_tx_ids.clone(),
+                    },
+                );
+                if is_new {
+                    let _ = event_tx
+                        .send(NetworkEvent::CompactBlockReceived {
+                            header,
+                            coinbase,
+                            short_tx_ids,
+                            from: from_addr,
+                        })
+                        .await;
+                }
+            }
+            NetworkMessage::GetPeers => {
+                let peers = lock_unpoison(peer_book).known_endpoints(32);
+                if let Some(tx) = weak_outbound_tx.upgrade() {
+                    let _ = tx.try_send(NetworkMessage::PeersList { peers });
+                }
+            }
+            NetworkMessage::PeersList { peers } => {
+                {
+                    let mut book = lock_unpoison(peer_book);
+                    for ep in &peers {
+                        book.add_known_endpoint(ep.clone());
+                    }
+                }
+                let _ = event_tx
+                    .send(NetworkEvent::PeersDiscovered {
+                        peers,
+                        from: from_addr,
+                    })
+                    .await;
+            }
+            NetworkMessage::GetBlockTxs {
+                block_hash,
+                missing_indices,
+            } => {
+                let _ = event_tx
+                    .send(NetworkEvent::GetBlockTxsRequested {
+                        block_hash,
+                        missing_indices,
+                        from: from_addr,
+                    })
+                    .await;
+            }
+            NetworkMessage::BlockTxsResponse {
+                block_hash,
+                transactions,
+            } => {
+                let _ = event_tx
+                    .send(NetworkEvent::BlockTxsReceived {
+                        block_hash,
+                        transactions,
+                        from: from_addr,
+                    })
+                    .await;
             }
             NetworkMessage::GetBlocks { start_height, count } => {
                 let _ = event_tx
@@ -744,22 +1089,117 @@ impl NetworkServer {
                     })
                     .await;
             }
-            NetworkMessage::Handshake { .. } | NetworkMessage::HandshakeAck { .. } => {
-                // Mensajes de negociación repetidos son ignorados
+            NetworkMessage::Handshake { .. } | NetworkMessage::HandshakeAck { .. } => {}
+            NetworkMessage::GossipTimeoutVote { timeout_vote } => {
+                if timeout_vote.signature.len() < 64 || timeout_vote.voter_id.is_zero() {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipTimeoutVote {
+                        timeout_vote: timeout_vote.clone(),
+                    },
+                );
+                if is_new {
+                    let _ = event_tx
+                        .send(NetworkEvent::TimeoutVoteReceived {
+                            timeout_vote,
+                            from: from_addr,
+                        })
+                        .await;
+                }
             }
-        }
-    }
-
-    /// Retransmite un mensaje de gossip a todos los peers activos excluyendo al emisor original.
-    async fn forward_gossip(
-        msg: NetworkMessage,
-        origin: SocketAddr,
-        peer_senders: &Arc<Mutex<HashMap<SocketAddr, mpsc::Sender<NetworkMessage>>>>,
-    ) {
-        let senders = peer_senders.lock().await;
-        for (addr, sender) in senders.iter() {
-            if *addr != origin {
-                let _ = sender.send(msg.clone()).await;
+            NetworkMessage::GossipTimeoutCert { timeout_cert } => {
+                if timeout_cert.signatures.is_empty() {
+                    return;
+                }
+                let is_new = lock_unpoison(gossip_engine).process_inbound(
+                    &NetworkMessage::GossipTimeoutCert {
+                        timeout_cert: timeout_cert.clone(),
+                    },
+                );
+                if is_new {
+                    let _ = event_tx
+                        .send(NetworkEvent::TimeoutCertReceived {
+                            timeout_cert,
+                            from: from_addr,
+                        })
+                        .await;
+                }
+            }
+            NetworkMessage::GetStateSnapshot => {
+                let _ = event_tx
+                    .send(NetworkEvent::StateSnapshotRequested { from: from_addr })
+                    .await;
+            }
+            NetworkMessage::StateSnapshotResponse {
+                height,
+                state_root,
+                snapshot_bytes,
+                header,
+                quorum_cert,
+            } => {
+                let _ = event_tx
+                    .send(NetworkEvent::StateSnapshotReceived {
+                        height,
+                        state_root,
+                        snapshot_bytes,
+                        header,
+                        quorum_cert,
+                        from: from_addr,
+                    })
+                    .await;
+            }
+            NetworkMessage::HandshakeChallenge { nonce } => {
+                let tr_bytes = session_transcript
+                    .map(|h| *h.as_bytes())
+                    .unwrap_or([0u8; 64]);
+                let _ = event_tx
+                    .send(NetworkEvent::ChallengeReceived {
+                        nonce,
+                        session_transcript: tr_bytes,
+                        from: from_addr,
+                    })
+                    .await;
+            }
+            NetworkMessage::HandshakeChallengeResponse {
+                signature,
+                public_key,
+                validator_id,
+            } => {
+                let computed_id = rots_crypto_hash::hash512(&public_key);
+                if computed_id.as_bytes() == validator_id.as_slice() {
+                    // C-NET-01: Verificar membresía del comité si está configurada
+                    if !allowed_committee_ids.is_empty()
+                        && !allowed_committee_ids.contains(&computed_id)
+                    {
+                        return;
+                    }
+                    let (nonce_opt, transcript_opt) = {
+                        let mut book = lock_unpoison(peer_book);
+                        let n = book.take_challenge_nonce(&from_addr);
+                        let t = book.session_transcript(&from_addr);
+                        (n, t)
+                    };
+                    // C-NET-01: Exigir OBLIGATORIAMENTE firma ligada al transcript ML-KEM-1024 (sin fallback clásico anti-MitM)
+                    if let (Some(nonce), Some(tr)) = (nonce_opt, transcript_opt) {
+                        let mut bound_buf =
+                            Vec::with_capacity(18 + nonce.len() + validator_id.len() + 64);
+                        bound_buf.extend_from_slice(b"rots_peer_auth_v2:");
+                        bound_buf.extend_from_slice(&nonce);
+                        bound_buf.extend_from_slice(&validator_id);
+                        bound_buf.extend_from_slice(tr.as_bytes());
+                        let bound_digest = rots_crypto_hash::hash512(&bound_buf);
+                        if rots_consensus_types::Vote::verify_signature_bytes(
+                            &public_key,
+                            &signature,
+                            bound_digest.as_bytes(),
+                        )
+                        .is_ok()
+                        {
+                            lock_unpoison(peer_book).mark_authenticated(&from_addr);
+                        }
+                    }
+                }
             }
         }
     }

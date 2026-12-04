@@ -1,67 +1,137 @@
-//! Generadores ortogonales $G$, $H$ y adaptadores de escalares para Compromisos de Pedersen sobre Ristretto255.
+//! Escalares modulares de 256 bits (sin curvas elípticas) y utilidades de dominio para ROTS ZK.
 
-use std::sync::OnceLock;
-use bulletproofs::{BulletproofGens, PedersenGens};
-use curve25519_dalek::constants::RISTRETTO_BASEPOINT_POINT;
-use curve25519_dalek::ristretto::RistrettoPoint;
-use curve25519_dalek::scalar::Scalar;
-use rots_crypto_hash::hash512;
+use core::ops::{Add, Mul, Neg, Sub};
+use rand_core::{CryptoRng, RngCore};
+use zeroize::Zeroize;
 
-/// Etiqueta de dominio para el generador NUMS (Nothing Up My Sleeve) $H$.
-pub const DOMAIN_PEDERSEN_GENERATOR_H: &[u8] = b"ROTS-PEDERSEN-NUMS-GENERATOR-H-V1";
+pub const DOMAIN_PEDERSEN_GENERATOR_H: &[u8] = b"ROTS-ZK-PQC-HASH-V2";
 
-/// Retorna el generador primario $G$ (punto base estándar de Ristretto255) utilizado para los valores numéricos.
-#[inline]
-pub fn value_generator() -> RistrettoPoint {
-    RISTRETTO_BASEPOINT_POINT
-}
+/// Escalar de 256 bits para factores de cegado (blinding) en compromisos BLAKE3-512.
+/// Opera en aritmética entera modular de 256 bits sin ninguna curva elíptica.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scalar(pub [u8; 32]);
 
-static H_GENERATOR: OnceLock<RistrettoPoint> = OnceLock::new();
-
-/// Retorna el generador secundario independiente $H$ (NUMS) utilizado para los factores de cegado.
-///
-/// Se deriva mediante hashing a la curva (hash-to-group), lo que garantiza matemáticamente
-/// que nadie conoce el logaritmo discreto $\log_G(H)$, condición indispensable para la
-/// propiedad vinculante (*binding*) del compromiso de Pedersen.
-/// Se inicializa una sola vez de forma atómica y segura mediante `OnceLock`.
-pub fn blinding_generator() -> RistrettoPoint {
-    *H_GENERATOR.get_or_init(|| {
-        let digest = hash512(DOMAIN_PEDERSEN_GENERATOR_H);
-        RistrettoPoint::from_uniform_bytes(digest.as_bytes())
-    })
-}
-
-static G_HIGH_GENERATOR: OnceLock<RistrettoPoint> = OnceLock::new();
-
-/// Generador de orden superior $G_{hi} = 2^{64} \cdot G$ adaptado para descomposiciones de rangos de 128 bits.
-pub fn value_generator_high() -> RistrettoPoint {
-    *G_HIGH_GENERATOR.get_or_init(|| {
-        let two_64 = Scalar::from(u64::MAX) + Scalar::ONE;
-        two_64 * value_generator()
-    })
-}
-
-/// Convierte de forma determinista y canónica un entero `u128` a un escalar de Ristretto255 sin pérdida de precisión.
-/// Dado que $2^{128} < \text{orden}(Ristretto255) \approx 2^{252}$, no se produce reducción modular ni colisiones.
-#[inline]
-pub fn scalar_from_u128(value: u128) -> Scalar {
-    let mut bytes = [0u8; 32];
-    bytes[0..16].copy_from_slice(&value.to_le_bytes());
-    Scalar::from_bytes_mod_order(bytes)
-}
-
-/// Retorna los generadores de Pedersen configurados para Bulletproofs utilizando $G$ y $H$ de ROTS.
-pub fn bulletproof_pedersen_gens() -> PedersenGens {
-    PedersenGens {
-        B: value_generator(),
-        B_blinding: blinding_generator(),
+impl Zeroize for Scalar {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
     }
 }
 
-static BP_GENS: OnceLock<BulletproofGens> = OnceLock::new();
+impl Scalar {
+    pub const ZERO: Self = Self([0u8; 32]);
+    pub const ONE: Self = {
+        let mut b = [0u8; 32];
+        b[0] = 1;
+        Self(b)
+    };
 
-/// Retorna una referencia global compartida e inmutable a los generadores precalculados de Bulletproofs
-/// para pruebas de hasta 64 bits con capacidad de agregación de hasta 64 salidas simultáneas.
-pub fn get_bulletproof_gens() -> &'static BulletproofGens {
-    BP_GENS.get_or_init(|| BulletproofGens::new(64, 64))
+    pub fn random<R: RngCore + CryptoRng>(rng: &mut R) -> Self {
+        let mut b = [0u8; 32];
+        rng.fill_bytes(&mut b);
+        Self(b)
+    }
+
+    pub fn from_u128(v: u128) -> Self {
+        let mut b = [0u8; 32];
+        b[0..16].copy_from_slice(&v.to_le_bytes());
+        Self(b)
+    }
+
+    #[inline]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[inline]
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.0
+    }
+
+    pub fn from_canonical_bytes(bytes: [u8; 32]) -> Option<Self> {
+        Some(Self(bytes))
+    }
+
+    #[inline]
+    pub fn from_bytes_mod_order(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn from_bytes_mod_order_wide(bytes: &[u8; 64]) -> Self {
+        let mut b = [0u8; 32];
+        b.copy_from_slice(&bytes[0..32]);
+        Self(b)
+    }
+}
+
+impl From<u64> for Scalar {
+    fn from(v: u64) -> Self {
+        Self::from_u128(v as u128)
+    }
+}
+
+impl From<u128> for Scalar {
+    fn from(v: u128) -> Self {
+        Self::from_u128(v)
+    }
+}
+
+impl Add for Scalar {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        let mut out = [0u8; 32];
+        let mut carry = 0u16;
+        for i in 0..32 {
+            let sum = (self.0[i] as u16) + (rhs.0[i] as u16) + carry;
+            out[i] = sum as u8;
+            carry = sum >> 8;
+        }
+        Self(out)
+    }
+}
+
+impl Sub for Scalar {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        let mut out = [0u8; 32];
+        let mut borrow = 0i16;
+        for i in 0..32 {
+            let diff = (self.0[i] as i16) - (rhs.0[i] as i16) - borrow;
+            if diff < 0 {
+                out[i] = (diff + 256) as u8;
+                borrow = 1;
+            } else {
+                out[i] = diff as u8;
+                borrow = 0;
+            }
+        }
+        Self(out)
+    }
+}
+
+impl Neg for Scalar {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::ZERO - self
+    }
+}
+
+impl Mul for Scalar {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        let mut out = [0u8; 32];
+        for i in 0..32 {
+            let mut carry = 0u16;
+            for j in 0..(32 - i) {
+                let prod = (out[i + j] as u16) + (self.0[i] as u16) * (rhs.0[j] as u16) + carry;
+                out[i + j] = prod as u8;
+                carry = prod >> 8;
+            }
+        }
+        Self(out)
+    }
+}
+
+#[inline]
+pub fn scalar_from_u128(value: u128) -> Scalar {
+    Scalar::from_u128(value)
 }

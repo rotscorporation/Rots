@@ -1,0 +1,131 @@
+================================================================================
+           SISTEMA DE COMISIONES Y ARQUITECTURA MONETARIA DE ROTS NETWORK
+================================================================================
+
+1. ¿POR QUÉ EN LA PRUEBA SE UTILIZÓ 1 ROTS DE COMISIÓN?
+--------------------------------------------------------------------------------
+En el test de integración automatizado (two_nodes_tx_roundtrip_test.rs) y en la 
+demostración en vivo (two_nodes_demo.rs), se fijó explícitamente:
+
+    let fee = Amount::from_rots(1);
+
+Esto se hizo EXCLUSIVAMENTE con fines pedagógicos y visuales en consola:
+- Permitió que las operaciones fueran números enteros claros y fáciles de seguir:
+  (88 ROTS iniciales - 10 ROTS enviados - 1 ROTS de comisión = 77 ROTS finales).
+- NO ES una regla fija del protocolo ni la comisión obligatoria de la red.
+
+
+2. ¿CÓMO FUNCIONAN REALMENTE LAS COMISIONES EN LA RED ROTS?
+--------------------------------------------------------------------------------
+ROTS Network implementa un modelo de comisiones por mercado dinámico basado en 
+peso de bytes (Fee Rate por byte), similar al modelo UTXO de Bitcoin, pero con 
+la granularidad de 18 decimales como Ethereum.
+
+A. Tasa Mínima de Red (Anti-Spam en Mempool):
+   En la configuración de la mempool (crates/rots-mempool/src/config.rs):
+   
+       pub min_fee_rate_per_byte: u128 = 1; // 1 Allianz por byte
+
+   Cualquier transacción que ofrezca al menos 1 unidad atómica (Allianz) por 
+   cada byte de su peso es válida y aceptada en la Mempool.
+
+B. Peso de las Transacciones Post-Cuánticas y Capacidad:
+   Debido al uso de firmas post-cuánticas del NIST Nivel 5 (ML-DSA-87 / Dilithium), 
+   una transacción estándar con 1 entrada y 2 salidas pesa entre 2.500 y 7.470 bytes.
+   
+   Con bloques de 4 MB y cadencia canónica de 4 segundos:
+   - Capacidad por bloque: ~560 transacciones de usuario.
+   - Rendimiento: ~140 TPS (superando con holgura los 124 TPS objetivo).
+   - Capacidad diaria: 12.096.000 transacciones al día.
+   
+   La comisión mínima estricta aceptada por la red para una transacción típica es de:
+   
+       7.470 bytes * 1 Allianz/byte = 7.470 Allianz
+       = 0.000000000000007470 ROTS (prácticamente cero).
+
+C. Comisión Sugerida por Billetera (Default):
+   En el constructor de transacciones (crates/rots-node/src/cli/tx_builder.rs):
+   
+       DEFAULT_TX_FEE = 1.000.000.000.000.000 Allianz (0.001 ROTS = 1.000 Sudakas)
+
+   Esta es una sugerencia conservadora para asegurar prioridad absoluta en 
+   el siguiente bloque de 4 segundos, pero el emisor puede reducirla libremente.
+
+
+3. JERARQUÍA CANÓNICA DE SUB-UNIDADES MONETARIAS (18 DECIMALES)
+--------------------------------------------------------------------------------
+El tipo Amount (crates/rots-types/src/amount.rs) maneja internamente un entero 
+u128 que representa unidades atómicas Allianz, garantizando precisión exacta sin 
+errores de redondeo de punto flotante.
+
+La escala oficial de la red ROTS es:
+
+  • 1 Kelly   = 1.000.000 Allianz (10^6 Allianz)
+  • 1 Sudaka  = 1.000.000 Kelly   = 1.000.000.000.000 Allianz (10^12 Allianz)
+  • 1 ROTS    = 1.000.000 Sudaka  = 1.000.000.000.000.000.000 Allianz (10^18 Allianz)
+
+Tabla de Equivalencias:
++----------+------------------------------------+--------------------------+
+| Denom.   | Unidades Indivisibles (Allianz)    | Notación Decimal en ROTS |
++----------+------------------------------------+--------------------------+
+| Allianz  | 1                                  | 0.000000000000000001     |
+| Kelly    | 1.000.000                          | 0.000000000001000000     |
+| Sudaka   | 1.000.000.000.000                  | 0.000001000000000000     |
+| ROTS     | 1.000.000.000.000.000.000          | 1.000000000000000000     |
++----------+------------------------------------+--------------------------+
+
+
+4. ANÁLISIS ECONÓMICO: ¿QUÉ PASARÁ CUANDO 1 ROTS VALGA $1.000.000 USD?
+--------------------------------------------------------------------------------
+Si asumimos un escenario donde 1 ROTS alcanza un valor de $1.000.000 USD:
+
+A. Valor de las Sub-unidades en Moneda Fiat:
+   • 1 ROTS   = $1.000.000,00 USD
+   • 1 Sudaka = $1,00 USD       (El Sudaka se convierte en la unidad de uso diario)
+   • 1 Kelly  = $0,000001 USD   (Permite microtransacciones y fracciones de centavo)
+   • 1 Allianz= $0,000000000001 USD (10^-12 dólares)
+
+B. Costo Real de las Comisiones en ese Escenario:
+   Los usuarios NUNCA pagarán 1 ROTS de comisión (nadie pagará 1 millón de dólares 
+   por transferir). El software de billetera cotizará la comisión en Sudakas o Kellys:
+
+   1. Comisión Mínima de Red (7.470 Allianz):
+      Costo = 7.470 * $0,000000000001 USD = $0,00000000747 USD (inapreciable).
+
+   2. Comisión Rápida Normal (10.000 Kellys = 0,01 Sudaka):
+      Costo = 0,01 * $1,00 USD = $0,01 USD (exactamente 1 centavo de dólar).
+
+   3. Comisión con Alta Prioridad / Congestión Extrema (1 Sudaka):
+      Costo = 1 * $1,00 USD = $1,00 USD (un dólar).
+
+
+5. PARÁMETROS CANÓNICOS DE LA RED (4 SEGUNDOS & 140 TPS)
+--------------------------------------------------------------------------------
+- Cadencia de Bloque: 4 segundos (HotStuff 2-Chain BFT).
+- Tamaño Máximo de Bloque: 4 MB (4.194.304 bytes).
+- Capacidad por Bloque: ~560 transacciones (~140 TPS).
+- Bloques por Día: 21.600 bloques/día.
+- Ventana de Poda Rodante de 31 Días: 669.600 bloques retenidos en disco.
+- Emisión Canónica Total: 187.920.000 bloques a lo largo de 8.700 días.
+
+
+6. REFERENCIAS EN EL CÓDIGO FUENTE
+--------------------------------------------------------------------------------
+- Parámetros de bloque y peso:
+  crates/rots-consensus-types/src/block.rs
+  crates/rots-mempool/src/config.rs
+
+- Cadencia temporal y poda de 31 días:
+  crates/rots-storage/src/pruner.rs
+  crates/rots-monetary/src/constants.rs
+
+- Tipos monetarios y 18 decimales:
+  crates/rots-types/src/amount.rs
+
+- Motor de la Mempool y validación:
+  crates/rots-mempool/src/pool.rs
+
+- Constructor de transacciones y comisiones:
+  crates/rots-node/src/cli/tx_builder.rs
+
+================================================================================

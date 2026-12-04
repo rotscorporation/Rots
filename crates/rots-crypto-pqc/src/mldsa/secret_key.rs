@@ -81,9 +81,15 @@ impl Clone for MlDsa87SecretKey {
     }
 }
 
+impl Zeroize for MlDsa87SecretKey {
+    fn zeroize(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
 impl Drop for MlDsa87SecretKey {
     fn drop(&mut self) {
-        self.bytes.zeroize();
+        self.zeroize();
     }
 }
 

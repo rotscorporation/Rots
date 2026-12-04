@@ -9,66 +9,78 @@ use crate::error::StorageError;
 
 #[inline]
 pub(crate) fn read_u32_le(bytes: &[u8], offset: &mut usize) -> Result<u32, StorageError> {
-    if bytes.len() < *offset + 4 {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| StorageError::SerializationError("Desbordamiento de offset al leer u32".into()))?;
+    if bytes.len() < end {
         return Err(StorageError::SerializationError(format!(
             "Bytes insuficientes para leer u32 en offset {}",
             *offset
         )));
     }
     let val = u32::from_le_bytes(
-        bytes[*offset..*offset + 4]
+        bytes[*offset..end]
             .try_into()
             .map_err(|_| StorageError::SerializationError("Error al convertir slice a [u8; 4]".into()))?,
     );
-    *offset += 4;
+    *offset = end;
     Ok(val)
 }
 
 #[inline]
 pub(crate) fn read_u64_le(bytes: &[u8], offset: &mut usize) -> Result<u64, StorageError> {
-    if bytes.len() < *offset + 8 {
+    let end = offset
+        .checked_add(8)
+        .ok_or_else(|| StorageError::SerializationError("Desbordamiento de offset al leer u64".into()))?;
+    if bytes.len() < end {
         return Err(StorageError::SerializationError(format!(
             "Bytes insuficientes para leer u64 en offset {}",
             *offset
         )));
     }
     let val = u64::from_le_bytes(
-        bytes[*offset..*offset + 8]
+        bytes[*offset..end]
             .try_into()
             .map_err(|_| StorageError::SerializationError("Error al convertir slice a [u8; 8]".into()))?,
     );
-    *offset += 8;
+    *offset = end;
     Ok(val)
 }
 
 #[inline]
 pub(crate) fn read_u128_le(bytes: &[u8], offset: &mut usize) -> Result<u128, StorageError> {
-    if bytes.len() < *offset + 16 {
+    let end = offset
+        .checked_add(16)
+        .ok_or_else(|| StorageError::SerializationError("Desbordamiento de offset al leer u128".into()))?;
+    if bytes.len() < end {
         return Err(StorageError::SerializationError(format!(
             "Bytes insuficientes para leer u128 en offset {}",
             *offset
         )));
     }
     let val = u128::from_le_bytes(
-        bytes[*offset..*offset + 16]
+        bytes[*offset..end]
             .try_into()
             .map_err(|_| StorageError::SerializationError("Error al convertir slice a [u8; 16]".into()))?,
     );
-    *offset += 16;
+    *offset = end;
     Ok(val)
 }
 
 #[inline]
 pub(crate) fn read_hash512(bytes: &[u8], offset: &mut usize) -> Result<Hash512, StorageError> {
-    if bytes.len() < *offset + 64 {
+    let end = offset
+        .checked_add(64)
+        .ok_or_else(|| StorageError::SerializationError("Desbordamiento de offset al leer Hash512".into()))?;
+    if bytes.len() < end {
         return Err(StorageError::SerializationError(format!(
             "Bytes insuficientes para leer Hash512 en offset {}",
             *offset
         )));
     }
-    let hash = Hash512::try_from_slice(&bytes[*offset..*offset + 64])
+    let hash = Hash512::try_from_slice(&bytes[*offset..end])
         .map_err(|e| StorageError::SerializationError(e.to_string()))?;
-    *offset += 64;
+    *offset = end;
     Ok(hash)
 }
 
@@ -114,13 +126,22 @@ impl StorageCodec {
             let voter = read_hash512(bytes, &mut offset)?;
             let sig_len = read_u32_le(bytes, &mut offset)? as usize;
 
-            if bytes.len() < offset + sig_len {
+            let sig_end = offset
+                .checked_add(sig_len)
+                .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de firma QC".into()))?;
+            if bytes.len() < sig_end {
                 return Err(StorageError::SerializationError("Cuerpo de firma de QC truncado".into()));
             }
-            let sig = bytes[offset..offset + sig_len].to_vec();
-            offset += sig_len;
+            let sig = bytes[offset..sig_end].to_vec();
+            offset = sig_end;
 
             signatures.push((voter, sig));
+        }
+
+        if offset != bytes.len() {
+            return Err(StorageError::SerializationError(
+                "Bytes excedentes inesperados al final de QuorumCertificate".into(),
+            ));
         }
 
         Ok(QuorumCertificate {
@@ -145,6 +166,8 @@ impl StorageCodec {
         let qc_bytes = Self::encode_qc(&header.justify_qc);
         buf.extend_from_slice(&(qc_bytes.len() as u32).to_le_bytes());
         buf.extend_from_slice(&qc_bytes);
+        buf.extend_from_slice(&(header.proposer_signature.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&header.proposer_signature);
         buf
     }
 
@@ -160,11 +183,26 @@ impl StorageCodec {
         let proposer = read_hash512(bytes, &mut offset)?;
 
         let qc_len = read_u32_le(bytes, &mut offset)? as usize;
-        if bytes.len() < offset + qc_len {
+        let qc_end = offset
+            .checked_add(qc_len)
+            .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de justify_qc".into()))?;
+        if bytes.len() < qc_end {
             return Err(StorageError::SerializationError("Justify QC truncado en cabecera".into()));
         }
-        let justify_qc = Self::decode_qc(&bytes[offset..offset + qc_len])?;
-        offset += qc_len;
+        let justify_qc = Self::decode_qc(&bytes[offset..qc_end])?;
+        offset = qc_end;
+
+        let sig_len = read_u32_le(bytes, &mut offset)? as usize;
+        let sig_end = offset.checked_add(sig_len).ok_or_else(|| {
+            StorageError::SerializationError("Desbordamiento en proposer_signature".into())
+        })?;
+        if sig_len > 16_384 || bytes.len() < sig_end {
+            return Err(StorageError::SerializationError(
+                "proposer_signature inválida o truncada en cabecera".into(),
+            ));
+        }
+        let proposer_signature = bytes[offset..sig_end].to_vec();
+        offset = sig_end;
 
         let header = BlockHeader {
             parent_hash,
@@ -175,6 +213,7 @@ impl StorageCodec {
             timestamp,
             proposer,
             justify_qc,
+            proposer_signature,
         };
 
         Ok((header, offset))
@@ -192,6 +231,21 @@ impl StorageCodec {
             let tx_bytes = tx.to_bytes_with_witness();
             buf.extend_from_slice(&(tx_bytes.len() as u32).to_le_bytes());
             buf.extend_from_slice(&tx_bytes);
+        }
+
+        if !block.equivocations.is_empty() {
+            buf.extend_from_slice(b"EQV1");
+            buf.extend_from_slice(&(block.equivocations.len() as u32).to_le_bytes());
+            for (v1, v2) in &block.equivocations {
+                for v in [v1, v2] {
+                    buf.extend_from_slice(v.block_hash.as_bytes());
+                    buf.extend_from_slice(&v.view.as_u64().to_le_bytes());
+                    buf.extend_from_slice(&v.height.as_u64().to_le_bytes());
+                    buf.extend_from_slice(v.voter.as_bytes());
+                    buf.extend_from_slice(&(v.signature.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&v.signature);
+                }
+            }
         }
 
         buf
@@ -213,11 +267,19 @@ impl StorageCodec {
         let mut offset = 0;
         let header_len = read_u32_le(bytes, &mut offset)? as usize;
 
-        if bytes.len() < offset + header_len {
+        let header_end = offset
+            .checked_add(header_len)
+            .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de cabecera".into()))?;
+        if bytes.len() < header_end {
             return Err(StorageError::SerializationError("Cabecera de bloque truncada".into()));
         }
-        let (header, _) = Self::decode_header(&bytes[offset..offset + header_len])?;
-        offset += header_len;
+        let (header, header_consumed) = Self::decode_header(&bytes[offset..header_end])?;
+        if header_consumed != header_len {
+            return Err(StorageError::SerializationError(
+                "Longitud declarada de cabecera no coincide con los bytes consumidos".into(),
+            ));
+        }
+        offset = header_end;
 
         let tx_count = read_u32_le(bytes, &mut offset)? as usize;
 
@@ -233,14 +295,72 @@ impl StorageCodec {
         for _ in 0..tx_count {
             let tx_len = read_u32_le(bytes, &mut offset)? as usize;
 
-            if bytes.len() < offset + tx_len {
+            let tx_end = offset
+                .checked_add(tx_len)
+                .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de transacción".into()))?;
+            if bytes.len() < tx_end {
                 return Err(StorageError::SerializationError("Cuerpo de transacción truncado".into()));
             }
-            let (tx, _) = Self::decode_transaction(&bytes[offset..offset + tx_len])?;
-            offset += tx_len;
+            let (tx, tx_consumed) = Self::decode_transaction(&bytes[offset..tx_end])?;
+            if tx_consumed != tx_len {
+                return Err(StorageError::SerializationError(
+                    "Longitud declarada de transacción no coincide con los bytes consumidos".into(),
+                ));
+            }
+            offset = tx_end;
             transactions.push(tx);
         }
 
-        Block::new(header, transactions).map_err(|e| StorageError::SerializationError(e.to_string()))
+        let mut equivocations = Vec::new();
+        if offset < bytes.len() {
+            if bytes.len().saturating_sub(offset) < 8 || &bytes[offset..offset + 4] != b"EQV1" {
+                return Err(StorageError::SerializationError(
+                    "Bytes excedentes inesperados al final del bloque".into(),
+                ));
+            }
+            offset += 4;
+            let eq_count = read_u32_le(bytes, &mut offset)? as usize;
+            if eq_count > rots_consensus_types::block::MAX_BLOCK_EQUIVOCATIONS {
+                return Err(StorageError::SerializationError(
+                    "Cantidad de evidencias de equivocación excede el máximo permitido".into(),
+                ));
+            }
+            equivocations.reserve(eq_count);
+            for _ in 0..eq_count {
+                let mut pair = Vec::with_capacity(2);
+                for _ in 0..2 {
+                    let block_hash = read_hash512(bytes, &mut offset)?;
+                    let view = ViewNumber::new(read_u64_le(bytes, &mut offset)?);
+                    let height = BlockHeight::new(read_u64_le(bytes, &mut offset)?);
+                    let voter = read_hash512(bytes, &mut offset)?;
+                    let sig_len = read_u32_le(bytes, &mut offset)? as usize;
+                    if sig_len > 16_384 || bytes.len().saturating_sub(offset) < sig_len {
+                        return Err(StorageError::SerializationError(
+                            "Firma de voto truncada o excesiva en evidencia de equivocación".into(),
+                        ));
+                    }
+                    let signature = bytes[offset..offset + sig_len].to_vec();
+                    offset += sig_len;
+                    pair.push(rots_consensus_types::Vote {
+                        block_hash,
+                        view,
+                        height,
+                        voter,
+                        signature,
+                    });
+                }
+                let v2 = pair.pop().unwrap();
+                let v1 = pair.pop().unwrap();
+                equivocations.push((v1, v2));
+            }
+            if offset != bytes.len() {
+                return Err(StorageError::SerializationError(
+                    "Bytes excedentes inesperados tras evidencias de equivocación".into(),
+                ));
+            }
+        }
+
+        Block::new_with_equivocations(header, transactions, equivocations)
+            .map_err(|e| StorageError::SerializationError(e.to_string()))
     }
 }

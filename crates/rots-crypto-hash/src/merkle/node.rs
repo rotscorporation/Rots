@@ -9,6 +9,8 @@ pub enum Direction {
     Left,
     /// El hermano está situado a la derecha del nodo en evaluación.
     Right,
+    /// El nodo no tiene hermano en este nivel y es promovido mediante hash de dominio.
+    Promoted,
 }
 
 /// Un paso individual en el camino hacia la raíz de Merkle.

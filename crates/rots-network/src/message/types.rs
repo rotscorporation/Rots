@@ -1,8 +1,11 @@
 //! Tipos de mensajes del protocolo de red P2P de ROTS.
 
-use rots_consensus_types::{Block, QuorumCertificate, Vote};
+use rots_consensus_types::{
+    Block, BlockHeader, QuorumCertificate, TimeoutCertificate, TimeoutVote, Vote,
+};
 use rots_crypto_hash::Hash512;
-use rots_mempool::InclusionList;
+use rots_crypto_threshold::decryption::DecryptionShare;
+use rots_mempool::{EncryptedMempoolEntry, InclusionList, SignedInclusionList};
 use rots_tx::Transaction;
 use rots_types::BlockHeight;
 
@@ -20,6 +23,10 @@ pub enum MessageType {
     Ping = 0x03,
     /// Respuesta a comprobación de vida.
     Pong = 0x04,
+    /// Desafío criptográfico enviado durante el handshake para autenticar la identidad del peer.
+    HandshakeChallenge = 0x05,
+    /// Respuesta firmada al desafío de autenticación del handshake.
+    HandshakeChallengeResponse = 0x06,
     /// Difusión (gossip) de transacción no confirmada.
     GossipTx = 0x10,
     /// Difusión (gossip) de propuesta de bloque.
@@ -30,10 +37,34 @@ pub enum MessageType {
     GossipQc = 0x13,
     /// Difusión (gossip) de lista de inclusión forzada (crList) anti-censura.
     GossipCrList = 0x14,
+    /// Difusión (gossip) de bloque compacto (cabecera + coinbase + IDs cortos de txs).
+    GossipCompactBlock = 0x15,
+    /// Difusión (gossip) de voto de expiración de vista (TimeoutVote).
+    GossipTimeoutVote = 0x16,
+    /// Difusión (gossip) de certificado de expiración de vista (TimeoutCertificate).
+    GossipTimeoutCert = 0x17,
+    /// Difusión (gossip) de lista de inclusión firmada criptográficamente por un validador.
+    GossipSignedCrList = 0x18,
+    /// Difusión (gossip) de transacción cifrada por umbral para la mempool a ciegas anti-MEV.
+    GossipEncryptedTx = 0x19,
+    /// Difusión (gossip) de cuota parcial de descifrado por umbral de un validador.
+    GossipDecryptionShare = 0x1A,
     /// Petición de sincronización de rango de bloques.
     GetBlocks = 0x20,
     /// Respuesta con lista de bloques solicitados.
     BlocksResponse = 0x21,
+    /// Petición de lista de peers activos (PEX descentralizado).
+    GetPeers = 0x22,
+    /// Respuesta con endpoints de peers conocidos (IP/.onion).
+    PeersList = 0x23,
+    /// Solicitud de transacciones faltantes para reconstruir un bloque compacto.
+    GetBlockTxs = 0x24,
+    /// Respuesta con las transacciones solicitadas para un bloque compacto.
+    BlockTxsResponse = 0x25,
+    /// Solicitud de snapshot de estado UTXO para State Sync tras poda histórica.
+    GetStateSnapshot = 0x26,
+    /// Respuesta con snapshot de estado UTXO verificado.
+    StateSnapshotResponse = 0x27,
 }
 
 impl TryFrom<u8> for MessageType {
@@ -45,13 +76,27 @@ impl TryFrom<u8> for MessageType {
             0x02 => Ok(Self::HandshakeAck),
             0x03 => Ok(Self::Ping),
             0x04 => Ok(Self::Pong),
+            0x05 => Ok(Self::HandshakeChallenge),
+            0x06 => Ok(Self::HandshakeChallengeResponse),
             0x10 => Ok(Self::GossipTx),
             0x11 => Ok(Self::GossipBlock),
             0x12 => Ok(Self::GossipVote),
             0x13 => Ok(Self::GossipQc),
             0x14 => Ok(Self::GossipCrList),
+            0x15 => Ok(Self::GossipCompactBlock),
+            0x16 => Ok(Self::GossipTimeoutVote),
+            0x17 => Ok(Self::GossipTimeoutCert),
+            0x18 => Ok(Self::GossipSignedCrList),
+            0x19 => Ok(Self::GossipEncryptedTx),
+            0x1A => Ok(Self::GossipDecryptionShare),
             0x20 => Ok(Self::GetBlocks),
             0x21 => Ok(Self::BlocksResponse),
+            0x22 => Ok(Self::GetPeers),
+            0x23 => Ok(Self::PeersList),
+            0x24 => Ok(Self::GetBlockTxs),
+            0x25 => Ok(Self::BlockTxsResponse),
+            0x26 => Ok(Self::GetStateSnapshot),
+            0x27 => Ok(Self::StateSnapshotResponse),
             other => Err(NetworkError::UnknownMessageType(other)),
         }
     }
@@ -100,6 +145,25 @@ pub enum NetworkMessage {
     GossipCrList {
         cr_list: InclusionList,
     },
+    /// Lista de inclusión firmada criptográficamente por un validador del comité activo.
+    GossipSignedCrList {
+        signed_cr_list: SignedInclusionList,
+    },
+    /// Transacción cifrada por umbral para la mempool a ciegas anti-MEV.
+    GossipEncryptedTx {
+        entry: Box<EncryptedMempoolEntry>,
+    },
+    /// Cuota parcial de descifrado por umbral emitida por un validador para `blind_id`.
+    GossipDecryptionShare {
+        blind_id: Hash512,
+        share: DecryptionShare,
+    },
+    /// Propuesta de bloque compacto (cabecera + coinbase + IDs cortos de 16 bytes) para ahorrar ancho de banda.
+    GossipCompactBlock {
+        header: Box<BlockHeader>,
+        coinbase: Box<Transaction>,
+        short_tx_ids: Vec<[u8; 16]>,
+    },
     /// Petición de descarga de bloques consecutivos para sincronización.
     GetBlocks {
         start_height: BlockHeight,
@@ -108,6 +172,54 @@ pub enum NetworkMessage {
     /// Lote de bloques enviados en respuesta a `GetBlocks`.
     BlocksResponse {
         blocks: Vec<Block>,
+    },
+    /// Petición de intercambio descentralizado de peers (PEX).
+    GetPeers,
+    /// Respuesta con lista de endpoints conocidos (IP o `.onion:puerto`).
+    PeersList {
+        peers: Vec<String>,
+    },
+    /// Solicitud de transacciones faltantes para completar un bloque compacto.
+    GetBlockTxs {
+        block_hash: Hash512,
+        missing_indices: Vec<u32>,
+    },
+    /// Respuesta con transacciones faltantes indexadas para un bloque compacto.
+    BlockTxsResponse {
+        block_hash: Hash512,
+        transactions: Vec<(u32, Transaction)>,
+    },
+    /// Voto de expiración de vista (View-Change).
+    GossipTimeoutVote {
+        timeout_vote: TimeoutVote,
+    },
+    /// Certificado de expiración de vista (TimeoutCertificate).
+    GossipTimeoutCert {
+        timeout_cert: TimeoutCertificate,
+    },
+    /// Petición de snapshot de estado UTXO para State Sync.
+    GetStateSnapshot,
+    /// Respuesta con snapshot serializado del estado UTXO autenticado por cabecera + QuorumCertificate BFT.
+    StateSnapshotResponse {
+        height: BlockHeight,
+        state_root: Hash512,
+        snapshot_bytes: Vec<u8>,
+        header: Option<Box<BlockHeader>>,
+        quorum_cert: Option<QuorumCertificate>,
+    },
+    /// Desafío criptográfico enviado durante el handshake para autenticar la identidad del peer.
+    HandshakeChallenge {
+        /// Nonce aleatorio de 32 bytes.
+        nonce: Vec<u8>,
+    },
+    /// Respuesta firmada al desafío de autenticación del handshake.
+    HandshakeChallengeResponse {
+        /// Firma PQC sobre BLAKE3("rots_peer_auth:" || nonce || validator_id).
+        signature: Vec<u8>,
+        /// Clave pública PQC completa del validador (para verificación).
+        public_key: Vec<u8>,
+        /// ID del validador (hash BLAKE3-512 de su clave pública).
+        validator_id: Vec<u8>,
     },
 }
 
@@ -124,8 +236,22 @@ impl NetworkMessage {
             Self::GossipVote { .. } => MessageType::GossipVote,
             Self::GossipQc { .. } => MessageType::GossipQc,
             Self::GossipCrList { .. } => MessageType::GossipCrList,
+            Self::GossipSignedCrList { .. } => MessageType::GossipSignedCrList,
+            Self::GossipEncryptedTx { .. } => MessageType::GossipEncryptedTx,
+            Self::GossipDecryptionShare { .. } => MessageType::GossipDecryptionShare,
+            Self::GossipCompactBlock { .. } => MessageType::GossipCompactBlock,
             Self::GetBlocks { .. } => MessageType::GetBlocks,
             Self::BlocksResponse { .. } => MessageType::BlocksResponse,
+            Self::GetPeers => MessageType::GetPeers,
+            Self::PeersList { .. } => MessageType::PeersList,
+            Self::GetBlockTxs { .. } => MessageType::GetBlockTxs,
+            Self::BlockTxsResponse { .. } => MessageType::BlockTxsResponse,
+            Self::GossipTimeoutVote { .. } => MessageType::GossipTimeoutVote,
+            Self::GossipTimeoutCert { .. } => MessageType::GossipTimeoutCert,
+            Self::GetStateSnapshot => MessageType::GetStateSnapshot,
+            Self::StateSnapshotResponse { .. } => MessageType::StateSnapshotResponse,
+            Self::HandshakeChallenge { .. } => MessageType::HandshakeChallenge,
+            Self::HandshakeChallengeResponse { .. } => MessageType::HandshakeChallengeResponse,
         }
     }
 }

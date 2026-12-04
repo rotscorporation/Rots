@@ -11,6 +11,8 @@ pub enum MempoolError {
     TransactionAlreadyExists(Hash512),
     /// Conflicto: la transacción intenta gastar un outpoint ya reservado por otra transacción no confirmada.
     OutpointConflict { outpoint: Box<OutPoint>, existing_tx_id: Hash512 },
+    /// Conflicto post-cuántico: la transacción intenta gastar un Nullifier ya reclamado por otra transacción en mempool.
+    NullifierConflict { nullifier: rots_crypto_zk::PqcNullifier, existing_tx_id: Hash512 },
     /// La mempool ha alcanzado su capacidad máxima en número o memoria.
     MempoolFull,
     /// La tasa de comisión (fee rate) es inferior a la tasa mínima requerida por la red.
@@ -35,6 +37,9 @@ impl fmt::Display for MempoolError {
             Self::TransactionAlreadyExists(id) => write!(f, "La transacción ya existe en mempool: {id}"),
             Self::OutpointConflict { outpoint, existing_tx_id } => {
                 write!(f, "Conflicto de outpoint {outpoint}: ya reclamado en mempool por {existing_tx_id}")
+            }
+            Self::NullifierConflict { nullifier, existing_tx_id } => {
+                write!(f, "Conflicto de Nullifier {nullifier}: ya reclamado en mempool por {existing_tx_id}")
             }
             Self::MempoolFull => write!(f, "La mempool está saturada"),
             Self::FeeRateTooLow { fee_rate, min_required } => {

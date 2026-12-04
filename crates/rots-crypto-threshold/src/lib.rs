@@ -1,25 +1,28 @@
-//! Crate rots-crypto-threshold: Criptografía por umbral para mempool a ciegas y resistencia anti-MEV en ROTS.
+//! Crate rots-crypto-threshold: Criptografía por umbral 100% post-cuántica para mempool a ciegas en ROTS.
 //!
-//! Implementa una arquitectura criptográfica híbrida post-cuántica:
-//! - Generación de claves distribuidas (DKG) y Verifiable Secret Sharing (VSS) de Feldman.
-//! - Cifrado por umbral híbrido Post-Cuántico (NIST FIPS 203 ML-KEM-1024 + Ristretto255 ElGamal).
-//!   Garantiza seguridad IND-CCA2 resistente a computación cuántica: incluso si el algoritmo
-//!   de Shor resuelve el logaritmo discreto sobre Ristretto255, la confidencialidad de la
-//!   mempool permanece protegida por reticulados (Module-LWE).
-//! - Cuotas de descifrado parciales con pruebas de conocimiento cero DLEQ (Chaum-Pedersen) contra trampas de validadores.
-//! - Reconstrucción de secretos y descifrado de transacciones por interpolación de Lagrange tras sellar el bloque en BFT.
+//! Implementa una arquitectura libre de curvas elípticas:
+//! - Cuerpo finito primo $\mathbb{F}_p$ ($p = 2^{255}-19$) en tiempo constante.
+//! - Shamir Secret Sharing verificable con compromisos BLAKE3-512.
+//! - Encapsulación individual de cuotas con ML-KEM-1024 (NIST FIPS 203).
+//! - Cifrado simétrico autenticado BLAKE3-XOF AEAD.
 
 pub mod decryption;
 pub mod dkg;
 pub mod encryption;
 pub mod error;
+pub mod field;
 pub mod scalar;
 
 pub use decryption::{DecryptionCombiner, DecryptionShare, DleqProof, PqcHybridDecryptionCombiner};
-pub use dkg::{FeldmanVss, Polynomial, PrivateShare, ThresholdKeySet};
+pub use dkg::{
+    DistributedPrivateShare, DkgComplaint, DkgParticipant, DkgRevealedShare,
+    DkgRound1Contribution, DkgRound2Package, FeldmanVss, Polynomial, PrivateShare,
+    ThresholdKeySet,
+};
 pub use encryption::{
-    PqcHybridThresholdCiphertext, PqcHybridThresholdEncryptor, ThresholdCiphertext,
-    ThresholdEncryptor,
+    EncapsulatedThresholdShare, PqcHybridThresholdCiphertext, PqcHybridThresholdEncryptor,
+    ThresholdCiphertext, ThresholdEncryptor,
 };
 pub use error::ThresholdError;
+pub use field::FieldElement;
 pub use scalar::lagrange_coefficient;

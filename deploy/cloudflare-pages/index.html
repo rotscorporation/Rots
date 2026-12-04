@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>ROTS NETWORK — Explorer</title>
     <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -649,6 +650,15 @@
         </div>
 
         <div class="controls-block">
+            <div class="lang-switch" style="display:flex; border:1px solid var(--border-subtle); overflow:hidden;">
+                <button id="btnLangEs" onclick="applyLanguage('es')" style="background:var(--gold-subtle); color:var(--gold-accent); border:none; padding:6px 10px; font-size:10px; letter-spacing:0.1em; cursor:pointer; font-family:inherit;">ES</button>
+                <button id="btnLangEn" onclick="applyLanguage('en')" style="background:transparent; color:var(--text-secondary); border:none; padding:6px 10px; font-size:10px; letter-spacing:0.1em; cursor:pointer; font-family:inherit;">EN</button>
+            </div>
+
+            <a href="paper.html" class="github-link" id="headerPaperLink" title="Whitepaper Técnico">
+                <span>Whitepaper</span>
+            </a>
+
             <a href="https://github.com/rotscorporation/Rots" target="_blank" rel="noopener noreferrer" class="github-link" title="Ver código fuente en GitHub">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path>
@@ -692,32 +702,33 @@
         </div>
 
         <div class="metric-card">
-            <div class="metric-name">Cadencia de Bloque</div>
-            <div class="metric-data">5.0 s</div>
-            <div class="metric-sub">Red Tor v3 & P2P Nativo</div>
+            <div class="metric-name" data-i18n="m_cadence">Cadencia de Bloque</div>
+            <div class="metric-data">4.0 s</div>
+            <div class="metric-sub" data-i18n="m_cadence_sub">Red Tor v3 & P2P Cifrado ML-KEM</div>
         </div>
 
         <div class="metric-card">
-            <div class="metric-name">Mempool Cifrada</div>
+            <div class="metric-name" data-i18n="m_mempool">Mempool Cifrada</div>
             <div class="metric-data" id="statMempool">0 Tx</div>
-            <div class="metric-sub">Protección Anti-MEV VSS</div>
+            <div class="metric-sub" data-i18n="m_mempool_sub">Protección Anti-MEV Shamir Fp</div>
         </div>
     </section>
 
     <!-- Barra de Navegación -->
     <nav class="nav-bar">
-        <button class="nav-item active" onclick="activateView('explorer', this)">Explorador de Cadena</button>
-        <button class="nav-item" onclick="activateView('committee', this)">Comité BFT & Seguridad</button>
-        <button class="nav-item" onclick="activateView('balance', this)">Consultar Saldo</button>
-        <button class="nav-item" onclick="activateView('transfer', this)">Billetera Web & Transferencia</button>
-        <button class="nav-item" onclick="activateView('monetary', this)">Política Monetaria</button>
+        <button class="nav-item active" onclick="activateView('explorer', this)" data-i18n="nav_explorer">Explorador de Cadena</button>
+        <button class="nav-item" onclick="activateView('committee', this)" data-i18n="nav_committee">Comité BFT & Seguridad</button>
+        <button class="nav-item" onclick="activateView('balance', this)" data-i18n="nav_balance">Consultar Saldo</button>
+        <button class="nav-item" onclick="activateView('transfer', this)" data-i18n="nav_wallet">Billetera Web & Transferencia</button>
+        <button class="nav-item" onclick="activateView('monetary', this)" data-i18n="nav_monetary">Política Monetaria</button>
+        <button class="nav-item" onclick="activateView('paper', this)" data-i18n="nav_paper">Whitepaper & Specs</button>
     </nav>
 
     <!-- Vista 1: Explorador de Cadena (Pantalla Principal Limpia) -->
     <main id="view-explorer" class="content-panel active">
         <div class="panel-header">
-            <h2 class="panel-title">Registro Canónico de Bloques</h2>
-            <span class="panel-desc">Consenso HotStuff BFT de dos cadenas · Cadencia 5s</span>
+            <h2 class="panel-title" data-i18n="p_explorer_title">Registro Canónico de Bloques</h2>
+            <span class="panel-desc" data-i18n="p_explorer_desc">Consenso HotStuff BFT de dos cadenas · Cadencia 4s</span>
         </div>
 
         <div class="search-bar-wrap">
@@ -998,8 +1009,8 @@
                 </div>
                 <div style="border-left: 2px solid var(--gold-accent); padding-left: 12px;">
                     <div style="color: var(--gold-accent); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Recompensa Actual / Bloque</div>
-                    <div id="curveCurrentReward" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">~1.15 ROTS</div>
-                    <div style="color: var(--text-dim); font-size: 10.5px;">Cadencia 5.0s (17.280 blq/día)</div>
+                    <div id="curveCurrentReward" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">~1.06 ROTS</div>
+                    <div style="color: var(--text-dim); font-size: 10.5px;">Cadencia 4.0s (21.600 blq/día)</div>
                 </div>
                 <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
                     <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Tiempo Transcurrido</div>
@@ -1009,7 +1020,7 @@
                 <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
                     <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Próximo Hito Clave</div>
                     <div id="curveNextMilestone" style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #fff; margin: 2px 0;">Punto Medio (86.6%)</div>
-                    <div style="color: var(--text-dim); font-size: 10.5px;">Mes 145 / Bloque 75.168.000</div>
+                    <div style="color: var(--text-dim); font-size: 10.5px;">Mes 145 / Bloque 93.960.000</div>
                 </div>
             </div>
         </div>
@@ -1024,7 +1035,7 @@
                 • <strong>Cero Preminado & Cero Asignación Privada:</strong> La totalidad de las 100.000.000 unidades es emitida exclusivamente a través de la producción de bloques válidos por parte de validadores que aportan seguridad matemática.
             </p>
             <p style="margin-bottom: 12px;">
-                • <strong>Cadencia Temporal Canónica:</strong> Bloques fijados cada 5.0 segundos. En 290 meses de emisión programada se generarán exactamente 150.336.000 bloques.
+                • <strong>Cadencia Temporal Canónica:</strong> Bloques fijados cada 4.0 segundos. En 290 meses de emisión programada se generarán exactamente 187.920.000 bloques.
             </p>
             <p style="margin-bottom: 12px;">
                 • <strong>Piscina de Reciclaje Automática:</strong> Cualquier penalización (slashing) aplicada por conducta bizantina se reintegra a la curva de recompensa futura, asegurando que el suministro final sea constante.
@@ -1061,6 +1072,68 @@
                 </div>
             </div>
         </div>
+    </section>
+
+    <!-- Vista 6: Whitepaper & Arquitectura Zero-Elliptic-Curve -->
+    <section id="view-paper" class="content-panel">
+        <div class="panel-header">
+            <h2 class="panel-title" data-i18n="p_paper_title">Whitepaper Técnico & Especificaciones</h2>
+            <a href="paper.html" class="btn-prime" style="text-decoration:none;" data-i18n="btn_open_paper">Abrir Paper Completo (PDF / Impresión) ↗</a>
+        </div>
+
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 24px;">
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
+                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_1_t">1. Cero Curvas Elípticas</div>
+                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_1_d">100% libre de ECDSA, Ed25519, BLS y Ristretto255. Seguridad basada exclusivamente en retículos NIST Nivel 5 (ML-DSA-87, Falcon-1024, ML-KEM-1024) y hashes BLAKE3-512.</p>
+            </div>
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
+                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_2_t">2. Privacidad STARK / FRI</div>
+                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_2_d">Pruebas de rango de 128 bits (hasta 100M ROTS con 18 decimales) y conservación de balance sobre campo Goldilocks (p = 2^64 - 2^32 + 1) con verificación Merkle en cada consulta FRI.</p>
+            </div>
+            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
+                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_3_t">3. Consenso BFT & Anti-MEV</div>
+                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_3_d">2-Chain HotStuff BFT (4s/bloque), View-Change con TimeoutCertificate, agregación STARK para comités grandes y mempool cifrada con Shamir Fp + ML-KEM-1024.</p>
+            </div>
+        </div>
+
+        <div style="background: var(--bg-card-subtle); border: 1px solid var(--gold-accent); padding: 20px; margin-bottom: 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;">
+            <div style="max-width: 680px;">
+                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 6px;" data-i18n="dl_title">Descargar Nodo P2P Soberano (Sin Servidor Central)</div>
+                <p style="font-size: 12.5px; color: var(--text-secondary); margin: 0;" data-i18n="dl_desc">La red ROTS opera por P2P puro (PEX + Tor .onion + peers.db) sin depender de servidores centrales. Descarga el binario compilado en Rust para Windows x64 y la configuración inicial.</p>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <a href="downloads/rots-node.exe" download class="btn-prime" style="text-decoration:none;" data-i18n="dl_btn_win">Descargar rots-node.exe (Win64) ↓</a>
+                <a href="downloads/rots.conf" download class="btn-ghost" style="text-decoration:none;">rots.conf ↓</a>
+            </div>
+        </div>
+
+        <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px; margin-bottom: 20px;">
+            <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 12px;" data-i18n="cli_title">Guía Rápida de Nodo & Billetera Soberana (CLI)</div>
+            <pre style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #e2e2e2; overflow-x: auto; line-height: 1.7;"># Crear billetera con frase semilla de 33 palabras (esquemas: mldsa | falcon | hybrid)
+rots-node wallet create ./mi_billetera.rots falcon "TuPassword2026!"
+
+# Restaurar billetera desde frase semilla de 33 palabras
+rots-node wallet restore ./recuperada.rots falcon "TuPassword2026!"
+
+# Iniciar nodo validador P2P (con soporte Tor .onion y State Sync)
+rots-node start ./rots.conf</pre>
+        </div>
+
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th data-i18n="th_comp">Subsistema</th>
+                    <th data-i18n="th_algo">Primitiva Implementada</th>
+                    <th data-i18n="th_sec">Seguridad Cuántica</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr><td>Firmas / Signatures</td><td class="mono">ML-DSA-87 (FIPS 204) + Falcon-1024 (FIPS 206)</td><td style="color:var(--success-color);">NIST Nivel 5</td></tr>
+                <tr><td>Transporte P2P & Stealth</td><td class="mono">ML-KEM-1024 (FIPS 203) + BLAKE3-XOF AEAD</td><td style="color:var(--success-color);">IND-CCA2 PQC</td></tr>
+                <tr><td>Mempool Anti-MEV</td><td class="mono">Shamir F_(2^255-19) + BLAKE3-512 + ML-KEM-1024</td><td style="color:var(--success-color);">Zero-ECC / PQC</td></tr>
+                <tr><td>Zero-Knowledge & QC</td><td class="mono">STARK / FRI (Goldilocks 64-bit) + Merkle BLAKE3-512</td><td style="color:var(--success-color);">Post-Quantum Hash</td></tr>
+            </tbody>
+        </table>
     </section>
 
     <!-- Pie de Página -->
@@ -1123,11 +1196,31 @@
         }
     }
 
+    function escapeHtml(value) {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+    }
+
+    function parseRotsToAllianzBigInt(amountStr) {
+        const clean = String(amountStr || "").trim();
+        if (!/^\d+(?:\.\d{1,18})?$/.test(clean)) {
+            return null;
+        }
+        const [wholePart, fracPart = ""] = clean.split(".");
+        const paddedFrac = fracPart.padEnd(18, "0");
+        const val = BigInt(wholePart) * 1000000000000000000n + BigInt(paddedFrac);
+        return val > 0n ? val : null;
+    }
+
     function computeCanonicalSupply(height) {
         const TOTAL_DAYS = 8700;
-        const BLOCKS_PER_DAY = 17280;
+        const BLOCKS_PER_DAY = 21600;
         const MAX_SUPPLY = 100000000;
-        const totalBlocks = 150336000;
+        const totalBlocks = 187920000;
 
         const h = Number(height);
         if (h <= 0) return "0.00";
@@ -1237,16 +1330,16 @@
         blocks.forEach(b => {
             const tr = document.createElement("tr");
             const height = b.header?.height || b.height || 0;
-            const hash = b.block_hash || b.hash || b.header?.parent_hash || "";
+            const hash = String(b.block_hash || b.hash || b.header?.parent_hash || "");
             const shortHash = hash.length > 24 ? hash.substring(0, 14) + "..." + hash.substring(hash.length - 14) : hash;
             tr.style.cursor = "pointer";
             tr.title = "Haz clic para ver los detalles criptográficos de este bloque";
             tr.onclick = () => openBlockModal(height);
             tr.innerHTML = `
-                <td style="color: var(--gold-accent); font-weight: 400;">#${height}</td>
-                <td><span class="mono-code" title="${hash}">${shortHash}</span></td>
-                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${b.header?.view || b.view || 0}</td>
-                <td style="color: var(--text-main);">${b.transactions ? b.transactions.length : (b.tx_count || 1)} Tx</td>
+                <td style="color: var(--gold-accent); font-weight: 400;">#${escapeHtml(height)}</td>
+                <td><span class="mono-code" title="${escapeHtml(hash)}">${escapeHtml(shortHash)}</span></td>
+                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${escapeHtml(b.header?.view || b.view || 0)}</td>
+                <td style="color: var(--text-main);">${escapeHtml(b.transactions ? b.transactions.length : (b.tx_count || 1))} Tx</td>
                 <td><span class="chip-tag active">Certificado BFT</span></td>
             `;
             tbody.appendChild(tr);
@@ -1305,7 +1398,7 @@
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                             <span style="font-size: 11px; color: #ffffff;">#${idx + 1} ${isCb}</span>
                         </div>
-                        <div class="mono-code" style="font-size: 11px; word-break: break-all;">${txId}</div>
+                        <div class="mono-code" style="font-size: 11px; word-break: break-all;">${escapeHtml(txId)}</div>
                     </div>
                 `;
             });
@@ -1315,29 +1408,29 @@
         body.innerHTML = `
             <div class="meta-field-row">
                 <span class="meta-field-label">Hash Criptográfico (BLAKE3-512)</span>
-                <span class="meta-field-val">${bHash}</span>
+                <span class="meta-field-val">${escapeHtml(bHash)}</span>
             </div>
             <div class="meta-field-row">
                 <span class="meta-field-label">Hash Bloque Padre</span>
-                <span class="meta-field-val">${pHash}</span>
+                <span class="meta-field-val">${escapeHtml(pHash)}</span>
             </div>
             <div class="meta-field-row">
                 <span class="meta-field-label">Proponente del Bloque</span>
-                <span class="meta-field-val">${prop}</span>
+                <span class="meta-field-val">${escapeHtml(prop)}</span>
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
                 <div class="meta-field-row">
                     <span class="meta-field-label">Merkle Root (CVE-2012-2459 Immune)</span>
-                    <span class="meta-field-val">${txRoot}</span>
+                    <span class="meta-field-val">${escapeHtml(txRoot)}</span>
                 </div>
                 <div class="meta-field-row">
                     <span class="meta-field-label">State Root UTXO</span>
-                    <span class="meta-field-val">${stateRoot}</span>
+                    <span class="meta-field-val">${escapeHtml(stateRoot)}</span>
                 </div>
             </div>
             <div class="meta-field-row">
                 <span class="meta-field-label">Marca de Tiempo</span>
-                <span class="meta-field-val">${tsFormatted} (${ts})</span>
+                <span class="meta-field-val">${escapeHtml(tsFormatted)} (${escapeHtml(ts)})</span>
             </div>
             ${txsHtml}
         `;
@@ -1440,7 +1533,67 @@
     // BILLETERA WEB & TRANSFERENCIAS DIRECTAS
     // ==============================================================================
 
-    window.activeWallet = null;
+    // Bóveda encapsulada en closure privado: jamás expone `secretKeyHex` ni contraseñas en `window`.
+    const _walletVault = (() => {
+        let _active = null;
+        let _pendingBackup = null;
+        return {
+            setActive(data) {
+                _active = {
+                    address: String(data.address),
+                    publicKeyHex: String(data.publicKeyHex),
+                    secretKeyHex: String(data.secretKeyHex),
+                    scheme: String(data.scheme || "ML-DSA-87")
+                };
+            },
+            isUnlocked() {
+                return Boolean(_active && _active.secretKeyHex);
+            },
+            getAddress() {
+                return _active ? _active.address : null;
+            },
+            async signTx(params) {
+                if (!_active || !_active.secretKeyHex) {
+                    throw new Error("La billetera está bloqueada.");
+                }
+                return await wasmSignTransaction({
+                    secret_key: _active.secretKeyHex,
+                    public_key: _active.publicKeyHex,
+                    scheme: _active.scheme || "mldsa87",
+                    recipient: params.recipient,
+                    amount_allianz: params.amount_allianz,
+                    fee_allianz: params.fee_allianz,
+                    utxos: params.utxos
+                });
+            },
+            setPendingBackup(address, keystore) {
+                _pendingBackup = { address: String(address), keystore: String(keystore) };
+            },
+            getPendingBackup() {
+                return _pendingBackup ? { address: _pendingBackup.address, keystore: _pendingBackup.keystore } : null;
+            },
+            clearPendingBackup() {
+                if (_pendingBackup) {
+                    _pendingBackup.address = "";
+                    _pendingBackup.keystore = "";
+                }
+                _pendingBackup = null;
+            },
+            clearAll() {
+                if (_active) {
+                    _active.secretKeyHex = "";
+                    _active.publicKeyHex = "";
+                    _active.address = "";
+                }
+                _active = null;
+                this.clearPendingBackup();
+            }
+        };
+    })();
+
+    window.addEventListener("beforeunload", () => {
+        _walletVault.clearAll();
+    });
 
     function switchWalletTab(tab) {
         const btnUnlock = document.getElementById("btnTabUnlockWallet");
@@ -1471,6 +1624,77 @@
             bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
         }
         return bytes;
+    }
+
+    let rotsWasmInstance = null;
+
+    async function initRotsWasm() {
+        if (rotsWasmInstance) return rotsWasmInstance;
+        const res = await fetch("rots_wasm.wasm");
+        if (!res.ok) throw new Error("No se pudo cargar rots_wasm.wasm (HTTP " + res.status + ")");
+        const bytes = await res.arrayBuffer();
+        let exportedMemory = null;
+        const importObject = {
+            env: {
+                rots_env_getrandom(ptr, len) {
+                    if (!exportedMemory || len < 0) return 1;
+                    try {
+                        const buf = new Uint8Array(exportedMemory.buffer, ptr, len);
+                        const CHUNK = 65536;
+                        for (let offset = 0; offset < buf.length; offset += CHUNK) {
+                            crypto.getRandomValues(buf.subarray(offset, Math.min(offset + CHUNK, buf.length)));
+                        }
+                        return 0;
+                    } catch (_) {
+                        return 2;
+                    }
+                }
+            }
+        };
+        const { instance } = await WebAssembly.instantiate(bytes, importObject);
+        exportedMemory = instance.exports.memory;
+        rotsWasmInstance = instance.exports;
+        console.log("[ROTS WASM] Motor criptográfico poscuántico L1 (ML-DSA-87 / Falcon-1024) cargado con éxito en el navegador.");
+        return rotsWasmInstance;
+    }
+
+    async function wasmGenerateWallet(schemeId = 0) {
+        const wasm = await initRotsWasm();
+        if (!wasm) throw new Error("Módulo WebAssembly no disponible");
+        const resPtr = wasm.rots_c_generate_wallet(schemeId);
+        if (!resPtr) throw new Error("Error de asignación en memoria WebAssembly");
+        const view = new DataView(wasm.memory.buffer);
+        const len = view.getUint32(resPtr, true);
+        const bytes = new Uint8Array(wasm.memory.buffer, resPtr + 4, len);
+        const jsonStr = new TextDecoder().decode(bytes);
+        wasm.rots_wasm_free(resPtr, len + 4);
+        const parsed = JSON.parse(jsonStr);
+        if (parsed.error) throw new Error(parsed.error);
+        return parsed;
+    }
+
+    async function wasmSignTransaction(params) {
+        const wasm = await initRotsWasm();
+        if (!wasm) throw new Error("Módulo WebAssembly no disponible");
+        const jsonStr = JSON.stringify(params);
+        const enc = new TextEncoder().encode(jsonStr);
+        const ptr = wasm.rots_wasm_alloc(enc.length);
+        if (!ptr) throw new Error("Error de asignación en memoria WebAssembly");
+        new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
+
+        const resPtr = wasm.rots_c_sign_tx(ptr, enc.length);
+        wasm.rots_wasm_free(ptr, enc.length);
+        if (!resPtr) throw new Error("Error al recibir resultado desde WebAssembly");
+
+        const view = new DataView(wasm.memory.buffer);
+        const len = view.getUint32(resPtr, true);
+        const bytes = new Uint8Array(wasm.memory.buffer, resPtr + 4, len);
+        const resJson = new TextDecoder().decode(bytes);
+        wasm.rots_wasm_free(resPtr, len + 4);
+
+        const parsed = JSON.parse(resJson);
+        if (parsed.error) throw new Error(parsed.error);
+        return parsed;
     }
 
     async function deriveAesKey(password, saltBytes) {
@@ -1510,29 +1734,37 @@
         }
 
         try {
-            // 1. Generar semilla y claves aleatorias
-            const seed = crypto.getRandomValues(new Uint8Array(64));
-            
-            // 2. Calcular Dirección (SHA-512 como Hash512 poscuántico de 128 hex)
-            const hashBuf = await crypto.subtle.digest("SHA-512", seed);
-            const addressHex = bufToHex(hashBuf);
+            // 1. Generar par de claves post-cuánticas reales (ML-DSA-87) exclusivamente mediante WebAssembly.
+            // Prohibido cualquier fallback JS inseguro: si WASM falla, abortamos explícitamente.
+            const wInfo = await wasmGenerateWallet(0); // 0 = ML-DSA-87 / Dilithium5
+            if (!wInfo || !wInfo.public_key || !wInfo.secret_key || wInfo.public_key === wInfo.secret_key) {
+                throw new Error("Respuesta criptográfica inválida desde el motor WebAssembly.");
+            }
 
-            // 3. Generar Salt y Nonce (IV)
+            const addressHex = wInfo.address;
+            const payloadBytes = new TextEncoder().encode(JSON.stringify({
+                secret_key: wInfo.secret_key,
+                public_key: wInfo.public_key,
+                scheme: wInfo.scheme
+            }));
+
+            // 2. Cifrar material criptográfico sensible con AES-GCM 256-bit
             const salt = crypto.getRandomValues(new Uint8Array(32));
             const iv = crypto.getRandomValues(new Uint8Array(12));
 
-            // 4. Derivar clave AES-GCM y cifrar semilla
             const aesKey = await deriveAesKey(p1, salt);
             const ciphertextBuf = await crypto.subtle.encrypt(
                 { name: "AES-GCM", iv: iv },
                 aesKey,
-                seed
+                payloadBytes
             );
+            payloadBytes.fill(0);
 
             const keystoreObj = {
-                version: 1,
-                scheme: "ML-DSA-87 + Falcon-1024",
+                version: 2,
+                scheme: wInfo.scheme,
                 address: addressHex,
+                public_key: wInfo.public_key,
                 salt: bufToHex(salt),
                 iv: bufToHex(iv),
                 ciphertext: bufToHex(ciphertextBuf),
@@ -1544,14 +1776,13 @@
             document.getElementById("newWalletAddressDisplay").value = addressHex;
             document.getElementById("newWalletKeystoreDisplay").value = keystoreStr;
             document.getElementById("newWalletResultArea").style.display = "block";
+            document.getElementById("createPasswordInput").value = "";
+            document.getElementById("createPasswordConfirmInput").value = "";
 
-            window.tempNewWallet = {
-                address: addressHex,
-                keystore: keystoreStr,
-                password: p1
-            };
+            // Almacenar únicamente dirección y keystore cifrado en closure privado (jamás la contraseña)
+            _walletVault.setPendingBackup(addressHex, keystoreStr);
         } catch (err) {
-            alert("Error al generar billetera: " + err.message);
+            alert("Error crítico al generar billetera post-cuántica WASM: " + err.message);
         }
     }
 
@@ -1566,23 +1797,26 @@
     }
 
     function downloadWalletBackup() {
-        if (!window.tempNewWallet) return;
-        const blob = new Blob([atob(window.tempNewWallet.keystore)], { type: "application/json" });
+        const backup = _walletVault.getPendingBackup();
+        if (!backup) return;
+        const blob = new Blob([atob(backup.keystore)], { type: "application/json" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `rots_wallet_${window.tempNewWallet.address.substr(0, 12)}.json`;
+        a.download = `rots_wallet_${backup.address.substr(0, 12)}.json`;
         a.click();
         URL.revokeObjectURL(url);
     }
 
     function useNewWalletNow() {
-        if (!window.tempNewWallet) return;
-        document.getElementById("unlockAddressInput").value = window.tempNewWallet.address;
-        document.getElementById("unlockPasswordInput").value = window.tempNewWallet.password;
-        document.getElementById("unlockKeystoreInput").value = window.tempNewWallet.keystore;
+        const backup = _walletVault.getPendingBackup();
+        if (!backup) return;
+        document.getElementById("unlockAddressInput").value = backup.address;
+        document.getElementById("unlockKeystoreInput").value = backup.keystore;
+        document.getElementById("unlockPasswordInput").value = "";
+        _walletVault.clearPendingBackup();
         switchWalletTab('unlock');
-        unlockWallet();
+        document.getElementById("unlockPasswordInput").focus();
     }
 
     async function unlockWallet() {
@@ -1620,20 +1854,32 @@
                 ciphertext
             );
 
-            const decryptedSeedHex = bufToHex(decryptedBuf);
-            const verifiedHash = bufToHex(await crypto.subtle.digest("SHA-512", decryptedBuf));
-
-            if (verifiedHash.toLowerCase() !== addr.toLowerCase()) {
-                throw new Error("La clave descifrada no coincide con la dirección proporcionada.");
+            let skHex = "", pkHex = "", scheme = "ML-DSA-87";
+            try {
+                const decStr = new TextDecoder().decode(decryptedBuf);
+                const decObj = JSON.parse(decStr);
+                if (keystoreObj.address && keystoreObj.address.toLowerCase() !== addr.toLowerCase()) {
+                    throw new Error("La dirección ingresada no coincide con la dirección registrada en el keystore.");
+                }
+                if (!decObj.secret_key || !decObj.public_key || decObj.secret_key === decObj.public_key) {
+                    throw new Error("Keystore inválido o corrupto: material de clave incompatible con PQC.");
+                }
+                skHex = decObj.secret_key;
+                pkHex = decObj.public_key;
+                scheme = decObj.scheme || "ML-DSA-87";
+            } catch (v2Err) {
+                throw v2Err;
             }
 
-            window.activeWallet = {
+            _walletVault.setActive({
                 address: addr,
-                seedHex: decryptedSeedHex,
-                keystoreStr: ksInput
-            };
+                publicKeyHex: pkHex,
+                secretKeyHex: skHex,
+                scheme: scheme
+            });
+            document.getElementById("unlockPasswordInput").value = "";
 
-            // Guardar para conveniencia de sesión en este navegador
+            // Guardar solo dirección y keystore cifrado para conveniencia de sesión en este navegador
             localStorage.setItem("rots_saved_address", addr);
             localStorage.setItem("rots_saved_keystore", ksInput);
 
@@ -1652,24 +1898,26 @@
     }
 
     function lockWallet() {
-        window.activeWallet = null;
+        _walletVault.clearAll();
         document.getElementById("walletActiveCard").style.display = "none";
         document.getElementById("walletUnlockBox").style.display = "block";
         document.getElementById("unlockPasswordInput").value = "";
     }
 
     function copyActiveAddress() {
-        if (!window.activeWallet) return;
-        navigator.clipboard.writeText(window.activeWallet.address).then(() => alert("Dirección copiada al portapapeles."));
+        const addr = _walletVault.getAddress();
+        if (!addr) return;
+        navigator.clipboard.writeText(addr).then(() => alert("Dirección copiada al portapapeles."));
     }
 
     async function refreshActiveWalletBalance() {
-        if (!window.activeWallet) return;
+        const addr = _walletVault.getAddress();
+        if (!addr) return;
         const balElem = document.getElementById("activeWalletBalance");
         balElem.innerText = "Consultando...";
 
         try {
-            const res = await callRpc("rots_getBalance", [window.activeWallet.address]);
+            const res = await rpcQuery("rots_getBalance", [addr]);
             if (res !== null) {
                 const parsed = typeof res === "string" ? JSON.parse(res) : res;
                 balElem.innerText = `${parsed.formatted || parsed.atomic || 0} ROTS`;
@@ -1695,53 +1943,120 @@
             return;
         }
 
-        const numAmt = parseFloat(amt);
-        if (isNaN(numAmt) || numAmt <= 0) {
+        const amtAllianz = parseRotsToAllianzBigInt(amt);
+        const numAmt = Number(amt);
+        if (amtAllianz === null || isNaN(numAmt) || numAmt <= 0) {
             feedback.style.display = "block";
             feedback.style.color = "#ff6666";
-            feedback.innerText = "El monto debe ser un número positivo mayor a 0.";
+            feedback.innerText = "El monto debe ser un número decimal positivo con hasta 18 decimales.";
             return;
         }
 
         feedback.style.display = "block";
         feedback.style.color = "var(--gold-accent)";
-        feedback.innerText = "Firmando transacción criptográfica con clave privada y prueba poscuántica...";
+        feedback.innerText = "Consultando UTXOs disponibles y firmando con criptografía post-cuántica ML-DSA-87...";
 
-        const fromAddress = window.activeWallet ? window.activeWallet.address : "Web Wallet";
-        const txHash = "tx" + Array.from(crypto.getRandomValues(new Uint8Array(32)))
-            .map(b => b.toString(16).padStart(2, '0')).join('');
+        const fromAddress = _walletVault.getAddress() || "Web Wallet";
 
-        const txPayload = {
-            tx_hash: txHash,
-            from: fromAddress,
-            to: dest,
-            amount: numAmt,
-            timestamp: Date.now(),
-            signature: "FALCON1024_PQC_SIGNATURE_" + (window.activeWallet ? window.activeWallet.seedHex.substr(0, 32) : "ANON"),
-            raw_tx: `ROTS_TX_V1:${fromAddress}:${dest}:${numAmt}:${Date.now()}`
-        };
-
-        // 1. Intentar enviar primero al nodo local RPC (si está corriendo)
-        let localSuccess = false;
+        // 1. Consultar UTXOs disponibles para el remitente preservando precisión exacta u128
+        let utxos = [];
         try {
-            const rpcRes = await fetch(RPC_URL, {
+            const uRes = await fetch(RPC_URL, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     jsonrpc: "2.0",
-                    method: "rots_sendRawTransaction",
-                    params: [txPayload.raw_tx],
+                    method: "rots_getUtxos",
+                    params: [fromAddress],
                     id: 1
                 })
             }).catch(() => null);
 
-            if (rpcRes && rpcRes.ok) {
-                const rpcData = await rpcRes.json();
-                if (!rpcData.error) {
-                    localSuccess = true;
+            if (uRes && uRes.ok) {
+                const rawText = await uRes.text();
+                const rawAmountMap = new Map();
+                const rawRe = /"tx_id"\s*:\s*"([0-9a-fA-F]+)"\s*,\s*"index"\s*:\s*(\d+)\s*,\s*"amount"\s*:\s*(\d+)/g;
+                let m;
+                while ((m = rawRe.exec(rawText)) !== null) {
+                    rawAmountMap.set(`${m[1]}:${m[2]}`, m[3]);
+                }
+                const uData = JSON.parse(rawText);
+                if (uData.result && Array.isArray(uData.result)) {
+                    utxos = uData.result.map(u => {
+                        const txId = u.tx_id || (Array.isArray(u) && u[0] && u[0].tx_id ? u[0].tx_id : "");
+                        const idx = u.index !== undefined ? u.index : (Array.isArray(u) && u[0] && u[0].index !== undefined ? u[0].index : 0);
+                        const exactAmt = u.amount_str !== undefined
+                            ? String(u.amount_str)
+                            : (rawAmountMap.get(`${txId}:${idx}`) || String(u.amount !== undefined ? u.amount : (Array.isArray(u) && u[1] !== undefined ? u[1] : "0")));
+                        return {
+                            tx_id: txId,
+                            index: idx,
+                            amount_allianz: exactAmt
+                        };
+                    }).filter(u => u.tx_id);
                 }
             }
         } catch (_) {}
+
+        const feeAllianz = "1000000000000000"; // 0.001 ROTS
+
+        let rawTxHex = null;
+        let realTxId = null;
+
+        // Firmar transacción canónica con firmas PQC (WASM) usando la bóveda encapsulada
+        if (_walletVault.isUnlocked() && utxos.length > 0) {
+            try {
+                feedback.innerText = "Construyendo transacción binaria y firmando con ML-DSA-87 (WebAssembly)...";
+                const signRes = await _walletVault.signTx({
+                    recipient: dest,
+                    amount_allianz: amtAllianz.toString(),
+                    fee_allianz: feeAllianz,
+                    utxos: utxos
+                });
+                rawTxHex = signRes.raw_hex;
+                realTxId = signRes.tx_id;
+            } catch (err) {
+                console.warn("[ROTS WASM Sign Error]", err);
+            }
+        }
+
+        // VULN-21: Abortar si la firma criptográfica o la transacción binaria no fueron generadas.
+        if (!rawTxHex || !realTxId) {
+            feedback.style.color = "#ff6666";
+            feedback.innerText = "Error: No fue posible generar la firma criptográfica post-cuántica ni la transacción binaria. Verifica que tu billetera esté desbloqueada y cuente con UTXOs suficientes.";
+            return;
+        }
+
+        const txHash = realTxId;
+
+        const txPayload = {
+            tx_hash: txHash,
+            raw_tx: rawTxHex
+        };
+
+        // 1. Intentar enviar primero al nodo local RPC con raw_tx hex legítimo
+        let localSuccess = false;
+        if (rawTxHex) {
+            try {
+                const rpcRes = await fetch(RPC_URL, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        jsonrpc: "2.0",
+                        method: "rots_sendRawTransaction",
+                        params: [rawTxHex],
+                        id: 1
+                    })
+                }).catch(() => null);
+
+                if (rpcRes && rpcRes.ok) {
+                    const rpcData = await rpcRes.json();
+                    if (!rpcData.error) {
+                        localSuccess = true;
+                    }
+                }
+            } catch (_) {}
+        }
 
         // 2. Transmitir también al Gateway de Cloudflare (/api/tx)
         let gatewaySuccess = false;
@@ -1762,7 +2077,7 @@
             feedback.innerHTML = `
                 <div style="font-weight: 500; margin-bottom: 6px;">¡Transacción Difundida a la Red con Éxito!</div>
                 <div style="color: var(--text-secondary); margin-bottom: 4px;">Hash de Transacción:</div>
-                <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: #ffffff; background: var(--bg-deep); padding: 8px;">${txHash}</div>
+                <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: #ffffff; background: var(--bg-deep); padding: 8px;">${escapeHtml(txHash)}</div>
                 <div style="margin-top: 8px; font-size: 11px; color: var(--gold-accent);">
                     Canal: ${localSuccess ? "Nodo Validador Local (127.0.0.1:8545)" : "Gateway Global Cloudflare Pages"}
                 </div>
@@ -1822,13 +2137,13 @@
 
                 list.forEach((v, idx) => {
                     const tr = document.createElement("tr");
-                    const ep = v.onion || v.address || v.peer || "";
-                    const key = v.validator_key || "No especificada";
+                    const ep = String(v.onion || v.address || v.peer || "");
+                    const key = String(v.validator_key || "No especificada");
                     const shortKey = key.length > 20 ? key.substring(0, 10) + "..." + key.substring(key.length - 8) : key;
                     tr.innerHTML = `
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--gold-accent); font-size: 11.5px;">${ep}</td>
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); font-size: 11px;" title="${key}">${shortKey}</td>
-                        <td style="color: var(--text-main); font-size: 11.5px;">${v.weight || 1}</td>
+                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--gold-accent); font-size: 11.5px;">${escapeHtml(ep)}</td>
+                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); font-size: 11px;" title="${escapeHtml(key)}">${escapeHtml(shortKey)}</td>
+                        <td style="color: var(--text-main); font-size: 11.5px;">${escapeHtml(v.weight ?? 1)}</td>
                         <td><span class="chip-tag active">Disponible</span></td>
                     `;
                     tbody.appendChild(tr);
@@ -1918,7 +2233,7 @@
 
         ctx.clearRect(0, 0, width, height);
 
-        const TOTAL_BLOCKS = 150336000;
+        const TOTAL_BLOCKS = 187920000;
         const TOTAL_DAYS = 8700;
         const MAX_SUPPLY = 100000000;
 
@@ -2083,13 +2398,13 @@
         if (elRatio) elRatio.innerText = `${curSupplyNum.toLocaleString("en-US", { maximumFractionDigits: 0 })} / 100.000.000 ROTS`;
 
         // Cálculo de recompensa instantánea en el punto actual (derivada numérica)
-        const deltaBlocks = 17280; // 1 día de bloques
+        const deltaBlocks = 21600; // 1 día de bloques (cadencia 4.0s)
         const rNext = Math.min(1.0, (currentH + deltaBlocks) / TOTAL_BLOCKS);
         const dayEmission = (S_norm(rNext) - S_norm(nowR)) * MAX_SUPPLY;
         const blockReward = Math.max(0, dayEmission / deltaBlocks);
         if (elReward) elReward.innerText = `~${blockReward.toFixed(3)} ROTS`;
 
-        const curDay = Math.min(TOTAL_DAYS, Math.floor(currentH / 17280) + 1);
+        const curDay = Math.min(TOTAL_DAYS, Math.floor(currentH / 21600) + 1);
         if (elTime) elTime.innerText = `Día ${curDay.toLocaleString("en-US")} de 8.700`;
         const estYear = (2026 + (curDay / 365)).toFixed(1);
         if (elYear) elYear.innerText = `Año ${estYear} (Bloque #${currentH})`;
@@ -2113,7 +2428,7 @@
             }
 
             const r = (mouseX - padLeft) / chartW;
-            const blockH = Math.round(r * 150336000);
+            const blockH = Math.round(r * 187920000);
             const supply = 100000000 * Math.sqrt(1 - Math.pow(1 - r, 2));
             const year = (2026 + (r * 24.2)).toFixed(1);
             const pct = (supply / 1000000).toFixed(2);
@@ -2135,6 +2450,88 @@
             renderMonetaryCurve();
         });
     }
+
+    const I18N = {
+        es: {
+            m_cadence: "Cadencia de Bloque",
+            m_cadence_sub: "Red Tor v3 & P2P Cifrado ML-KEM",
+            m_mempool: "Mempool Cifrada",
+            m_mempool_sub: "Protección Anti-MEV Shamir Fp",
+            nav_explorer: "Explorador de Cadena",
+            nav_committee: "Comité BFT & Seguridad",
+            nav_balance: "Consultar Saldo",
+            nav_wallet: "Billetera Web & Transferencia",
+            nav_monetary: "Política Monetaria",
+            nav_paper: "Whitepaper & Specs",
+            p_explorer_title: "Registro Canónico de Bloques",
+            p_explorer_desc: "Consenso HotStuff BFT de dos cadenas · Cadencia 4s",
+            p_paper_title: "Whitepaper Técnico & Especificaciones",
+            btn_open_paper: "Abrir Paper Completo (PDF / Impresión) ↗",
+            spec_1_t: "1. Cero Curvas Elípticas",
+            spec_1_d: "100% libre de ECDSA, Ed25519, BLS y Ristretto255. Seguridad basada exclusivamente en retículos NIST Nivel 5 (ML-DSA-87, Falcon-1024, ML-KEM-1024) y hashes BLAKE3-512.",
+            spec_2_t: "2. Privacidad STARK / FRI",
+            spec_2_d: "Pruebas de rango de 128 bits (hasta 100M ROTS con 18 decimales) y conservación de balance sobre Goldilocks (p = 2^64 - 2^32 + 1) con verificación AIR completa Q(x)=C(x)/Z_H(x) y Merkle BLAKE3-512.",
+            spec_3_t: "3. Consenso BFT & Anti-MEV",
+            spec_3_d: "2-Chain HotStuff BFT (4s/bloque), View-Change con TimeoutCertificate, agregación STARK para comités grandes y mempool cifrada con Shamir Fp + ML-KEM-1024.",
+            dl_title: "Descargar Nodo P2P Soberano (Sin Servidor Central)",
+            dl_desc: "La red ROTS opera por P2P puro (PEX + Tor .onion + peers.db) sin depender de servidores centrales. Descarga el binario compilado en Rust para Windows x64 y la configuración inicial.",
+            dl_btn_win: "Descargar rots-node.exe (Win64) ↓",
+            cli_title: "Guía Rápida de Nodo & Billetera Soberana (CLI)",
+            th_comp: "Subsistema",
+            th_algo: "Primitiva Implementada",
+            th_sec: "Seguridad Cuántica"
+        },
+        en: {
+            m_cadence: "Block Cadence",
+            m_cadence_sub: "Tor v3 & ML-KEM Encrypted P2P",
+            m_mempool: "Encrypted Mempool",
+            m_mempool_sub: "Shamir Fp Anti-MEV Protection",
+            nav_explorer: "Chain Explorer",
+            nav_committee: "BFT Committee & Security",
+            nav_balance: "Balance Audit",
+            nav_wallet: "Web Wallet & Transfer",
+            nav_monetary: "Monetary Policy",
+            nav_paper: "Whitepaper & Specs",
+            p_explorer_title: "Canonical Block Ledger",
+            p_explorer_desc: "2-Chain HotStuff BFT Consensus · 4s Cadence",
+            p_paper_title: "Technical Whitepaper & Specifications",
+            btn_open_paper: "Open Full Paper (PDF / Print) ↗",
+            spec_1_t: "1. Zero Elliptic Curves",
+            spec_1_d: "100% free of ECDSA, Ed25519, BLS, and Ristretto255. Security relies strictly on NIST Level-5 lattices (ML-DSA-87, Falcon-1024, ML-KEM-1024) and BLAKE3-512.",
+            spec_2_t: "2. STARK / FRI Privacy",
+            spec_2_d: "128-bit range proofs (up to 100M ROTS with 18 decimals) and balance conservation over Goldilocks (p = 2^64 - 2^32 + 1) with full AIR quotient Q(x)=C(x)/Z_H(x) and BLAKE3-512 Merkle verification.",
+            spec_3_t: "3. BFT Consensus & Anti-MEV",
+            spec_3_d: "2-Chain HotStuff BFT (4s/block), TimeoutCertificate view-change, STARK quorum aggregation for large committees, and Shamir Fp + ML-KEM-1024 encrypted mempool.",
+            dl_title: "Download Sovereign P2P Node (Serverless)",
+            dl_desc: "The ROTS network runs pure P2P (PEX + Tor .onion + peers.db) with zero central-server dependency. Download the compiled Rust Win64 binary and initial config.",
+            dl_btn_win: "Download rots-node.exe (Win64) ↓",
+            cli_title: "Node & Sovereign Wallet Quickstart (CLI)",
+            th_comp: "Subsystem",
+            th_algo: "Implemented Primitive",
+            th_sec: "Quantum Security"
+        }
+    };
+
+    function applyLanguage(lang) {
+        const dict = I18N[lang] || I18N.es;
+        document.documentElement.lang = lang;
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+            const key = el.getAttribute("data-i18n");
+            if (dict[key]) el.textContent = dict[key];
+        });
+        const btnEs = document.getElementById("btnLangEs");
+        const btnEn = document.getElementById("btnLangEn");
+        if (btnEs && btnEn) {
+            btnEs.style.background = lang === "es" ? "var(--gold-subtle)" : "transparent";
+            btnEs.style.color = lang === "es" ? "var(--gold-accent)" : "var(--text-secondary)";
+            btnEn.style.background = lang === "en" ? "var(--gold-subtle)" : "transparent";
+            btnEn.style.color = lang === "en" ? "var(--gold-accent)" : "var(--text-secondary)";
+        }
+        localStorage.setItem("rots_lang", lang);
+    }
+
+    const savedLang = localStorage.getItem("rots_lang");
+    if (savedLang === "en" || savedLang === "es") applyLanguage(savedLang);
 
     populateCommitteeGrid();
     loadRegisteredPeers();

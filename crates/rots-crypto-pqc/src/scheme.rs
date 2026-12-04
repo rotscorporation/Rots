@@ -67,18 +67,6 @@ impl PqcScheme {
             return Ok(Self::Hybrid);
         }
 
-        // Si el primer byte es un tag reconocido pero la longitud no coincide con ninguna clave etiquetada
-        if let Ok(scheme) = Self::from_tag(public_key[0]) {
-            let expected_tagged = match scheme {
-                Self::MlDsa87 => MlDsa87PublicKey::TAGGED_BYTE_SIZE,
-                Self::Falcon1024 => Falcon1024PublicKey::TAGGED_BYTE_SIZE,
-                Self::Hybrid => HybridPublicKey::TAGGED_BYTE_SIZE,
-            };
-            if public_key.len() == expected_tagged {
-                return Ok(scheme);
-            }
-        }
-
         // 2. Soporte retrocompatible: Detección por longitud exacta si la clave es cruda sin tag
         if public_key.len() == MlDsa87PublicKey::BYTE_SIZE {
             return Ok(Self::MlDsa87);

@@ -93,27 +93,50 @@ fn test_strict_monotonicity_and_sum_conservation() {
 
 #[test]
 fn test_block_height_emissions() {
-    // Prueba de la curva evaluada por altura de bloque con distribución diaria canónica (150.336.000 bloques)
-    let total_blocks = BlockHeight::new(150_336_000);
+    // Prueba de la curva evaluada por altura de bloque con distribución diaria canónica (187.920.000 bloques a 4s/bloque)
+    let total_blocks = BlockHeight::new(187_920_000);
 
     let s0 = MonetaryCurve::cumulative_supply_at_height(BlockHeight::new(0), total_blocks).unwrap();
     assert_eq!(s0, Amount::ZERO);
 
-    // Mitad del periodo: Día 4.350 => Altura 4.350 * 17.280 = 75.168.000 bloques
-    let mid_height = BlockHeight::new(4_350 * 17_280);
+    // Mitad del periodo: Día 4.350 => Altura 4.350 * 21.600 = 93.960.000 bloques
+    let mid_height = BlockHeight::new(4_350 * 21_600);
     let s_mid = MonetaryCurve::cumulative_supply_at_height(mid_height, total_blocks).unwrap();
     let mid_tokens = s_mid.as_atomic() / ATOMIC_UNITS_PER_TOKEN;
     assert_eq!(mid_tokens, 86_602_540);
 
-    // Final del periodo: Día 8.700 => Altura 150.336.000 bloques
+    // Final del periodo: Día 8.700 => Altura 187.920.000 bloques
     let s_end = MonetaryCurve::cumulative_supply_at_height(total_blocks, total_blocks).unwrap();
     assert_eq!(s_end.as_atomic(), MAX_SUPPLY_ATOMIC);
 
     // Recompensa para bloque más allá del final
     let r_after = BlockRewardCalculator::block_reward(
-        BlockHeight::new(150_336_001),
+        BlockHeight::new(187_920_001),
         total_blocks,
     )
     .unwrap();
     assert_eq!(r_after, Amount::ZERO);
+}
+
+#[test]
+fn test_non_canonical_total_blocks_is_smooth_and_monotone() {
+    let total = BlockHeight::new(1_000);
+    let mut prev = Amount::ZERO;
+    let mut sum = 0u128;
+    for h in 1..=1_000 {
+        let s = MonetaryCurve::cumulative_supply_at_height(BlockHeight::new(h), total).unwrap();
+        assert!(s >= prev);
+        let r = BlockRewardCalculator::block_reward(BlockHeight::new(h), total).unwrap();
+        assert_eq!(s.as_atomic() - prev.as_atomic(), r.as_atomic());
+        // El último bloque no debe saltar con un pico discontinuo
+        if h == 1_000 {
+            assert!(
+                r.as_atomic() < MAX_SUPPLY_ATOMIC / 100,
+                "El último bloque no debe tener una discontinuidad abrupta"
+            );
+        }
+        sum += r.as_atomic();
+        prev = s;
+    }
+    assert_eq!(sum, MAX_SUPPLY_ATOMIC);
 }

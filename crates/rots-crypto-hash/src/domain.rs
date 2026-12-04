@@ -12,6 +12,9 @@ pub const DOMAIN_MERKLE_LEAF: &[u8] = b"ROTS-MERKLE-LEAF-V1";
 /// Etiqueta canónica de dominio para nodos internos del árbol de Merkle.
 pub const DOMAIN_MERKLE_NODE: &[u8] = b"ROTS-MERKLE-NODE-V1";
 
+/// Etiqueta canónica de dominio para nodos impares promovidos en el árbol de Merkle.
+pub const DOMAIN_MERKLE_PROMOTED: &[u8] = b"ROTS-MERKLE-PROMOTED-NODE-V1";
+
 /// Etiqueta canónica para hash de cabeceras de bloque.
 pub const DOMAIN_BLOCK_HEADER: &[u8] = b"ROTS-BLOCK-HEADER-V1";
 

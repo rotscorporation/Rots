@@ -31,8 +31,11 @@ rots-staking = { path = "../rots-staking" }
 rots-rpc = { path = "../rots-rpc" }
 tokio = { version = "1", features = ["full"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-curve25519-dalek = { version = "4", default-features = false }
 fips203 = { version = "0.4", default-features = false }
 ureq = { version = "2.10", features = ["json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }

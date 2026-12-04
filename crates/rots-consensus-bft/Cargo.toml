@@ -17,7 +17,6 @@ rots-utxo = { path = "../rots-utxo" }
 rots-mempool = { path = "../rots-mempool" }
 rots-consensus-types = { path = "../rots-consensus-types" }
 rots-storage = { path = "../rots-storage" }
-curve25519-dalek = { version = "4", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 fips203 = { version = "0.4", default-features = false }
 zeroize = { version = "1.9", default-features = false }

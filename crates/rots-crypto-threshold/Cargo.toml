@@ -9,7 +9,6 @@ description = "Criptografía por umbral (Threshold Encryption) y DKG para mempoo
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
 rots-consensus-types = { path = "../rots-consensus-types" }
-curve25519-dalek = { version = "4", features = ["rand_core"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 blake3 = "1.5"
 subtle = "2.6"

@@ -12,6 +12,9 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 /// Decodifica una cadena hexadecimal a un vector de bytes.
 pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
     let clean = s.trim().trim_start_matches('\u{feff}');
+    if !clean.is_ascii() || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Carácter hexadecimal inválido".into());
+    }
     if !clean.len().is_multiple_of(2) {
         return Err("Longitud hexadecimal impar".into());
     }

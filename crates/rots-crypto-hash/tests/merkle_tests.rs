@@ -62,6 +62,21 @@ fn test_odd_leaves_prevention_of_duplicate_attack() {
 }
 
 #[test]
+fn test_promoted_odd_node_domain_separation_collision_resistance() {
+    use rots_crypto_hash::{combine_promoted_merkle_node, DOMAIN_MERKLE_PROMOTED};
+
+    let leaf = hash512(b"hoja_impar");
+    let promoted = combine_promoted_merkle_node(&leaf);
+
+    // El nodo promovido no debe ser igual a la hoja sin hashear (evitando colisión entre árboles)
+    assert_ne!(leaf, promoted);
+
+    // Debe coincidir con el hash con dominio canónico b"ROTS-MERKLE-PROMOTED-NODE-V1"
+    let expected = rots_crypto_hash::hash512_with_domain(DOMAIN_MERKLE_PROMOTED, leaf.as_bytes());
+    assert_eq!(promoted, expected);
+}
+
+#[test]
 fn test_empty_tree_fails() {
     let empty: Vec<Hash512> = vec![];
     let res = MerkleTree512::from_leaves(&empty);

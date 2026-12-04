@@ -47,7 +47,11 @@ impl WalletSendCmd {
 
         // Parsear dirección destinatario
         let recipient_address = match Self::parse_hash512(recipient_hex) {
-            Some(a) => a,
+            Some(a) if !a.is_zero() => a,
+            Some(_) => {
+                println!("Error: La dirección del destinatario no puede ser nula (0x00..00)");
+                return;
+            }
             None => {
                 println!("Error: La dirección del destinatario no es un Hash512 válido (debe tener 128 caracteres hexadecimales)");
                 return;
@@ -146,16 +150,7 @@ impl WalletSendCmd {
     }
 
     fn parse_hash512(s: &str) -> Option<Hash512> {
-        let clean = s.trim().trim_start_matches("0x");
-        if clean.len() != 128 {
-            return None;
-        }
-        let mut bytes = [0u8; 64];
-        for i in 0..64 {
-            let chunk = &clean[i * 2..i * 2 + 2];
-            bytes[i] = u8::from_str_radix(chunk, 16).ok()?;
-        }
-        Some(Hash512::from_bytes(bytes))
+        Hash512::parse_address(s).ok()
     }
 
     fn hex_encode(bytes: &[u8]) -> String {
@@ -168,43 +163,59 @@ impl WalletSendCmd {
 
     fn parse_utxos_from_json(json: &str) -> Vec<(OutPoint, Amount)> {
         let mut results = Vec::new();
-        let mut remaining = json;
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+            return results;
+        };
+        let Some(items) = root.get("result").and_then(|v| v.as_array()) else {
+            return results;
+        };
 
-        while let Some(start) = remaining.find("{\"tx_id\":\"") {
-            remaining = &remaining[start + 10..];
-            let end_id = match remaining.find('"') {
-                Some(p) => p,
-                None => break,
+        for item in items {
+            let Some(tx_id_str) = item.get("tx_id").and_then(|v| v.as_str()) else {
+                continue;
             };
-            let tx_id_str = &remaining[..end_id];
-            remaining = &remaining[end_id..];
-
-            let tx_id = match Self::parse_hash512(tx_id_str) {
-                Some(h) => h,
-                None => continue,
+            let Some(tx_id) = Self::parse_hash512(tx_id_str) else {
+                continue;
+            };
+            let Some(index_u64) = item.get("index").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let Ok(index) = u32::try_from(index_u64) else {
+                continue;
             };
 
-            let idx_pos = match remaining.find("\"index\":") {
-                Some(p) => p + 8,
-                None => break,
-            };
-            remaining = &remaining[idx_pos..];
-            let idx_end = remaining.find(',').unwrap_or(remaining.len());
-            let index: u32 = remaining[..idx_end].trim().parse().unwrap_or(0);
-            remaining = &remaining[idx_end..];
+            // Priorizar amount_str (precisión exacta de 128 bits sin truncado f64)
+            let amount_u128 = item
+                .get("amount_str")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<u128>().ok())
+                .or_else(|| {
+                    item.get("amount")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u128)
+                })
+                .or_else(|| {
+                    // Fallback para nodos antiguos cuando amount > u64::MAX en JSON numérico
+                    Self::extract_raw_amount_for_outpoint(json, tx_id_str, index)
+                });
 
-            let amt_pos = match remaining.find("\"amount\":") {
-                Some(p) => p + 9,
-                None => break,
-            };
-            remaining = &remaining[amt_pos..];
-            let amt_end = remaining.find('}').unwrap_or(remaining.len());
-            let amount_u128: u128 = remaining[..amt_end].trim().parse().unwrap_or(0);
-            remaining = &remaining[amt_end..];
-
-            results.push((OutPoint::new(tx_id, index), Amount::from_allianz(amount_u128)));
+            if let Some(amt) = amount_u128 {
+                results.push((OutPoint::new(tx_id, index), Amount::from_allianz(amt)));
+            }
         }
 
         results
+    }
+
+    fn extract_raw_amount_for_outpoint(json: &str, tx_id_hex: &str, index: u32) -> Option<u128> {
+        let needle = format!("\"tx_id\":\"{}\",\"index\":{},\"amount\":", tx_id_hex, index);
+        let pos = json.find(&needle)?;
+        let rest = &json[pos + needle.len()..];
+        let digits: String = rest
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<u128>().ok()
     }
 }

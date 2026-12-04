@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use rots_crypto_hash::Hash512;
-use crate::cluster::hex::hex_decode;
 use crate::cluster::{ClusterNodeConfig, ConfigLoader, ServerDaemon};
 
 pub struct StartCmd;
@@ -30,24 +29,17 @@ impl StartCmd {
         // Si se suministró dirección de recompensa por CLI o por variable de entorno, anula la del archivo
         let target_reward = cli_reward_addr.or_else(|| std::env::var("ROTS_REWARD_ADDRESS").ok());
         if let Some(reward_str) = target_reward {
-            let clean = reward_str.trim().trim_start_matches("0x");
-            match hex_decode(clean) {
-                Ok(bytes) if bytes.len() == 64 => {
-                    let mut arr = [0u8; 64];
-                    arr.copy_from_slice(&bytes);
-                    config.reward_address = Some(Hash512::from_bytes(arr));
-                }
-                Ok(bytes) => {
-                    eprintln!(
-                        "Error crítico: La dirección de recompensa especificada '{}' tiene longitud inválida ({} bytes esperados 64 / 128 caracteres hex). Abortando para evitar pérdida de recompensas.",
-                        reward_str,
-                        bytes.len()
-                    );
-                    return;
+            match Hash512::parse_address(&reward_str) {
+                Ok(addr) => {
+                    if addr.is_zero() {
+                        eprintln!("Error crítico: La dirección de recompensa no puede ser nula (0x00..00). Abortando.");
+                        return;
+                    }
+                    config.reward_address = Some(addr);
                 }
                 Err(e) => {
                     eprintln!(
-                        "Error crítico: La dirección de recompensa especificada '{}' no es un hexadecimal válido: {}. Abortando.",
+                        "Error crítico: La dirección de recompensa especificada '{}' es inválida ({}). Abortando.",
                         reward_str, e
                     );
                     return;
@@ -55,8 +47,9 @@ impl StartCmd {
             }
         }
 
-        // Creamos un Tokio runtime multihilo para el demonio
+        // Creamos un Tokio runtime multihilo con pila de 16 MiB por hilo para soportar ML-DSA-87 y STARKs
         let rt = tokio::runtime::Builder::new_multi_thread()
+            .thread_stack_size(16 * 1024 * 1024)
             .enable_all()
             .build()
             .expect("Error al inicializar runtime asíncrono Tokio");

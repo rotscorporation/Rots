@@ -11,15 +11,17 @@ pub mod account;
 pub mod error;
 pub mod kdf;
 pub mod keystore;
+pub mod mnemonic;
 pub mod scheme;
 pub mod storage;
 
-pub use account::UnlockedWallet;
+pub use account::{AnonymousConsolidatedLedger, PqcStealthWallet, ScannedPqcOutput, UnlockedWallet};
 pub use error::WalletError;
 pub use kdf::{ArgonKdf, KDF_OUTPUT_SIZE, KDF_SALT_SIZE};
 pub use keystore::{
     KeystoreData, KeystoreFile, KEYSTORE_AUTH_TAG_SIZE, KEYSTORE_MAGIC, KEYSTORE_NONCE_SIZE,
     KEYSTORE_VERSION_CURRENT,
 };
+pub use mnemonic::MnemonicPhrase;
 pub use scheme::PqcScheme;
 pub use storage::WalletStore;

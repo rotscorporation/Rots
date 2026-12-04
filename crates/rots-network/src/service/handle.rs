@@ -2,9 +2,12 @@
 
 use std::net::SocketAddr;
 use tokio::sync::mpsc;
-use rots_consensus_types::{Block, QuorumCertificate, Vote};
-use rots_mempool::InclusionList;
+use rots_consensus_types::{Block, QuorumCertificate, TimeoutCertificate, TimeoutVote, Vote};
+use rots_crypto_hash::Hash512;
+use rots_crypto_threshold::decryption::DecryptionShare;
+use rots_mempool::{EncryptedMempoolEntry, InclusionList, SignedInclusionList};
 use rots_tx::Transaction;
+use rots_types::BlockHeight;
 
 use super::events::NetworkCommand;
 use crate::error::NetworkError;
@@ -38,10 +41,56 @@ impl NetworkHandle {
             .map_err(|_| NetworkError::ChannelClosed)
     }
 
+    /// Difunde un bloque en formato compacto (cabecera + coinbase + short_tx_ids de 16 bytes).
+    pub async fn broadcast_compact_block(&self, block: &Block) -> Result<(), NetworkError> {
+        let short_tx_ids = block
+            .regular_transactions()
+            .iter()
+            .map(|tx| {
+                let id = tx.tx_id();
+                let mut short = [0u8; 16];
+                short.copy_from_slice(&id.as_bytes()[..16]);
+                short
+            })
+            .collect();
+        self.command_tx
+            .send(NetworkCommand::BroadcastCompactBlock {
+                header: Box::new(block.header.clone()),
+                coinbase: Box::new(block.coinbase().clone()),
+                short_tx_ids,
+            })
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Registra un endpoint propio o verificado para anunciarlo en respuestas PEX (`GetPeers`).
+    pub async fn register_known_endpoint(&self, endpoint: String) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::RegisterKnownEndpoint(endpoint))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
     /// Difunde un voto BFT hacia todos los peers conectados.
     pub async fn broadcast_vote(&self, vote: Vote) -> Result<(), NetworkError> {
         self.command_tx
             .send(NetworkCommand::BroadcastVote(vote))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde un TimeoutVote hacia todos los peers conectados.
+    pub async fn broadcast_timeout_vote(&self, tv: TimeoutVote) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastTimeoutVote(tv))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde un TimeoutCertificate hacia todos los peers conectados.
+    pub async fn broadcast_timeout_cert(&self, tc: TimeoutCertificate) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastTimeoutCert(tc))
             .await
             .map_err(|_| NetworkError::ChannelClosed)
     }
@@ -58,6 +107,40 @@ impl NetworkHandle {
     pub async fn broadcast_cr_list(&self, cr_list: InclusionList) -> Result<(), NetworkError> {
         self.command_tx
             .send(NetworkCommand::BroadcastCrList(cr_list))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde una lista de inclusión firmada criptográficamente hacia todos los peers conectados.
+    pub async fn broadcast_signed_cr_list(
+        &self,
+        signed_cr_list: SignedInclusionList,
+    ) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastSignedCrList(signed_cr_list))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde una transacción cifrada por umbral hacia la mempool a ciegas de los peers.
+    pub async fn broadcast_encrypted_tx(
+        &self,
+        entry: EncryptedMempoolEntry,
+    ) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastEncryptedTx(Box::new(entry)))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde una cuota parcial de descifrado por umbral hacia los peers.
+    pub async fn broadcast_decryption_share(
+        &self,
+        blind_id: Hash512,
+        share: DecryptionShare,
+    ) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastDecryptionShare { blind_id, share })
             .await
             .map_err(|_| NetworkError::ChannelClosed)
     }
@@ -98,6 +181,14 @@ impl NetworkHandle {
     pub async fn ban_peer(&self, addr: SocketAddr, reason: String) -> Result<(), NetworkError> {
         self.command_tx
             .send(NetworkCommand::BanPeer { addr, reason })
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Actualiza la altura local máxima conocida del servidor de red P2P.
+    pub async fn update_local_height(&self, height: BlockHeight) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::UpdateLocalHeight(height))
             .await
             .map_err(|_| NetworkError::ChannelClosed)
     }

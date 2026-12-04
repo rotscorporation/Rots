@@ -44,6 +44,7 @@ impl ClusterGenesis {
             timestamp: 1792533600, // Octubre 2026
             proposer: genesis_proposer,
             justify_qc: QuorumCertificate::genesis(),
+            proposer_signature: Vec::new(),
         };
 
         let genesis_block = Block::new(header, vec![coinbase])
@@ -55,6 +56,11 @@ impl ClusterGenesis {
 
         db.save_utxo_snapshot(&genesis_utxo)
             .map_err(|e| format!("Fallo al persistir estado UTXO Génesis: {}", e))?;
+
+        let mut genesis_account_state = rots_utxo::AccountLedgerState::new();
+        genesis_account_state.consolidate_from_utxo_set(&genesis_utxo, BlockHeight::GENESIS);
+        db.save_account_snapshot(genesis_account_state.accounts())
+            .map_err(|e| format!("Fallo al persistir estado consolidado de cuentas Génesis: {}", e))?;
 
         let meta = ChainMetadata {
             genesis_hash,

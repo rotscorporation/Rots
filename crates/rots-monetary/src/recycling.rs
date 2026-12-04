@@ -6,6 +6,7 @@
 
 use rots_types::{Amount, BlockHeight};
 
+use crate::constants::MAX_SUPPLY_ALLIANZ;
 use crate::error::MonetaryError;
 
 /// Gestor de la reserva de monedas recicladas por penalización (slashing).
@@ -26,12 +27,20 @@ impl RecycledSupplyPool {
         }
     }
 
-    /// Deposita fondos provenientes de una penalización (slashing) en la reserva de emisión futura.
+    /// Deposita fondos provenientes de una penalización (slashing) en la reserva de emisión futura,
+    /// verificando que nunca exceda el techo absoluto de suministro (`MAX_SUPPLY_ALLIANZ`).
     pub fn deposit_slashed(&mut self, amount: Amount) -> Result<(), MonetaryError> {
-        self.unreleased_recycled = self
+        let next = self
             .unreleased_recycled
             .checked_add(amount)
             .map_err(|_| MonetaryError::MathOverflow)?;
+        if next.as_allianz() > MAX_SUPPLY_ALLIANZ {
+            return Err(MonetaryError::SupplyCeilingExceeded {
+                current: next.as_allianz(),
+                max: MAX_SUPPLY_ALLIANZ,
+            });
+        }
+        self.unreleased_recycled = next;
         Ok(())
     }
 
@@ -48,6 +57,10 @@ impl RecycledSupplyPool {
     ) -> Result<Amount, MonetaryError> {
         let h = height.as_u64();
         let total = total_blocks.as_u64();
+
+        if total == 0 {
+            return Err(MonetaryError::InvalidBlockParameters);
+        }
 
         if h == 0 || self.unreleased_recycled.is_zero() {
             return Ok(Amount::ZERO);

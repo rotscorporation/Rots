@@ -29,16 +29,21 @@ impl SimpleRpcClient {
             method, params_json
         );
 
+        let host_header = if host.contains(':') {
+            format!("[{}]:{}", host, port)
+        } else {
+            format!("{}:{}", host, port)
+        };
+
         let http_request = format!(
             "POST / HTTP/1.1\r\n\
-            Host: {}:{}\r\n\
+            Host: {}\r\n\
             Content-Type: application/json\r\n\
             Content-Length: {}\r\n\
             Connection: close\r\n\
             \r\n\
             {}",
-            host,
-            port,
+            host_header,
             request_body.len(),
             request_body
         );
@@ -47,28 +52,54 @@ impl SimpleRpcClient {
             // Conexión a través del circuito Tor usando proxy local SOCKS5
             let proxy_addr = Self::detect_tor_proxy().await?;
             println!("[Tor Client] Enrutando petición RPC a través de Tor SOCKS5 ({}) -> {}:{}", proxy_addr, host, port);
-            Self::connect_socks5(proxy_addr, &host, port).await?
+            tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                Self::connect_socks5(proxy_addr, &host, port),
+            )
+            .await
+            .map_err(|_| format!("Timeout conectando vía Tor a {}:{}", host, port))??
         } else {
-            // Conexión TCP directa
-            let target_addr: SocketAddr = format!("{}:{}", host, port)
-                .parse()
-                .map_err(|e| format!("Dirección de destino inválida '{}:{}': {}", host, port, e))?;
+            // Conexión TCP directa (IP literal o resolución DNS)
+            let direct_str = if host.contains(':') {
+                format!("[{}]:{}", host, port)
+            } else {
+                format!("{}:{}", host, port)
+            };
+            let target_addr: SocketAddr = match direct_str.parse::<SocketAddr>() {
+                Ok(addr) => addr,
+                Err(_) => tokio::net::lookup_host((host.as_str(), port))
+                    .await
+                    .map_err(|e| format!("Error al resolver destino RPC '{}:{}': {}", host, port, e))?
+                    .next()
+                    .ok_or_else(|| format!("No se encontraron direcciones IP para '{}:{}'", host, port))?,
+            };
 
-            TcpStream::connect(target_addr)
-                .await
-                .map_err(|e| format!("No se pudo conectar al nodo RPC en {}: {}", target_addr, e))?
+            tokio::time::timeout(
+                std::time::Duration::from_secs(15),
+                TcpStream::connect(target_addr),
+            )
+            .await
+            .map_err(|_| format!("Timeout conectando al nodo RPC en {}", target_addr))?
+            .map_err(|e| format!("No se pudo conectar al nodo RPC en {}: {}", target_addr, e))?
         };
 
-        stream
-            .write_all(http_request.as_bytes())
-            .await
-            .map_err(|e| format!("Error al enviar petición RPC: {}", e))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            stream.write_all(http_request.as_bytes()),
+        )
+        .await
+        .map_err(|_| "Timeout enviando petición RPC".to_string())?
+        .map_err(|e| format!("Error al enviar petición RPC: {}", e))?;
 
+        const MAX_RPC_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
         let mut response = Vec::new();
-        stream
-            .read_to_end(&mut response)
-            .await
-            .map_err(|e| format!("Error al leer respuesta RPC: {}", e))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            stream.take(MAX_RPC_RESPONSE_BYTES).read_to_end(&mut response),
+        )
+        .await
+        .map_err(|_| "Timeout leyendo respuesta RPC".to_string())?
+        .map_err(|e| format!("Error al leer respuesta RPC: {}", e))?;
 
         let response_str = String::from_utf8_lossy(&response);
 
@@ -109,27 +140,56 @@ impl SimpleRpcClient {
         ))
     }
 
-    /// Parsea una cadena de endpoint (ej. "http://xyz...onion:8545", "127.0.0.1:8545", "xyz.onion").
+    /// Parsea una cadena de endpoint (ej. "http://xyz...onion:8545", "127.0.0.1:8545", "[::1]:8545", "xyz.onion").
+    /// Rechaza `https://` explícitamente en lugar de degradarlo silenciosamente a HTTP en texto claro.
     pub fn parse_endpoint(endpoint: &str) -> Result<(String, u16, bool), String> {
-        let clean = endpoint
-            .trim()
-            .trim_start_matches("http://")
-            .trim_start_matches("https://")
-            .trim_end_matches('/');
+        let trimmed = endpoint.trim();
+        if trimmed.starts_with("https://") {
+            return Err(
+                "SimpleRpcClient no soporta TLS directo para 'https://'; use un túnel Tor .onion o 'http://' en loopback/túnel cifrado"
+                    .into(),
+            );
+        }
+        let without_scheme = trimmed.strip_prefix("http://").unwrap_or(trimmed);
+        let authority = without_scheme.split('/').next().unwrap_or("");
 
-        let is_onion = clean.contains(".onion");
-
-        let (host, port) = if let Some((h, p)) = clean.rsplit_once(':') {
-            let port_num = p.parse::<u16>().map_err(|e| format!("Puerto RPC inválido '{}': {}", p, e))?;
-            (h.to_string(), port_num)
+        let (host, port_opt) = if let Some(rest) = authority.strip_prefix('[') {
+            let end_bracket = rest
+                .find(']')
+                .ok_or_else(|| "Dirección IPv6 sin corchete de cierre ']'".to_string())?;
+            let h = &rest[..end_bracket];
+            let after = &rest[end_bracket + 1..];
+            let p_opt = if after.is_empty() {
+                None
+            } else if let Some(p_str) = after.strip_prefix(':') {
+                let port_num = p_str
+                    .parse::<u16>()
+                    .map_err(|e| format!("Puerto RPC inválido '{}': {}", p_str, e))?;
+                Some(port_num)
+            } else {
+                return Err(format!("Endpoint IPv6 inválido '{}'", authority));
+            };
+            (h.to_string(), p_opt)
+        } else if let Some((h, p)) = authority.rsplit_once(':') {
+            if h.contains(':') {
+                // IPv6 sin corchetes ni puerto
+                (authority.to_string(), None)
+            } else {
+                let port_num = p
+                    .parse::<u16>()
+                    .map_err(|e| format!("Puerto RPC inválido '{}': {}", p, e))?;
+                (h.to_string(), Some(port_num))
+            }
         } else {
-            let default_port = if is_onion { 80 } else { 8545 };
-            (clean.to_string(), default_port)
+            (authority.to_string(), None)
         };
 
         if host.is_empty() {
             return Err("Endpoint RPC vacío o no válido".into());
         }
+
+        let is_onion = host.to_ascii_lowercase().ends_with(".onion");
+        let port = port_opt.unwrap_or(if is_onion { 80 } else { 8545 });
 
         Ok((host, port, is_onion))
     }

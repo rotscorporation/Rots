@@ -59,6 +59,7 @@ fn test_database_block_and_qc_persistence() {
         timestamp: 1000,
         proposer: hash512(b"proposer"),
         justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
     };
 
     let block = Block::new(header, vec![coinbase]).unwrap();
@@ -182,7 +183,7 @@ fn test_utxo_snapshot_persistence_and_reload() {
 
 #[test]
 fn test_confidential_utxo_snapshot_persistence_and_reload() {
-    use curve25519_dalek::scalar::Scalar;
+    use rots_crypto_zk::Scalar;
     use rand_core::OsRng;
     use rots_crypto_zk::{PedersenCommitment, RangeProof};
 
@@ -322,6 +323,7 @@ fn test_codec_truncated_data_returns_err_without_panic() {
         timestamp: 1700000000,
         proposer: hash512(b"proposer"),
         justify_qc: qc,
+        proposer_signature: Vec::new(),
     };
     let encoded_header = StorageCodec::encode_header(&header);
     for len in 0..encoded_header.len() {
@@ -350,7 +352,7 @@ fn test_codec_truncated_data_returns_err_without_panic() {
 
 #[test]
 fn test_pruned_utxo_snapshot_space_saving_and_state_root_preservation() {
-    use curve25519_dalek::scalar::Scalar;
+    use rots_crypto_zk::Scalar;
     use rand_core::OsRng;
     use rots_crypto_hash::hash512;
     use rots_crypto_zk::{PedersenCommitment, RangeProof};
@@ -409,6 +411,115 @@ fn test_pruned_utxo_snapshot_space_saving_and_state_root_preservation() {
         assert!(entry.output.commitment.is_some());
         assert!(entry.output.range_proof.is_none());
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_utxo_wal_incremental_replay_after_snapshot() {
+    use rots_consensus_types::{Block, BlockHeader, QuorumCertificate, ViewNumber};
+    use rots_crypto_hash::{hash512, MerkleTree512};
+    use rots_crypto_pqc::MlDsa87KeyPair;
+    use rots_tx::{CoinbaseBuilder, Transaction, TxInput, TxOutput};
+
+    let dir = std::env::temp_dir().join(format!(
+        "rots_test_wal_replay_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let db = Database::open(&dir).unwrap();
+
+    // 1. Snapshot inicial en altura 1 con un UTXO base propiedad de kp_a
+    let kp_a = MlDsa87KeyPair::generate().unwrap();
+    let addr_a = hash512(kp_a.public_key().as_bytes());
+    let addr_b = hash512(b"wal_addr_b");
+    let coinbase_1 = CoinbaseBuilder::build(
+        BlockHeight::new(1),
+        Amount::from_tokens(50).unwrap(),
+        addr_a,
+        b"cb1",
+    )
+    .unwrap();
+    let tx1_id = coinbase_1.tx_id();
+    let mut initial_set = UtxoSet::new();
+    initial_set.insert(
+        OutPoint::new(tx1_id, 0),
+        UtxoEntry::new_regular(
+            TxOutput::new(Amount::from_tokens(50).unwrap(), addr_a),
+            BlockHeight::new(1),
+        ),
+    );
+    db.save_utxo_snapshot(&initial_set).unwrap();
+
+    // 2. Bloque 2 que gasta el UTXO de altura 1 con firma ML-DSA-87 real y crea uno para addr_b (aplicado SOLO al WAL)
+    let coinbase_2 = CoinbaseBuilder::build(
+        BlockHeight::new(2),
+        Amount::from_tokens(50).unwrap(),
+        addr_b,
+        b"cb2",
+    )
+    .unwrap();
+    let mut spend_tx = Transaction::new(
+        1,
+        vec![TxInput::new(
+            OutPoint::new(tx1_id, 0),
+            vec![],
+            kp_a.public_key().as_bytes().to_vec(),
+        )],
+        vec![TxOutput::new(Amount::from_tokens(49).unwrap(), addr_b)],
+        BlockHeight::GENESIS,
+    )
+    .unwrap();
+    let digest = spend_tx.sighash(0).unwrap();
+    let sig = kp_a.sign(digest.as_bytes()).unwrap();
+    spend_tx.inputs[0].signature = sig.as_bytes().to_vec();
+    let spend_tx_id = spend_tx.tx_id();
+    let txs = vec![coinbase_2.clone(), spend_tx];
+    let tx_ids: Vec<Hash512> = txs.iter().map(|t| t.tx_id()).collect();
+    let merkle_root = MerkleTree512::from_leaves(&tx_ids).unwrap().root();
+    let header = BlockHeader {
+        parent_hash: hash512(b"parent_1"),
+        height: BlockHeight::new(2),
+        view: ViewNumber::new(2),
+        tx_merkle_root: merkle_root,
+        state_root: Hash512::ZERO,
+        timestamp: 1_700_000_002,
+        proposer: addr_a,
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+    };
+    let block2 = Block::new(header, txs).unwrap();
+    db.append_utxo_wal(&block2).unwrap();
+
+    // 3. Recargar estado aplicando snapshot + WAL incremental
+    let restored = db.load_utxo_state_with_wal(BlockHeight::new(2)).unwrap();
+    assert!(restored.get(&OutPoint::new(tx1_id, 0)).is_none(), "El UTXO gastado debe haber sido removido por el WAL");
+    assert_eq!(restored.get_balance(&addr_a), Amount::ZERO);
+    assert_eq!(
+        restored.get_balance(&addr_b),
+        Amount::from_tokens(99).unwrap()
+    );
+    assert!(restored.get(&OutPoint::new(spend_tx_id, 0)).is_some());
+    assert!(restored.get(&OutPoint::new(coinbase_2.tx_id(), 0)).is_some());
+
+    // C-STOR-01: importar bytes de snapshot inválidos o con state_root incorrecto debe fallar en memoria
+    // sin tocar el snapshot válido ni destruir utxo.wal en disco.
+    let valid_bytes = db
+        .export_utxo_snapshot_bytes_at_height(&restored, 2)
+        .unwrap();
+    let wrong_root = hash512(b"forged_state_root");
+    assert!(db
+        .import_utxo_snapshot_bytes_verified(&valid_bytes, &wrong_root, 2)
+        .is_err());
+    let still_intact = db.load_utxo_state_with_wal(BlockHeight::new(2)).unwrap();
+    assert_eq!(
+        still_intact.get_balance(&addr_b),
+        Amount::from_tokens(99).unwrap(),
+        "C-STOR-01: un snapshot rechazado nunca debe corromper ni borrar el estado/WAL en disco"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

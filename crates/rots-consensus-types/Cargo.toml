@@ -9,4 +9,5 @@ description = "Tipos fundamentales de consenso BFT: bloques, cabeceras, votos, c
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
 rots-crypto-pqc = { path = "../rots-crypto-pqc" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
 rots-tx = { path = "../rots-tx" }

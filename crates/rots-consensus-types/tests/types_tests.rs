@@ -139,6 +139,7 @@ fn test_block_creation_with_merkle_validation() {
         timestamp: 1000,
         proposer: hash512(b"proposer"),
         justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
     };
 
     let block = Block::new(header, vec![coinbase]).unwrap();
@@ -195,4 +196,54 @@ fn test_validator_set_full_public_key_binding_and_uniqueness() {
         ValidatorSet::new(vec![val1.clone(), duplicate_pk_val]),
         Err(ConsensusTypeError::DuplicateValidatorId(_))
     ));
+
+    // 5. Rechazo de validador con peso 0 (SEC-TYPE-07)
+    let zero_weight_val = ValidatorInfo {
+        validator_id: val1.validator_id,
+        public_key: kp1.public_key().as_bytes().to_vec(),
+        weight: 0,
+    };
+    assert!(matches!(
+        ValidatorSet::new(vec![zero_weight_val]),
+        Err(ConsensusTypeError::InvalidBlockStructure(msg)) if msg.contains("peso 0 no permitido")
+    ));
+}
+
+#[test]
+fn test_qc_stark_aggregation_and_verification() {
+    use rots_crypto_pqc::{Falcon1024KeyPair, PqcSignature};
+
+    let kp1 = Falcon1024KeyPair::generate().unwrap();
+    let kp2 = Falcon1024KeyPair::generate().unwrap();
+    let kp3 = Falcon1024KeyPair::generate().unwrap();
+    let kp4 = Falcon1024KeyPair::generate().unwrap();
+
+    let v1 = ValidatorInfo::from_public_key(kp1.public_key().as_bytes().to_vec(), 1);
+    let v2 = ValidatorInfo::from_public_key(kp2.public_key().as_bytes().to_vec(), 1);
+    let v3 = ValidatorInfo::from_public_key(kp3.public_key().as_bytes().to_vec(), 1);
+    let v4 = ValidatorInfo::from_public_key(kp4.public_key().as_bytes().to_vec(), 1);
+
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2.clone(), v3.clone(), v4.clone()]).unwrap();
+    let block_hash = hash512(b"bloque_stark_qc");
+    let view = ViewNumber::new(1);
+    let height = BlockHeight::new(1);
+    let digest = Vote::compute_digest(&block_hash, view, height);
+
+    let qc = QuorumCertificate {
+        block_hash,
+        view,
+        height,
+        signatures: vec![
+            (v1.validator_id, kp1.sign(digest.as_bytes()).unwrap().to_bytes()),
+            (v2.validator_id, kp2.sign(digest.as_bytes()).unwrap().to_bytes()),
+            (v3.validator_id, kp3.sign(digest.as_bytes()).unwrap().to_bytes()),
+        ],
+    };
+
+    let stark_proof = qc.aggregate_to_stark(&val_set).expect("Agregación STARK QC");
+    assert!(qc.verify_stark_aggregated(&stark_proof, &val_set).is_ok());
+
+    let serialized = stark_proof.to_bytes();
+    let decoded = rots_crypto_zk::StarkQcProof::from_bytes(&serialized).unwrap();
+    assert!(qc.verify_stark_aggregated(&decoded, &val_set).is_ok());
 }

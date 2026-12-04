@@ -15,4 +15,3 @@ rots-tx = { path = "../rots-tx" }
 
 [dev-dependencies]
 rand_core = { version = "0.6", features = ["getrandom"] }
-curve25519-dalek = { version = "4", default-features = false }

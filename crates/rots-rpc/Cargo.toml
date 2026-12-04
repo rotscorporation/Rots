@@ -10,6 +10,7 @@ rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
 rots-tx = { path = "../rots-tx" }
 rots-utxo = { path = "../rots-utxo" }
+rots-crypto-zk = { path = "../rots-crypto-zk" }
 rots-mempool = { path = "../rots-mempool" }
 rots-consensus-types = { path = "../rots-consensus-types" }
 rots-storage = { path = "../rots-storage" }

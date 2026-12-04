@@ -1,16 +1,22 @@
-//! Capa de vista transaccional superpuesta (UtxoOverlay) para simulación especulativa sin clonación (VULN-09).
+//! Capa de vista transaccional superpuesta (UtxoOverlay) completa para simulación especulativa sin clonación.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use rots_crypto_hash::Hash512;
+use rots_crypto_zk::{PedersenCommitment, PqcNullifier};
 use rots_tx::OutPoint;
 
 use crate::entry::UtxoEntry;
 use crate::set::UtxoSet;
 
-/// Vista superpuesta de deltas sobre un conjunto UTXO base sin duplicar memoria.
+/// Vista superpuesta de deltas completos sobre un conjunto UTXO base (incluye UTXOs,
+/// Nullifiers, hojas gastadas y nuevas hojas del acumulador PQC).
 #[derive(Clone, Debug)]
 pub struct UtxoOverlay<'a> {
     base: &'a UtxoSet,
     deltas: HashMap<OutPoint, Option<UtxoEntry>>,
+    spent_nullifiers: HashSet<PqcNullifier>,
+    spent_leaves: HashSet<u64>,
+    added_leaves: Vec<(Hash512, PedersenCommitment, Hash512)>,
 }
 
 impl<'a> UtxoOverlay<'a> {
@@ -19,6 +25,9 @@ impl<'a> UtxoOverlay<'a> {
         Self {
             base,
             deltas: HashMap::new(),
+            spent_nullifiers: HashSet::new(),
+            spent_leaves: HashSet::new(),
+            added_leaves: Vec::new(),
         }
     }
 
@@ -51,6 +60,36 @@ impl<'a> UtxoOverlay<'a> {
         }
     }
 
+    /// Comprueba si un nullifier ya fue gastado en base o en el overlay.
+    pub fn is_nullifier_spent(&self, nullifier: &PqcNullifier) -> bool {
+        self.spent_nullifiers.contains(nullifier) || self.base.nullifier_set().is_spent(nullifier)
+    }
+
+    /// Marca un nullifier como gastado en el overlay.
+    pub fn mark_nullifier_spent(&mut self, nullifier: PqcNullifier) {
+        self.spent_nullifiers.insert(nullifier);
+    }
+
+    /// Comprueba si una hoja del acumulador ya fue gastada en base o en el overlay.
+    pub fn is_leaf_spent(&self, leaf_index: u64) -> bool {
+        self.spent_leaves.contains(&leaf_index) || self.base.is_leaf_spent(leaf_index)
+    }
+
+    /// Marca una hoja del acumulador como gastada en el overlay.
+    pub fn mark_leaf_spent(&mut self, leaf_index: u64) {
+        self.spent_leaves.insert(leaf_index);
+    }
+
+    /// Encola una nueva hoja confidencial PQC (compromiso acumulador, Pedersen y propietario).
+    pub fn push_leaf(
+        &mut self,
+        pqc_commitment: Hash512,
+        pedersen: PedersenCommitment,
+        owner: Hash512,
+    ) {
+        self.added_leaves.push((pqc_commitment, pedersen, owner));
+    }
+
     /// Aplica los cambios acumulados de este overlay directamente sobre un UtxoSet mutable de destino.
     pub fn commit_to(self, target: &mut UtxoSet) {
         for (outpoint, entry_opt) in self.deltas {
@@ -60,18 +99,23 @@ impl<'a> UtxoOverlay<'a> {
                 target.remove(&outpoint);
             }
         }
+        for nullifier in self.spent_nullifiers {
+            let _ = target.nullifier_set_mut().mark_spent(nullifier);
+        }
+        for leaf_idx in self.spent_leaves {
+            target.mark_leaf_spent(leaf_idx);
+        }
+        for (pqc_comm, pedersen, owner) in self.added_leaves {
+            if target.commitment_tree_mut().append(pqc_comm).is_ok() {
+                target.append_leaf_commitment_with_owner(pedersen, owner);
+            }
+        }
     }
 
     /// Convierte el overlay en un UtxoSet consolidado.
     pub fn to_utxo_set(&self) -> UtxoSet {
         let mut set = self.base.clone();
-        for (outpoint, entry_opt) in &self.deltas {
-            if let Some(entry) = entry_opt {
-                set.insert(*outpoint, entry.clone());
-            } else {
-                set.remove(outpoint);
-            }
-        }
+        self.clone().commit_to(&mut set);
         set
     }
 }
