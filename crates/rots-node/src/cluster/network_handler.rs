@@ -61,6 +61,7 @@ pub struct NetworkEventState {
     peers_db_path: Option<PathBuf>,
     tor_only: bool,
     last_catchup_request: Option<std::time::Instant>,
+    peer_heights: HashMap<std::net::SocketAddr, BlockHeight>,
 }
 
 impl NetworkEventState {
@@ -75,6 +76,7 @@ impl NetworkEventState {
             peers_db_path,
             tor_only,
             last_catchup_request: None,
+            peer_heights: HashMap::new(),
         }
     }
 
@@ -162,6 +164,7 @@ impl NetworkEventHandler {
         match event {
             NetworkEvent::PeerConnected { addr, best_height } => {
                 println!("  [P2P] Peer conectado: {} | Altura reportada: #{}", addr, best_height);
+                state.peer_heights.insert(addr, best_height);
                 let _ = network.send_direct(addr, NetworkMessage::GetPeers).await;
 
                 let local_height = {
@@ -183,6 +186,7 @@ impl NetworkEventHandler {
                 }
             }
             NetworkEvent::PeerDisconnected { addr } => {
+                state.peer_heights.remove(&addr);
                 println!("  [P2P] Peer desconectado: {}", addr);
             }
             NetworkEvent::PeersDiscovered { peers, from } => {
@@ -845,6 +849,26 @@ impl NetworkEventHandler {
                     },
                 )
                 .await;
+        }
+    }
+
+    /// Reintenta periódicamente la sincronización `GetBlocks` contra el peer conectado más adelantado
+    /// (recupera solicitudes perdidas durante la latencia asimétrica de autenticación en Tor).
+    pub async fn poll_pending_sync(
+        worker: &SharedConsensusWorker,
+        network: &NetworkHandle,
+        state: &mut NetworkEventState,
+    ) {
+        let local_height = { lock_sync(worker).last_committed_height };
+        let best_peer = state
+            .peer_heights
+            .iter()
+            .filter(|(_, h)| **h > local_height)
+            .max_by_key(|(_, h)| **h)
+            .map(|(addr, h)| (*addr, *h));
+
+        if let Some((addr, remote_height)) = best_peer {
+            Self::maybe_request_catchup(addr, remote_height, worker, network, state).await;
         }
     }
 

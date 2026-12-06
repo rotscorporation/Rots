@@ -5,7 +5,7 @@ pub mod cluster;
 pub mod config;
 pub mod service;
 
-use cli::{CliCommand, ClusterInitCmd, CurveCmd, InitCmd, KeygenCmd, RunCmd, StartCmd, WalletCmd, WalletSendCmd};
+use cli::{AppMenu, CliCommand, ClusterInitCmd, CurveCmd, InitCmd, KeygenCmd, RunCmd, StartCmd, WalletCmd, WalletSendCmd};
 
 /// Tamaño de pila asignado para operaciones criptográficas post-cuánticas de Nivel 5 (16 MiB).
 const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -82,6 +82,9 @@ fn execute_cli() {
                 password,
                 rpc_url,
             ));
+        }
+        CliCommand::AppMenu => {
+            AppMenu::run();
         }
         CliCommand::Help => {
             println!("[Rots] Nodo Soberano Ultra-Modular en Rust");

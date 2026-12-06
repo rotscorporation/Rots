@@ -243,12 +243,9 @@ impl ServerDaemon {
         );
         let worker = Arc::new(Mutex::new(worker_inner));
 
-        // 4. Configurar e inicializar servidor de red P2P con autenticación mutua vinculada al transcript (cierra C-NET-01)
-        let allowed_committee_ids: Vec<Hash512> = active_committee
-            .validators()
-            .iter()
-            .map(|v| v.validator_id)
-            .collect();
+        // 4. Configurar e inicializar servidor de red P2P con autenticación mutua vinculada al transcript (cierra C-NET-01).
+        // `allowed_committee_ids` queda vacío para permitir que nodos completos observadores externos (usuarios del distribuible)
+        // se autentiquen criptográficamente con su clave PQC y sincronicen la cadena; el consenso BFT restringe votos/propuestas al comité.
         let net_config = NetworkConfig {
             listen_addr: effective_listen_addr,
             genesis_hash,
@@ -257,7 +254,7 @@ impl ServerDaemon {
             max_peers: config.max_peers,
             tor_only: config.tor_only,
             require_peer_auth: true,
-            allowed_committee_ids,
+            allowed_committee_ids: Vec::new(),
         };
 
         let (server, net_handle, mut event_rx) = NetworkServer::new(net_config, 1024);
@@ -339,8 +336,9 @@ impl ServerDaemon {
             let recon_peers = initial_peers.clone();
             let recon_net = net_handle.clone();
             let recon_running = Arc::clone(&is_running);
+            let recon_secs = if config.tor_only { 60 } else { 5 };
             tokio::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(recon_secs));
                 interval.tick().await;
                 while recon_running.load(Ordering::Relaxed) {
                     interval.tick().await;
@@ -450,6 +448,8 @@ impl ServerDaemon {
                                 if !known.contains(&p) {
                                     println!("[Rots Discovery] Nuevo validador/peer detectado en Cloudflare: {}. Conectando...", p);
                                     known.push(p.clone());
+                                }
+                                if !list.contains(&p) {
                                     list.push(p);
                                 }
                             }
@@ -568,12 +568,18 @@ impl ServerDaemon {
         println!("[Rots] Nodo operativo. Escuchando conexiones y participando en consenso BFT...");
         println!("--------------------------------------------------------------------------------");
 
-        // 8. Bucle principal de despacho de eventos de red
+        // 8. Bucle principal de despacho de eventos de red + reintento periódico de sincronización
         let mut net_state = NetworkEventState::new(Some(peers_db_path), config.tor_only, &initial_peers);
+        let mut sync_retry_interval = tokio::time::interval(std::time::Duration::from_secs(8));
+        sync_retry_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        sync_retry_interval.tick().await;
         while is_running.load(Ordering::Relaxed) {
             tokio::select! {
                 Some(event) = event_rx.recv() => {
                     NetworkEventHandler::handle_event_with_state(event, &worker, &net_handle, &mut net_state).await;
+                }
+                _ = sync_retry_interval.tick() => {
+                    NetworkEventHandler::poll_pending_sync(&worker, &net_handle, &mut net_state).await;
                 }
                 _ = tokio::signal::ctrl_c() => {
                     println!("\n[Rots] Señal de interrupción recibida (Ctrl+C). Apagando nodo validador ordenadamente...");
@@ -710,6 +716,8 @@ impl ServerDaemon {
         // 1. Intentar lanzar daemon `tor` (Expert Bundle o instalado en PATH) con ControlPort 9051 + CookieAuth
         let tor_data_dir = data_dir.join("tor_data");
         let _ = std::fs::create_dir_all(&tor_data_dir);
+        let stale_cookie = tor_data_dir.join("control_auth_cookie");
+        let _ = std::fs::remove_file(&stale_cookie);
         let mut launched = false;
 
         for cand in tor_daemon_candidates {
@@ -791,7 +799,9 @@ impl ServerDaemon {
             for _ in 0..40 {
                 let ctrl = Self::is_local_port_open(9051) || Self::is_local_port_open(9151);
                 let socks = Self::is_local_port_open(9050) || Self::is_local_port_open(9150);
-                if ctrl && socks {
+                let cookie_ready = stale_cookie.exists()
+                    || Self::is_local_port_open(9151);
+                if ctrl && socks && cookie_ready {
                     println!("  ★ Cliente Tor:       Circuitos, ControlPort y proxy SOCKS5 listos.");
                     return;
                 }

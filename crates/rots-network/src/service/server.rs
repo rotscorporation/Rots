@@ -377,6 +377,12 @@ impl NetworkServer {
                             if senders.contains_key(&parsed_addr) || senders.len() >= max_peers {
                                 return;
                             }
+                        } else if let Ok((host, port, true)) = PeerConnector::parse_endpoint(&endpoint) {
+                            let virtual_addr = PeerConnector::derive_virtual_addr(&host, port);
+                            let senders = p_senders.lock().await;
+                            if senders.contains_key(&virtual_addr) || senders.len() >= max_peers {
+                                return;
+                            }
                         } else {
                             let current_peers = p_senders.lock().await.len();
                             if current_peers >= max_peers {

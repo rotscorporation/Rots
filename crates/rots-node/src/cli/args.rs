@@ -38,6 +38,8 @@ pub enum CliCommand {
         base_dir: String,
         base_port: u16,
     },
+    /// Menú interactivo principal (modo App 1-Clic sin argumentos).
+    AppMenu,
     /// Muestra la ayuda y opciones.
     Help,
 }
@@ -47,13 +49,8 @@ impl CliCommand {
     pub fn parse() -> Self {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 2 {
-            // Modo 1 clic: al ejecutar `rots-node` sin argumentos, arranca directamente el nodo
-            // en modo interactivo Tor .onion + Cloudflare discovery usando `./rots.conf` o defaults soberanos.
-            return Self::Start {
-                config_path: None,
-                reward_address: None,
-                interactive: true,
-            };
+            // Al abrir `rots-node.exe` sin argumentos (doble clic), mostrar la App interactiva guiada.
+            return Self::AppMenu;
         }
 
         match args[1].as_str() {

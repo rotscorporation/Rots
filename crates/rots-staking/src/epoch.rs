@@ -3,8 +3,8 @@
 use core::fmt;
 use rots_types::BlockHeight;
 
-/// Bloques por defecto que conforman una época de consenso (~33 minutos a 2 seg/bloque).
-pub const DEFAULT_BLOCKS_PER_EPOCH: u64 = 1_000;
+/// Bloques por defecto que conforman una época de consenso (~6.6 minutos a 4 seg/bloque).
+pub const DEFAULT_BLOCKS_PER_EPOCH: u64 = 100;
 
 /// Identificador fuertemente tipado de época de consenso.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

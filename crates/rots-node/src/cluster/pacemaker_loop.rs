@@ -54,13 +54,21 @@ impl PacemakerLoop {
 
             round_counter += 1;
 
-            let (is_leader, current_view, my_id) = {
+            let (is_validator, is_leader, current_view, my_id) = {
                 let w = worker.lock().unwrap_or_else(|e| e.into_inner());
+                let is_val = w.is_validator();
                 let is_l = w.is_current_leader();
                 let view = w.engine.pacemaker.current_view();
                 let id = w.engine.my_id;
-                (is_l, view, id)
+                (is_val, is_l, view, id)
             };
+
+            // Un nodo completo observador (fuera del comité activo) sincroniza bloques sin participar en timeouts/propuestas BFT.
+            if !is_validator {
+                last_seen_view = current_view;
+                ticks_in_view = 0;
+                continue;
+            }
 
             // BFT-01: Detectar si la vista avanzó desde el último tick
             if current_view == last_seen_view {

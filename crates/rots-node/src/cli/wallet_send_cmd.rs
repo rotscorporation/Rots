@@ -161,7 +161,7 @@ impl WalletSendCmd {
         s
     }
 
-    fn parse_utxos_from_json(json: &str) -> Vec<(OutPoint, Amount)> {
+    pub(crate) fn parse_utxos_from_json(json: &str) -> Vec<(OutPoint, Amount)> {
         let mut results = Vec::new();
         let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
             return results;

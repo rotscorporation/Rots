@@ -1,5 +1,6 @@
 //! Submódulo de comandos de consola del nodo ROTS.
 
+pub mod app_menu;
 pub mod args;
 pub mod cluster_init_cmd;
 pub mod curve_cmd;
@@ -12,6 +13,7 @@ pub mod tx_builder;
 pub mod wallet_cmd;
 pub mod wallet_send_cmd;
 
+pub use app_menu::AppMenu;
 pub use args::CliCommand;
 pub use cluster_init_cmd::ClusterInitCmd;
 pub use curve_cmd::CurveCmd;

@@ -453,9 +453,15 @@ fn test_slashing_immediate_eviction_and_delegation_rewards_lifecycle() {
     let val_set = ValidatorSet::new(vec![v1.clone(), v2.clone(), v3, v4]).unwrap();
     let mut pool = StakingPool::new(val_set.clone(), EpochSchedule::new(50));
 
-    // Configurar comisión del 10% (1000 bps) en v2
+    // Configurar comisión del 10% (1000 bps) en v2 y llevar su auto-stake a 10.000 ROTS
     pool.set_commission_rate(&v2.validator_id, 1000).unwrap();
     assert!(pool.set_commission_rate(&v2.validator_id, 10_001).is_err());
+    if MINIMUM_VALIDATOR_STAKE < Amount::from_tokens(10_000).unwrap() {
+        let extra = Amount::from_atomic(
+            Amount::from_tokens(10_000).unwrap().as_atomic() - MINIMUM_VALIDATOR_STAKE.as_atomic(),
+        );
+        pool.add_stake(&v2.validator_id, extra).unwrap();
+    }
 
     // Dos delegadores delegan a v2 (10.000 ROTS y 30.000 ROTS -> total delegado 40.000 ROTS, auto-stake 10.000 ROTS)
     let del_a = hash512(b"delegator_a");

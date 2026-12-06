@@ -290,6 +290,43 @@ impl RpcDispatcher {
                 );
                 JsonRpcResponse::success(req.id, res)
             }
+            "rots_getAllBalances" => {
+                use std::collections::HashMap;
+                let mut totals: HashMap<Hash512, u128> = HashMap::new();
+                {
+                    let utxo = Self::lock_unpoisoned(&ctx.utxo_set);
+                    for (_outpoint, entry) in utxo.iter() {
+                        if !entry.output.is_confidential() && !entry.output.amount.is_zero() {
+                            *totals.entry(entry.output.recipient_pubkey_hash).or_insert(0) +=
+                                entry.output.amount.as_atomic();
+                        }
+                    }
+                }
+                let mut list: Vec<(Hash512, rots_types::Amount)> = totals
+                    .into_iter()
+                    .filter(|(addr, amt)| !addr.is_zero() && *amt > 0)
+                    .map(|(addr, amt)| (addr, rots_types::Amount::from_atomic(amt)))
+                    .collect();
+                list.sort_by(|a, b| b.1.as_atomic().cmp(&a.1.as_atomic()));
+
+                let entries_json: Vec<String> = list
+                    .iter()
+                    .map(|(addr, amt)| {
+                        format!(
+                            "{{\"address\":\"{}\",\"atomic\":\"{}\",\"formatted\":\"{}\"}}",
+                            addr.to_hex(),
+                            amt.as_atomic(),
+                            amt
+                        )
+                    })
+                    .collect();
+                let res = format!(
+                    "{{\"total_wallets\":{},\"wallets\":[{}]}}",
+                    entries_json.len(),
+                    entries_json.join(",")
+                );
+                JsonRpcResponse::success(req.id, res)
+            }
             "rots_getUtxos" => {
                 if req.params.is_empty() {
                     return JsonRpcResponse::error(

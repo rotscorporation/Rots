@@ -3,8 +3,8 @@
 use rots_crypto_hash::Hash512;
 use rots_types::Amount;
 
-/// Depósito mínimo obligatorio para registrarse como candidato a validador (10.000 Rots).
-pub const MINIMUM_VALIDATOR_STAKE: Amount = Amount::from_atomic(10_000 * Amount::ATOMIC_UNITS_PER_TOKEN);
+/// Depósito mínimo obligatorio para registrarse como candidato a validador (1 Rots).
+pub const MINIMUM_VALIDATOR_STAKE: Amount = Amount::from_atomic(Amount::ATOMIC_UNITS_PER_TOKEN);
 
 /// Monto mínimo para delegar stake a un validador (1 Rots).
 pub const MINIMUM_DELEGATION_STAKE: Amount = Amount::from_atomic(Amount::ATOMIC_UNITS_PER_TOKEN);

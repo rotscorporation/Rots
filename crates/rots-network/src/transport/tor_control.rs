@@ -152,12 +152,15 @@ impl TorControlClient {
         local_target: SocketAddr,
         control_password: Option<&str>,
     ) -> Result<OnionServiceInfo, NetworkError> {
-        let cookie_path = Self::find_default_cookie_path();
+        let explicit_cookie = std::env::var("TOR_CONTROL_COOKIE")
+            .ok()
+            .map(PathBuf::from)
+            .filter(|p| p.exists());
 
         if let Ok(custom_addr) = std::env::var("TOR_CONTROL_ADDR") {
             return Self::setup_hidden_service_with_options(
                 &custom_addr,
-                cookie_path.as_deref(),
+                explicit_cookie.as_deref(),
                 control_password,
                 saved_key,
                 virtual_port,
@@ -173,7 +176,7 @@ impl TorControlClient {
         for addr in &endpoints {
             match Self::setup_hidden_service_with_options(
                 addr,
-                cookie_path.as_deref(),
+                explicit_cookie.as_deref(),
                 control_password,
                 saved_key,
                 virtual_port,
@@ -232,11 +235,10 @@ impl TorControlClient {
 
         let mut reader = BufReader::new(stream);
 
-        // Si no se proporcionó cookie explícita, intentar autodetectarla
-        let resolved_cookie = cookie_path.map(PathBuf::from).or_else(Self::find_default_cookie_path);
-
         // 1. Autenticación en el puerto de control (SAFECOOKIE -> COOKIE -> HASHEDPASSWORD -> NULL)
-        Self::authenticate_with_password(&mut reader, resolved_cookie.as_deref(), control_password).await?;
+        // Nota: no pre-resolver `find_default_cookie_path()` aquí para que `authenticate_with_password`
+        // priorice el `COOKIEFILE` vivo reportado por `PROTOCOLINFO 1` del daemon Tor conectado.
+        Self::authenticate_with_password(&mut reader, cookie_path, control_password).await?;
 
         // 2. Provisión o restauración de Onion Service v3
         let info = Self::add_onion(&mut reader, saved_key, virtual_port, local_target).await?;
@@ -339,24 +341,32 @@ impl TorControlClient {
     ) -> Result<(), NetworkError> {
         let proto_info = Self::query_protocol_info(reader).await.ok();
 
-        // Solo confiar en ruta de cookie explícita o rutas locales conocidas; si viene de PROTOCOLINFO
-        // exigir igualmente archivo regular de 32 bytes (nunca exfiltrar archivos arbitrarios).
-        let effective_cookie = cookie_path
-            .filter(|p| p.exists())
-            .map(PathBuf::from)
-            .or_else(Self::find_default_cookie_path)
-            .or_else(|| {
-                proto_info
-                    .as_ref()
-                    .and_then(|p| p.cookie_file.clone())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|n| n.eq_ignore_ascii_case("control_auth_cookie"))
-                            .unwrap_or(false)
-                            && p.exists()
-                    })
+        // Priorizar cookie explícita (argumento / TOR_CONTROL_COOKIE). Si PROTOCOLINFO 1 reporta
+        // `COOKIEFILE`, usar EXCLUSIVAMENTE esa ruta (nunca mezclarla con cookies de Tor Browser si aún está iniciando).
+        let proto_cookie = proto_info
+            .as_ref()
+            .and_then(|p| p.cookie_file.clone())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.eq_ignore_ascii_case("control_auth_cookie"))
+                    .unwrap_or(false)
             });
+
+        let effective_cookie = if let Some(explicit) = cookie_path.filter(|p| p.exists()) {
+            Some(explicit.to_path_buf())
+        } else if let Some(pc) = proto_cookie {
+            if !pc.exists() {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if pc.exists() {
+                Some(pc)
+            } else {
+                None
+            }
+        } else {
+            Self::find_default_cookie_path()
+        };
 
         let methods: Vec<String> = proto_info
             .as_ref()
