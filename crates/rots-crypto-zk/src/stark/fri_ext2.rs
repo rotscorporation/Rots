@@ -1,24 +1,45 @@
 //! Protocolo FRI sobre la extensión cuadrática $\mathbb{F}_{p^2}$ (`GoldilocksExt2`),
-//! transcript Fiat-Shamir determinista con BLAKE3-512 y árboles Merkle de filas.
+//! transcript Fiat-Shamir determinista con BLAKE3-512 y árboles Merkle compactos de 32 bytes (BLAKE3-256).
 //!
 //! Opera exclusivamente sobre el coset desplazado $g \cdot D$ (disjunto de $H$) con tasa
 //! $\rho = 1/8$ (blowup factor $8\times$) plegando hasta una constante final de grado 0.
 
-use rots_crypto_hash::{
-    hash512_with_domain, Direction, Hash512, MerkleProof, MerkleTree512, ProofStep,
-};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use rots_crypto_hash::{hash512_with_domain, Hash512};
 
 use crate::error::ZkError;
 use crate::stark::goldilocks::{GoldilocksExt2, GoldilocksField, GOLDILOCKS_MODULUS};
 
 pub const DOMAIN_STARK_TRANSCRIPT: &[u8] = b"ROTS-DEEP-STARK-TRANSCRIPT-V2";
-pub const DOMAIN_TRACE_ROW_LEAF: &[u8] = b"ROTS-DEEP-TRACE-ROW-V2";
-pub const DOMAIN_QUOTIENT_ROW_LEAF: &[u8] = b"ROTS-DEEP-QUOTIENT-ROW-V2";
-pub const DOMAIN_FRI_EXT2_LEAF: &[u8] = b"ROTS-DEEP-FRI-EXT2-LEAF-V2";
+pub const DOMAIN_TRACE_ROW_LEAF: &[u8] = b"ROTS-DEEP-TRACE-ROW-V3";
+pub const DOMAIN_QUOTIENT_ROW_LEAF: &[u8] = b"ROTS-DEEP-QUOTIENT-ROW-V3";
+pub const DOMAIN_FRI_EXT2_LEAF: &[u8] = b"ROTS-DEEP-FRI-EXT2-LEAF-V3";
+pub const DOMAIN_STARK_MERKLE_NODE: &[u8] = b"ROTS-DEEP-MERKLE-NODE-V3";
 pub const DOMAIN_FRI_POW: &[u8] = b"ROTS-DEEP-FRI-POW-V1";
 
-/// Bits de Proof-of-Work (grinding) exigidos antes de muestrear los índices de consulta FRI (ZK-03).
-pub const FRI_POW_GRINDING_BITS: u32 = 16;
+/// Digest compacto de 32 bytes (BLAKE3-256 = 128 bits de resistencia a colisiones post-cuánticas)
+/// usado en los árboles Merkle de traza, cociente y capas FRI (reduce ~45% el tamaño de las pruebas).
+pub type StarkDigest = [u8; 32];
+
+/// Devuelve el número de hilos paralelos disponibles (1 en `wasm32`).
+#[inline]
+pub fn parallel_threads() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        1
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    }
+}
+
+/// Bits de Proof-of-Work (grinding) exigidos antes de muestrear los índices de consulta FRI (ZK-03 / Fase 4).
+pub const FRI_POW_GRINDING_BITS: u32 = 20;
 
 /// Transcript Fiat-Shamir de 512 bits sobre BLAKE3-512 con muestreo de desafíos en $\mathbb{F}_{p^2}$ (128 bits).
 #[derive(Clone, Debug)]
@@ -45,6 +66,10 @@ impl StarkTranscript {
 
     pub fn absorb_hash(&mut self, label: &[u8], h: &Hash512) {
         self.absorb_bytes(label, h.as_bytes());
+    }
+
+    pub fn absorb_digest(&mut self, label: &[u8], d: &StarkDigest) {
+        self.absorb_bytes(label, d);
     }
 
     pub fn absorb_u64(&mut self, label: &[u8], val: u64) {
@@ -103,25 +128,83 @@ impl StarkTranscript {
     }
 
     /// Ejecuta Proof-of-Work (grinding) de `bits` bits de ceros iniciales sobre el estado actual
-    /// del transcript y absorbe el nonce ganador antes de derivar las consultas FRI (cierra ZK-03).
+    /// del transcript (en paralelo sobre los núcleos disponibles) y absorbe el nonce ganador (cierra ZK-03).
     pub fn grind_pow(&mut self, bits: u32) -> u64 {
         if bits == 0 {
             self.absorb_u64(b"fri_pow_nonce", 0);
             return 0;
         }
-        let mut buf = [0u8; 72];
-        buf[0..64].copy_from_slice(self.state.as_bytes());
-        let mut nonce = 0u64;
-        loop {
-            buf[64..72].copy_from_slice(&nonce.to_le_bytes());
-            let h = hash512_with_domain(DOMAIN_FRI_POW, &buf);
-            let head = u64::from_be_bytes(h.as_bytes()[0..8].try_into().unwrap());
-            if head.leading_zeros() >= bits {
-                self.absorb_u64(b"fri_pow_nonce", nonce);
-                return nonce;
+        let state_bytes = *self.state.as_bytes();
+        let threads = parallel_threads();
+
+        #[cfg(not(target_arch = "wasm32"))]
+        let winning_nonce = if threads > 1 && bits >= 12 {
+            let found = AtomicBool::new(false);
+            let winner = AtomicU64::new(0);
+            let stride = threads as u64;
+            std::thread::scope(|s| {
+                for tid in 0..threads {
+                    let found_ref = &found;
+                    let winner_ref = &winner;
+                    s.spawn(move || {
+                        let mut buf = [0u8; 72];
+                        buf[0..64].copy_from_slice(&state_bytes);
+                        let mut nonce = tid as u64;
+                        let mut check_counter = 0u32;
+                        loop {
+                            if check_counter & 0x3FF == 0 && found_ref.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            check_counter = check_counter.wrapping_add(1);
+                            buf[64..72].copy_from_slice(&nonce.to_le_bytes());
+                            let h = hash512_with_domain(DOMAIN_FRI_POW, &buf);
+                            let head = u64::from_be_bytes(h.as_bytes()[0..8].try_into().unwrap());
+                            if head.leading_zeros() >= bits {
+                                if !found_ref.swap(true, Ordering::AcqRel) {
+                                    winner_ref.store(nonce, Ordering::Release);
+                                }
+                                return;
+                            }
+                            nonce = nonce.wrapping_add(stride);
+                        }
+                    });
+                }
+            });
+            winner.load(Ordering::Acquire)
+        } else {
+            let mut buf = [0u8; 72];
+            buf[0..64].copy_from_slice(&state_bytes);
+            let mut nonce = 0u64;
+            loop {
+                buf[64..72].copy_from_slice(&nonce.to_le_bytes());
+                let h = hash512_with_domain(DOMAIN_FRI_POW, &buf);
+                let head = u64::from_be_bytes(h.as_bytes()[0..8].try_into().unwrap());
+                if head.leading_zeros() >= bits {
+                    break nonce;
+                }
+                nonce = nonce.wrapping_add(1);
             }
-            nonce = nonce.wrapping_add(1);
-        }
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let winning_nonce = {
+            let _ = threads;
+            let mut buf = [0u8; 72];
+            buf[0..64].copy_from_slice(&state_bytes);
+            let mut nonce = 0u64;
+            loop {
+                buf[64..72].copy_from_slice(&nonce.to_le_bytes());
+                let h = hash512_with_domain(DOMAIN_FRI_POW, &buf);
+                let head = u64::from_be_bytes(h.as_bytes()[0..8].try_into().unwrap());
+                if head.leading_zeros() >= bits {
+                    break nonce;
+                }
+                nonce = nonce.wrapping_add(1);
+            }
+        };
+
+        self.absorb_u64(b"fri_pow_nonce", winning_nonce);
+        winning_nonce
     }
 
     /// Verifica el Proof-of-Work (grinding) de `bits` bits y absorbe `nonce` en el transcript.
@@ -155,67 +238,162 @@ impl StarkTranscript {
     }
 }
 
-/// Hashea una fila completa de la traza (elementos en $\mathbb{F}_p$) como hoja Merkle BLAKE3-512.
-pub fn hash_trace_row(row: &[GoldilocksField]) -> Hash512 {
-    let mut buf = Vec::with_capacity(row.len() * 8);
+/// Hashea una fila completa de la traza (elementos en $\mathbb{F}_p$) como hoja Merkle BLAKE3-256 (sin allocaciones).
+#[inline]
+pub fn hash_trace_row(row: &[GoldilocksField]) -> StarkDigest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_TRACE_ROW_LEAF);
     for v in row {
-        buf.extend_from_slice(&v.to_le_bytes());
+        hasher.update(&v.to_le_bytes());
     }
-    hash512_with_domain(DOMAIN_TRACE_ROW_LEAF, &buf)
+    *hasher.finalize().as_bytes()
 }
 
-/// Hashea una fila de segmentos del cociente (elementos en $\mathbb{F}_{p^2}$) como hoja Merkle.
-pub fn hash_quotient_row(row: &[GoldilocksExt2]) -> Hash512 {
-    let mut buf = Vec::with_capacity(row.len() * 16);
+/// Hashea una fila de segmentos del cociente (elementos en $\mathbb{F}_{p^2}$) como hoja Merkle BLAKE3-256 (sin allocaciones).
+#[inline]
+pub fn hash_quotient_row(row: &[GoldilocksExt2]) -> StarkDigest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_QUOTIENT_ROW_LEAF);
     for v in row {
-        buf.extend_from_slice(&v.to_le_bytes());
+        hasher.update(&v.to_le_bytes());
     }
-    hash512_with_domain(DOMAIN_QUOTIENT_ROW_LEAF, &buf)
+    *hasher.finalize().as_bytes()
 }
 
-/// Hashea una evaluación individual de FRI en $\mathbb{F}_{p^2}$ como hoja Merkle.
-pub fn hash_fri_ext2_leaf(val: GoldilocksExt2) -> Hash512 {
-    hash512_with_domain(DOMAIN_FRI_EXT2_LEAF, &val.to_le_bytes())
+/// Hashea una evaluación individual de FRI en $\mathbb{F}_{p^2}$ como hoja Merkle BLAKE3-256.
+#[inline]
+pub fn hash_fri_ext2_leaf(val: GoldilocksExt2) -> StarkDigest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_FRI_EXT2_LEAF);
+    hasher.update(&val.to_le_bytes());
+    *hasher.finalize().as_bytes()
 }
 
-/// Construye un MerkleTree512 a partir de hojas ya hasheadas.
-pub fn build_merkle_from_hashes(leaves: &[Hash512]) -> Result<MerkleTree512, ZkError> {
-    MerkleTree512::from_leaves(leaves)
-        .map_err(|e| ZkError::InvalidRangeProof(format!("Error construyendo árbol Merkle STARK: {e}")))
+#[inline]
+fn hash_merkle_node(left: &StarkDigest, right: &StarkDigest) -> StarkDigest {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOMAIN_STARK_MERKLE_NODE);
+    hasher.update(left);
+    hasher.update(right);
+    *hasher.finalize().as_bytes()
+}
+
+/// Árbol Merkle binario completo de 32 bytes (BLAKE3-256) construido en paralelo para STARK/FRI.
+#[derive(Clone, Debug)]
+pub struct StarkMerkleTree {
+    /// `layers[0]` = hojas (potencia de 2), `layers.last()` = `[root]`.
+    layers: Vec<Vec<StarkDigest>>,
+}
+
+impl StarkMerkleTree {
+    pub fn from_leaves(leaves: Vec<StarkDigest>) -> Result<Self, ZkError> {
+        if leaves.is_empty() || !leaves.len().is_power_of_two() {
+            return Err(ZkError::InvalidRangeProof(
+                "Número de hojas Merkle STARK debe ser potencia de 2".into(),
+            ));
+        }
+        let depth = leaves.len().trailing_zeros() as usize;
+        let mut layers = Vec::with_capacity(depth + 1);
+        layers.push(leaves);
+
+        let threads = parallel_threads();
+        while layers.last().unwrap().len() > 1 {
+            let prev = layers.last().unwrap();
+            let next_len = prev.len() / 2;
+
+            #[cfg(not(target_arch = "wasm32"))]
+            let next = if threads > 1 && next_len >= 1024 {
+                let chunk = next_len.div_ceil(threads);
+                let mut out = vec![[0u8; 32]; next_len];
+                std::thread::scope(|s| {
+                    for (t_idx, out_chunk) in out.chunks_mut(chunk).enumerate() {
+                        let start = t_idx * chunk;
+                        let prev_slice = &prev[start * 2..(start + out_chunk.len()) * 2];
+                        s.spawn(move || {
+                            for (dst, pair) in out_chunk.iter_mut().zip(prev_slice.chunks_exact(2)) {
+                                *dst = hash_merkle_node(&pair[0], &pair[1]);
+                            }
+                        });
+                    }
+                });
+                out
+            } else {
+                let mut out = Vec::with_capacity(next_len);
+                for pair in prev.chunks_exact(2) {
+                    out.push(hash_merkle_node(&pair[0], &pair[1]));
+                }
+                out
+            };
+
+            #[cfg(target_arch = "wasm32")]
+            let next = {
+                let _ = threads;
+                let mut out = Vec::with_capacity(next_len);
+                for pair in prev.chunks_exact(2) {
+                    out.push(hash_merkle_node(&pair[0], &pair[1]));
+                }
+                out
+            };
+
+            layers.push(next);
+        }
+
+        Ok(Self { layers })
+    }
+
+    #[inline]
+    pub fn root(&self) -> StarkDigest {
+        self.layers.last().unwrap()[0]
+    }
+
+    pub fn siblings(&self, mut index: usize) -> Vec<StarkDigest> {
+        let depth = self.layers.len().saturating_sub(1);
+        let mut out = Vec::with_capacity(depth);
+        for layer in &self.layers[..depth] {
+            let sib = index ^ 1;
+            out.push(layer[sib]);
+            index >>= 1;
+        }
+        out
+    }
+}
+
+/// Construye un `StarkMerkleTree` compacto de 32 bytes a partir de hojas ya hasheadas.
+pub fn build_merkle_from_hashes(leaves: Vec<StarkDigest>) -> Result<StarkMerkleTree, ZkError> {
+    StarkMerkleTree::from_leaves(leaves)
 }
 
 /// Extrae el camino de hermanos para un índice de hoja.
-pub fn merkle_siblings(tree: &MerkleTree512, index: usize) -> Vec<Hash512> {
-    match tree.generate_proof(index) {
-        Ok(p) => p.steps.into_iter().map(|s| s.sibling_hash).collect(),
-        Err(_) => Vec::new(),
-    }
+pub fn merkle_siblings(tree: &StarkMerkleTree, index: usize) -> Vec<StarkDigest> {
+    tree.siblings(index)
 }
 
-/// Verifica una hoja pre-hasheada contra su raíz Merkle BLAKE3-512.
+/// Verifica una hoja pre-hasheada contra su raíz Merkle BLAKE3-256 (sin allocaciones).
 pub fn verify_merkle_leaf_hash(
-    root: &Hash512,
+    root: &StarkDigest,
     total_leaves: usize,
     leaf_index: usize,
-    leaf_hash: &Hash512,
-    siblings: &[Hash512],
+    leaf_hash: &StarkDigest,
+    siblings: &[StarkDigest],
 ) -> bool {
-    let mut steps = Vec::with_capacity(siblings.len());
-    let mut idx = leaf_index;
-    for &sib in siblings {
-        let direction = if idx.is_multiple_of(2) {
-            Direction::Right
-        } else {
-            Direction::Left
-        };
-        steps.push(ProofStep {
-            direction,
-            sibling_hash: sib,
-        });
-        idx /= 2;
+    if !total_leaves.is_power_of_two() || leaf_index >= total_leaves {
+        return false;
     }
-    let mp = MerkleProof::new(leaf_index, total_leaves, steps);
-    mp.verify(root, leaf_hash)
+    let expected_depth = total_leaves.trailing_zeros() as usize;
+    if siblings.len() != expected_depth {
+        return false;
+    }
+    let mut cur = *leaf_hash;
+    let mut idx = leaf_index;
+    for sib in siblings {
+        cur = if idx & 1 == 0 {
+            hash_merkle_node(&cur, sib)
+        } else {
+            hash_merkle_node(sib, &cur)
+        };
+        idx >>= 1;
+    }
+    &cur == root
 }
 
 /// Un paso de consulta FRI para las capas `1..k` (la capa 0 proviene directamente de DEEP).
@@ -224,8 +402,8 @@ pub struct FriExt2LayerStep {
     pub index: usize,
     pub val_pos: GoldilocksExt2,
     pub val_neg: GoldilocksExt2,
-    pub proof_pos: Vec<Hash512>,
-    pub proof_neg: Vec<Hash512>,
+    pub proof_pos: Vec<StarkDigest>,
+    pub proof_neg: Vec<StarkDigest>,
 }
 
 /// Prueba FRI completa sobre coset en $\mathbb{F}_{p^2}$ acoplada a la capa 0 DEEP.
@@ -237,7 +415,7 @@ pub struct FriExt2LayerStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriExt2Proof {
     /// Raíces Merkle de las capas plegadas `1 .. log2(trace_len)`.
-    pub layer_roots: Vec<Hash512>,
+    pub layer_roots: Vec<StarkDigest>,
     /// Valor constante del polinomio final de grado 0 (tasa $\rho = 1/8$ preservada).
     pub final_const: GoldilocksExt2,
     /// Nonce de Proof-of-Work (grinding) previo al muestreo de consultas FRI (ZK-03).
@@ -269,18 +447,39 @@ pub fn fri_ext2_prove_from_layer0(
     let mut cur_shift = coset_shift;
 
     // Primera ronda de plegado (capa 0 -> capa 1): beta_0 se deriva antes de comprometer capa 1
-    let mut layer_roots: Vec<Hash512> = Vec::new();
+    let mut layer_roots: Vec<StarkDigest> = Vec::new();
     let mut layer_evals_committed: Vec<Vec<GoldilocksExt2>> = Vec::new();
-    let mut layer_trees: Vec<MerkleTree512> = Vec::new();
+    let mut layer_trees: Vec<StarkMerkleTree> = Vec::new();
+    let threads = parallel_threads();
 
     let mut is_first_layer = true;
 
     while cur_domain > blowup {
         if !is_first_layer {
-            let leaves: Vec<Hash512> = cur_evals.iter().copied().map(hash_fri_ext2_leaf).collect();
-            let tree = build_merkle_from_hashes(&leaves)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let leaves: Vec<StarkDigest> = if threads > 1 && cur_evals.len() >= 2048 {
+                let chunk = cur_evals.len().div_ceil(threads);
+                let mut out = vec![[0u8; 32]; cur_evals.len()];
+                std::thread::scope(|s| {
+                    for (dst_chunk, src_chunk) in out.chunks_mut(chunk).zip(cur_evals.chunks(chunk)) {
+                        s.spawn(move || {
+                            for (dst, &val) in dst_chunk.iter_mut().zip(src_chunk.iter()) {
+                                *dst = hash_fri_ext2_leaf(val);
+                            }
+                        });
+                    }
+                });
+                out
+            } else {
+                cur_evals.iter().copied().map(hash_fri_ext2_leaf).collect()
+            };
+            #[cfg(target_arch = "wasm32")]
+            let leaves: Vec<StarkDigest> =
+                cur_evals.iter().copied().map(hash_fri_ext2_leaf).collect();
+
+            let tree = build_merkle_from_hashes(leaves)?;
             let root = tree.root();
-            transcript.absorb_hash(b"fri_layer_root", &root);
+            transcript.absorb_digest(b"fri_layer_root", &root);
             layer_roots.push(root);
             layer_evals_committed.push(cur_evals.clone());
             layer_trees.push(tree);
@@ -291,17 +490,60 @@ pub fn fri_ext2_prove_from_layer0(
         let half = cur_domain / 2;
         let omega = GoldilocksField::primitive_root_of_unity(cur_domain);
         let omega_inv = omega.inv();
-        let mut x_inv = cur_shift.inv();
-        let mut next = Vec::with_capacity(half);
+        let shift_inv = cur_shift.inv();
 
-        for i in 0..half {
-            let f_pos = cur_evals[i];
-            let f_neg = cur_evals[i + half];
-            let even = (f_pos + f_neg).mul_base(two_inv);
-            let odd = (f_pos - f_neg).mul_base(two_inv * x_inv);
-            next.push(even + beta * odd);
-            x_inv = x_inv * omega_inv;
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let next = if threads > 1 && half >= 4096 {
+            let chunk = half.div_ceil(threads);
+            let mut out = vec![GoldilocksExt2::ZERO; half];
+            let evals_ref = &cur_evals;
+            std::thread::scope(|s| {
+                for (t_idx, dst_chunk) in out.chunks_mut(chunk).enumerate() {
+                    let start = t_idx * chunk;
+                    s.spawn(move || {
+                        let mut x_inv = shift_inv * omega_inv.pow(start as u64);
+                        for (local_i, dst) in dst_chunk.iter_mut().enumerate() {
+                            let i = start + local_i;
+                            let f_pos = evals_ref[i];
+                            let f_neg = evals_ref[i + half];
+                            let even = (f_pos + f_neg).mul_base(two_inv);
+                            let odd = (f_pos - f_neg).mul_base(two_inv * x_inv);
+                            *dst = even + beta * odd;
+                            x_inv = x_inv * omega_inv;
+                        }
+                    });
+                }
+            });
+            out
+        } else {
+            let mut x_inv = shift_inv;
+            let mut out = Vec::with_capacity(half);
+            for i in 0..half {
+                let f_pos = cur_evals[i];
+                let f_neg = cur_evals[i + half];
+                let even = (f_pos + f_neg).mul_base(two_inv);
+                let odd = (f_pos - f_neg).mul_base(two_inv * x_inv);
+                out.push(even + beta * odd);
+                x_inv = x_inv * omega_inv;
+            }
+            out
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let next = {
+            let _ = threads;
+            let mut x_inv = shift_inv;
+            let mut out = Vec::with_capacity(half);
+            for i in 0..half {
+                let f_pos = cur_evals[i];
+                let f_neg = cur_evals[i + half];
+                let even = (f_pos + f_neg).mul_base(two_inv);
+                let odd = (f_pos - f_neg).mul_base(two_inv * x_inv);
+                out.push(even + beta * odd);
+                x_inv = x_inv * omega_inv;
+            }
+            out
+        };
 
         cur_evals = next;
         cur_domain = half;
@@ -390,7 +632,7 @@ pub fn fri_ext2_verify_with_layer0(
     let mut betas = Vec::with_capacity(expected_total_folds);
     betas.push(transcript.challenge_ext2()); // beta_0 (capa 0 -> capa 1)
     for root in &proof.layer_roots {
-        transcript.absorb_hash(b"fri_layer_root", root);
+        transcript.absorb_digest(b"fri_layer_root", root);
         betas.push(transcript.challenge_ext2());
     }
     transcript.absorb_ext2(b"fri_final_const", proof.final_const);
@@ -515,7 +757,7 @@ pub fn fri_ext2_derive_query_indices(
     let mut t = transcript_after_gamma.clone();
     let _ = t.challenge_ext2(); // beta_0
     for root in &proof.layer_roots {
-        t.absorb_hash(b"fri_layer_root", root);
+        t.absorb_digest(b"fri_layer_root", root);
         let _ = t.challenge_ext2();
     }
     t.absorb_ext2(b"fri_final_const", proof.final_const);

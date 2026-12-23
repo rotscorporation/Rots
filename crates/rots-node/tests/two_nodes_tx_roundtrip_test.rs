@@ -88,7 +88,7 @@ async fn run_two_nodes_and_wallets_bidirectional_transactions() {
     // Guardar UTXO inicial en Nodo A
     let mut utxo_a = db_a.load_utxo_snapshot().unwrap();
     utxo_a.insert(alice_funding_outpoint, funding_entry.clone());
-    db_a.save_utxo_snapshot(&utxo_a).unwrap();
+    db_a.save_utxo_snapshot_at_height(&utxo_a, 0).unwrap();
 
     let mut acc_state_a = AccountLedgerState::new();
     acc_state_a.consolidate_from_utxo_set(&utxo_a, BlockHeight::GENESIS);
@@ -97,7 +97,7 @@ async fn run_two_nodes_and_wallets_bidirectional_transactions() {
     // Guardar UTXO inicial en Nodo B (estado compartido inicial)
     let mut utxo_b = db_b.load_utxo_snapshot().unwrap();
     utxo_b.insert(alice_funding_outpoint, funding_entry);
-    db_b.save_utxo_snapshot(&utxo_b).unwrap();
+    db_b.save_utxo_snapshot_at_height(&utxo_b, 0).unwrap();
 
     let mut acc_state_b = AccountLedgerState::new();
     acc_state_b.consolidate_from_utxo_set(&utxo_b, BlockHeight::GENESIS);
@@ -156,29 +156,27 @@ async fn run_two_nodes_and_wallets_bidirectional_transactions() {
     let staking_a = Arc::new(Mutex::new(rots_staking::StakingPool::new(val_set.clone(), rots_staking::EpochSchedule::default())));
     let staking_b = Arc::new(Mutex::new(rots_staking::StakingPool::new(val_set.clone(), rots_staking::EpochSchedule::default())));
 
-    let rpc_ctx_a = RpcContext {
-        chain_id: "rots-testnet-node-a".into(),
-        db: Arc::clone(&db_a_arc),
-        utxo_set: Arc::clone(&utxo_a_arc),
-        mempool: Arc::clone(&mempool_a_arc),
-        staking_pool: staking_a,
-        tx_broadcaster: None,
-        account_state: Some(Arc::clone(&acc_state_a_arc)),
-        pruning_policy: Some(PruningPolicy::new_31_days()),
-        nullifier_set: None,
-    };
+    let rpc_ctx_a = RpcContext::new(
+        "rots-testnet-node-a".into(),
+        Arc::clone(&db_a_arc),
+        Arc::clone(&utxo_a_arc),
+        Arc::clone(&mempool_a_arc),
+        staking_a,
+        None,
+    )
+    .with_account_state(Arc::clone(&acc_state_a_arc))
+    .with_pruning_policy(PruningPolicy::new_31_days());
 
-    let rpc_ctx_b = RpcContext {
-        chain_id: "rots-testnet-node-b".into(),
-        db: Arc::clone(&db_b_arc),
-        utxo_set: Arc::clone(&utxo_b_arc),
-        mempool: Arc::clone(&mempool_b_arc),
-        staking_pool: staking_b,
-        tx_broadcaster: None,
-        account_state: Some(Arc::clone(&acc_state_b_arc)),
-        pruning_policy: Some(PruningPolicy::new_31_days()),
-        nullifier_set: None,
-    };
+    let rpc_ctx_b = RpcContext::new(
+        "rots-testnet-node-b".into(),
+        Arc::clone(&db_b_arc),
+        Arc::clone(&utxo_b_arc),
+        Arc::clone(&mempool_b_arc),
+        staking_b,
+        None,
+    )
+    .with_account_state(Arc::clone(&acc_state_b_arc))
+    .with_pruning_policy(PruningPolicy::new_31_days());
 
     let is_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
 

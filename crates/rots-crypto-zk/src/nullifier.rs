@@ -30,11 +30,14 @@ impl PqcNullifier {
     /// \text{Nullifier} = \text{BLAKE3-512}(sk_{spend} \parallel C \parallel \rho)
     /// \]
     pub fn compute(sk_spend: &[u8], commitment: &Hash512, rho: &[u8; 32]) -> Self {
+        use zeroize::Zeroize;
         let mut data = Vec::with_capacity(sk_spend.len() + 64 + 32);
         data.extend_from_slice(sk_spend);
         data.extend_from_slice(commitment.as_bytes());
         data.extend_from_slice(rho);
-        Self(hash512_with_domain(DOMAIN_PQC_NULLIFIER, &data))
+        let out = Self(hash512_with_domain(DOMAIN_PQC_NULLIFIER, &data));
+        data.zeroize();
+        out
     }
 
     /// Crea un Nullifier a partir de un Hash512 existente.

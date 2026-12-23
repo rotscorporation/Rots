@@ -746,3 +746,88 @@ fn test_transparent_explicit_fee_output_to_zero_preserves_supply_and_account_ato
     assert_eq!(entry.balance, huge, "Saldo no debe alterarse tras fallo por overflow");
     assert_eq!(entry.last_updated_height, BlockHeight::new(2));
 }
+
+#[test]
+fn test_aud_m03_compact_batch_tx_without_change_validates_exact_fee() {
+    use rots_tx::{CompactBatchTx, CompactInputRef, CompactRecipient};
+
+    let mut utxo_set = UtxoSet::new();
+    let mut sender_pk = vec![0xAAu8; 49];
+    sender_pk[48] = 10; // altura XMSS válida (XMSS_DEFAULT_HEIGHT)
+    let sender_addr = hash512(&sender_pk);
+    let recipient_addr = hash512(b"compact_recipient");
+
+    let op = OutPoint::new(hash512(b"compact_src"), 0);
+    utxo_set.insert(
+        op,
+        UtxoEntry::new_regular(
+            TxOutput::new(Amount::from_allianz(10_000), sender_addr),
+            BlockHeight::new(1),
+        ),
+    );
+
+    let sender_id = utxo_set.account_index_mut().register_xmss_pubkey(&sender_pk).unwrap();
+    let input_ref = CompactInputRef::new(1, 0, 0);
+    utxo_set.account_index_mut().register_utxo(input_ref, op);
+
+    // Caso inválido: has_change = false pero amount (8_000) + fee (500) != input (10_000)
+    let bad_compact = CompactBatchTx {
+        input_ref,
+        sender_account_id: sender_id.0,
+        recipient: CompactRecipient::FullAddress(recipient_addr),
+        amount: 8_000,
+        fee: 500,
+        has_change: false,
+        leaf_index: 0,
+        msg_nonce: 1,
+        lock_time: 0,
+    };
+    let err = BlockApplicator::resolve_compact_batch_tx(&bad_compact, &utxo_set);
+    assert_eq!(
+        err,
+        Err(UtxoError::InvalidFeeCalculation),
+        "AUD-M03: has_change=false debe exigir amount + fee == input_amount"
+    );
+
+    // Caso válido: amount (8_000) + fee (2_000) == input (10_000)
+    let good_compact = CompactBatchTx {
+        fee: 2_000,
+        ..bad_compact
+    };
+    let resolved = BlockApplicator::resolve_compact_batch_tx(&good_compact, &utxo_set)
+        .expect("CompactBatchTx canónica sin cambio debe resolverse correctamente");
+    assert_eq!(resolved.outputs.len(), 1);
+    assert_eq!(resolved.outputs[0].amount, Amount::from_allianz(8_000));
+}
+
+#[test]
+fn test_aud9_b04_monolithic_coinbase_skips_zero_outputs() {
+    let mut utxo_set = UtxoSet::new();
+    let cb_zero_amount = Transaction::new_coinbase(
+        1,
+        TxInput::new_coinbase(b"zero_cb"),
+        vec![TxOutput::new(Amount::ZERO, hash512(b"miner"))],
+        BlockHeight::new(1),
+    )
+    .unwrap();
+    utxo_set.apply_coinbase(&cb_zero_amount, BlockHeight::new(1));
+    assert_eq!(
+        utxo_set.len(),
+        0,
+        "AUD9-B04: Salida coinbase con monto 0 no debe insertarse en UtxoSet"
+    );
+
+    let cb_zero_addr = Transaction::new_coinbase(
+        1,
+        TxInput::new_coinbase(b"zero_addr_cb"),
+        vec![TxOutput::new(Amount::from_allianz(500), Hash512::ZERO)],
+        BlockHeight::new(2),
+    )
+    .unwrap();
+    utxo_set.apply_coinbase(&cb_zero_addr, BlockHeight::new(2));
+    assert_eq!(
+        utxo_set.len(),
+        0,
+        "AUD9-B04: Salida coinbase hacia dirección nula no debe insertarse en UtxoSet"
+    );
+}

@@ -104,7 +104,9 @@ impl ClusterBootstrap {
                     .iter()
                     .find(|s| s.participant_id == pid)
                 {
-                    let sealed_share = ClusterKeyManager::seal_secret_bytes(&share.to_bytes())?;
+                    let share_plain = share.to_zeroizing_bytes();
+                    let sealed_share =
+                        zeroize::Zeroizing::new(ClusterKeyManager::seal_secret_bytes(&share_plain)?);
                     rots_storage::AtomicFile::write_atomic_restricted(&share_path, &sealed_share)
                         .map_err(|e| {
                             format!("Error escribiendo threshold.share para nodo {}: {}", i, e)
@@ -183,11 +185,49 @@ impl ClusterBootstrap {
                 discovery_interval_secs: if local_mode { 300 } else { 60 },
                 max_rounds: None,
                 tor_only: !local_mode,
+                i2p_only: false,
+                i2p_enabled: false,
+                i2p_sam_addr: None,
                 tor_control_password: None,
                 view_timeout_ticks: None,
             };
 
             ConfigLoader::save_to_file(&conf_path, &config)?;
+
+            // ALTA-13: Generar también `rots-docker.conf` compatible con `docker-compose.yml`
+            let mut docker_peers = Vec::with_capacity(num_nodes.saturating_sub(1));
+            for j in 1..=num_nodes {
+                if i != j {
+                    if let (Ok(po), Ok(host_octet)) = (u16::try_from(j - 1), u8::try_from(j + 1)) {
+                        if let Some(pp) = base_port.checked_add(po) {
+                            docker_peers.push(format!("172.28.0.{}:{}", host_octet, pp));
+                        }
+                    }
+                }
+            }
+            let docker_config = ClusterNodeConfig {
+                node_id: i,
+                listen_addr: format!("0.0.0.0:{}", port).parse().unwrap(),
+                peers: docker_peers,
+                data_dir: PathBuf::from("/rots/data"),
+                key_path: PathBuf::from("/rots/config/validator.key"),
+                reward_address: None,
+                committee_path: PathBuf::from("/rots/config/committee.txt"),
+                block_time_secs: 4,
+                rpc_addr: Some(format!("0.0.0.0:{}", rpc_port).parse().unwrap()),
+                max_peers: 50,
+                discovery_url: None,
+                discovery_urls: Vec::new(),
+                discovery_interval_secs: 300,
+                max_rounds: None,
+                tor_only: false,
+                i2p_only: false,
+                i2p_enabled: false,
+                i2p_sam_addr: None,
+                tor_control_password: None,
+                view_timeout_ticks: None,
+            };
+            ConfigLoader::save_to_file(&node_dir.join("rots-docker.conf"), &docker_config)?;
             configs.push(config);
         }
 
@@ -272,6 +312,7 @@ impl ClusterBootstrap {
                     "rots-rotscorporation",
                     "--commit-dirty=true",
                 ])
+                .env_remove("ROTS_KEY_PASSPHRASE")
                 .current_dir(&cf_dir)
                 .status()
         } else {
@@ -284,6 +325,7 @@ impl ClusterBootstrap {
                     "rots-rotscorporation",
                     "--commit-dirty=true",
                 ])
+                .env_remove("ROTS_KEY_PASSPHRASE")
                 .current_dir(&cf_dir)
                 .status()
         };

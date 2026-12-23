@@ -90,7 +90,7 @@ fn test_adv_01_c01_confidential_stealth_theft_blocked_by_tx_verifier() {
     let cipher_key = derive_stealth_amount_cipher_key(&enc.shared_secret, 0);
     let enc_payload = encrypt_stealth_payload(&cipher_key, amount, &rho, 0);
 
-    let r_in = Scalar::from_bytes_mod_order(rho);
+    let r_in = Scalar::from_bytes_mod_order(*rho);
     let in_ped = PedersenCommitment::commit(amount, &r_in);
     let in_rp = RangeProof::prove_u128(amount, &r_in, &mut OsRng).unwrap();
     let victim_output = TxOutput::new_pqc_dual_binding(
@@ -205,6 +205,7 @@ fn test_adv_02_bft_forged_proposal_signature_and_view_jump_u64_max_rejected() {
         proposer: leader_v1.validator_id,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: vec![],
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let bad_sig = non_leader_kp
         .sign(forged_header.proposal_sign_digest().as_bytes())
@@ -239,6 +240,7 @@ fn test_adv_02_bft_forged_proposal_signature_and_view_jump_u64_max_rejected() {
         proposer: leader_max.validator_id,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: vec![],
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let valid_leader_sig = leader_max_kp
         .sign(jump_header.proposal_sign_digest().as_bytes())
@@ -309,6 +311,8 @@ async fn test_adv_03_c02_state_snapshot_without_or_with_forged_qc_rejected() {
             snapshot_bytes: poisoned_bytes.clone(),
             header: None,
             quorum_cert: None,
+            child_header: None,
+            child_qc: None,
             from: peer_addr,
         },
         &worker,
@@ -333,6 +337,7 @@ async fn test_adv_03_c02_state_snapshot_without_or_with_forged_qc_rejected() {
         proposer: val_set.validators()[0].validator_id,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: vec![],
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let fake_hash = fake_header.block_hash();
     let vote_digest = Vote::compute_digest(&fake_hash, ViewNumber::new(50), BlockHeight::new(50));
@@ -351,6 +356,8 @@ async fn test_adv_03_c02_state_snapshot_without_or_with_forged_qc_rejected() {
             snapshot_bytes: poisoned_bytes,
             header: Some(Box::new(fake_header)),
             quorum_cert: Some(fake_qc),
+            child_header: None,
+            child_qc: None,
             from: peer_addr,
         },
         &worker,
@@ -394,22 +401,23 @@ fn test_adv_04_stark_qc_proof_rejects_tampered_threshold_and_signatures_commitme
     )
     .expect("Generación STARK QC válida");
 
+    let expected_wc = rots_crypto_zk::stark::qc_stark::compute_weights_poseidon_commitment(&weights);
     assert!(proof
-        .verify_strict(&qc_digest, &val_root, threshold, &sigs_comm)
+        .verify_strict(&qc_digest, &val_root, threshold, &sigs_comm, &expected_wc)
         .is_ok());
 
     assert!(proof
-        .verify_strict(&qc_digest, &val_root, threshold + 1, &sigs_comm)
+        .verify_strict(&qc_digest, &val_root, threshold + 1, &sigs_comm, &expected_wc)
         .is_err());
 
     let forged_sigs = hash512(b"forged_signatures");
     assert!(proof
-        .verify_strict(&qc_digest, &val_root, threshold, &forged_sigs)
+        .verify_strict(&qc_digest, &val_root, threshold, &forged_sigs, &expected_wc)
         .is_err());
 
     let forged_root = hash512(b"evil_committee");
     assert!(proof
-        .verify_strict(&qc_digest, &forged_root, threshold, &sigs_comm)
+        .verify_strict(&qc_digest, &forged_root, threshold, &sigs_comm, &expected_wc)
         .is_err());
 }
 
@@ -419,23 +427,40 @@ fn test_adv_04_stark_qc_proof_rejects_tampered_threshold_and_signatures_commitme
 fn test_adv_05_mempool_encrypted_timestamp_u64_max_and_preinjected_shares_blocked() {
     let mut pool = Mempool::new(MempoolConfig::default());
 
-    // Generar un ThresholdKeySet válido mediante DKG rápido (n=3, t=2)
+    // Generar un ThresholdKeySet válido mediante DKG autenticado (n=3, t=2)
+    let sid = hash512(b"adv-05-dkg-session");
+    let signers: Vec<MlDsa87KeyPair> = (0..3).map(|_| MlDsa87KeyPair::generate().unwrap()).collect();
+    let pks: std::collections::BTreeMap<u32, Vec<u8>> = signers
+        .iter()
+        .enumerate()
+        .map(|(i, kp)| ((i + 1) as u32, kp.public_key().as_bytes().to_vec()))
+        .collect();
     let participants: Vec<DkgParticipant> = (1..=3u32)
-        .map(|id| DkgParticipant::new(id, 2, 3, &mut OsRng).unwrap())
+        .map(|id| DkgParticipant::new_with_session(id, 2, 3, sid, &mut OsRng).unwrap())
         .collect();
     let r1: Vec<_> = participants
         .iter()
-        .map(|p| p.round1_contribution().clone())
+        .enumerate()
+        .map(|(i, p)| {
+            p.signed_round1_contribution(|m| Ok::<_, String>(signers[i].sign(m).unwrap().as_bytes().to_vec()))
+                .unwrap()
+        })
         .collect();
     let r2: Vec<_> = participants
         .iter()
-        .map(|p| p.create_round2_packages(&r1, &mut OsRng).unwrap())
+        .enumerate()
+        .map(|(i, p)| {
+            p.create_round2_packages_signed(&r1, &pks, &mut OsRng, |m| {
+                Ok::<_, String>(signers[i].sign(m).unwrap().as_bytes().to_vec())
+            })
+            .unwrap()
+        })
         .collect();
     let incoming_p1: Vec<_> = r2
         .iter()
         .map(|pkgs| pkgs.iter().find(|p| p.to_participant == 1).unwrap().clone())
         .collect();
-    let (key_set, share_p1) = participants[0].finalize(&r1, &incoming_p1).unwrap();
+    let (key_set, share_p1) = participants[0].finalize_authenticated(&r1, &incoming_p1, &pks).unwrap();
 
     let ct1 = ThresholdEncryptor::encrypt(&key_set, b"tx_legit_bytes", &mut OsRng).unwrap();
     let ct2 = ThresholdEncryptor::encrypt(&key_set, b"tx_attacker_ts_max", &mut OsRng).unwrap();
@@ -476,12 +501,12 @@ fn test_adv_05_mempool_encrypted_timestamp_u64_max_and_preinjected_shares_blocke
 
     let legit = make_signed_entry(&mut utxo, b"utxo_legit", ct1, 100);
     let legit_id = legit.blind_id;
-    pool.insert_encrypted_at(legit, &utxo, 100)
+    pool.insert_encrypted_at_height(legit, &utxo, BlockHeight::new(200), 100)
         .expect("Inserción legítima en t=100");
 
     // Intento 1: Atacante envía entrada con received_timestamp = u64::MAX
     let max_ts_entry = make_signed_entry(&mut utxo, b"utxo_max_ts", ct2, u64::MAX);
-    pool.insert_encrypted_at(max_ts_entry, &utxo, 105)
+    pool.insert_encrypted_at_height(max_ts_entry, &utxo, BlockHeight::new(200), 105)
         .expect("Inserción sanitizada con reloj local en t=105");
     assert!(
         pool.get_encrypted(&legit_id).is_some(),
@@ -495,14 +520,14 @@ fn test_adv_05_mempool_encrypted_timestamp_u64_max_and_preinjected_shares_blocke
         .decryption_shares
         .insert(share_for_ct3.participant_id, share_for_ct3);
     assert!(
-        pool.insert_encrypted_at(preinjected, &utxo, 106).is_err(),
+        pool.insert_encrypted_at_height(preinjected, &utxo, BlockHeight::new(200), 106).is_err(),
         "La mempool debe rechazar entradas cifradas con decryption_shares pre-inyectadas"
     );
 
     // Intento 3: Rechazar size_bytes falsificado
     let mut bad_size = make_signed_entry(&mut utxo, b"utxo_bad_size", ct4, 107);
     bad_size.size_bytes = 1; // Falso
-    assert!(pool.insert_encrypted_at(bad_size, &utxo, 107).is_err());
+    assert!(pool.insert_encrypted_at_height(bad_size, &utxo, BlockHeight::new(200), 107).is_err());
 }
 
 /// Vector 6 (Staking): `slash_equivocation` expulsa inmediatamente al infractor del comité activo
@@ -588,6 +613,7 @@ fn test_adv_07_utxo_wal_corrupt_tail_physically_truncated_and_no_double_replay()
             proposer: bob_addr,
             justify_qc: QuorumCertificate::genesis(),
             proposer_signature: vec![1u8; 64],
+            outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
         },
         vec![cb2],
     )
@@ -641,17 +667,34 @@ fn test_adv_07_utxo_wal_corrupt_tail_physically_truncated_and_no_double_replay()
 fn test_adv_08_threshold_dkg_detects_malicious_dealer_and_completes_honest_decrypt() {
     let n = 4usize;
     let t = 3usize;
+    let sid = hash512(b"adv-08-dkg-session");
+    let signers: Vec<MlDsa87KeyPair> = (0..n).map(|_| MlDsa87KeyPair::generate().unwrap()).collect();
+    let pks: std::collections::BTreeMap<u32, Vec<u8>> = signers
+        .iter()
+        .enumerate()
+        .map(|(i, kp)| ((i + 1) as u32, kp.public_key().as_bytes().to_vec()))
+        .collect();
     let participants: Vec<DkgParticipant> = (1..=n as u32)
-        .map(|id| DkgParticipant::new(id, t, n, &mut OsRng).unwrap())
+        .map(|id| DkgParticipant::new_with_session(id, t, n, sid, &mut OsRng).unwrap())
         .collect();
     let round1: Vec<_> = participants
         .iter()
-        .map(|p| p.round1_contribution().clone())
+        .enumerate()
+        .map(|(i, p)| {
+            p.signed_round1_contribution(|m| Ok::<_, String>(signers[i].sign(m).unwrap().as_bytes().to_vec()))
+                .unwrap()
+        })
         .collect();
 
     let all_r2: Vec<_> = participants
         .iter()
-        .map(|p| p.create_round2_packages(&round1, &mut OsRng).unwrap())
+        .enumerate()
+        .map(|(i, p)| {
+            p.create_round2_packages_signed(&round1, &pks, &mut OsRng, |m| {
+                Ok::<_, String>(signers[i].sign(m).unwrap().as_bytes().to_vec())
+            })
+            .unwrap()
+        })
         .collect();
 
     // Prueba adversarial A: paquete de Ronda 2 adulterado en tránsito debe ser rechazado
@@ -661,7 +704,7 @@ fn test_adv_08_threshold_dkg_detects_malicious_dealer_and_completes_honest_decry
         .collect();
     tampered_for_p1[1].encrypted_share[0] ^= 0xFF;
     assert!(
-        participants[0].finalize(&round1, &tampered_for_p1).is_err(),
+        participants[0].finalize_authenticated(&round1, &tampered_for_p1, &pks).is_err(),
         "DKG debe rechazar un paquete de Ronda 2 corrompido o de dealer malicioso"
     );
 
@@ -679,7 +722,7 @@ fn test_adv_08_threshold_dkg_detects_malicious_dealer_and_completes_honest_decry
                     .clone()
             })
             .collect();
-        let (ks, dshare) = p.finalize(&round1, &incoming).unwrap();
+        let (ks, dshare) = p.finalize_authenticated(&round1, &incoming, &pks).unwrap();
         keysets.push(ks);
         priv_shares.push(dshare);
     }
@@ -745,12 +788,13 @@ fn test_adv_10_rpc_bearer_auth_and_no_wildcard_cors_by_default() {
     let cfg = RpcHttpConfig {
         auth_token: Some("secreto_rpc_produccion_2026".into()),
         cors_allowed_origin: None,
+        ..Default::default()
     };
 
     let body = r#"{"jsonrpc":"2.0","method":"rots_getChainInfo","params":[],"id":1}"#;
 
     let req_no_auth = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Length: {}\r\n\r\n{}",
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
         body.len(),
         body
     );
@@ -760,7 +804,7 @@ fn test_adv_10_rpc_bearer_auth_and_no_wildcard_cors_by_default() {
     assert!(resp_no_auth.contains("X-Content-Type-Options: nosniff"));
 
     let req_bad_auth = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nAuthorization: Bearer clave_falsa\r\nContent-Length: {}\r\n\r\n{}",
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Type: application/json\r\nAuthorization: Bearer clave_falsa\r\nContent-Length: {}\r\n\r\n{}",
         body.len(),
         body
     );
@@ -768,7 +812,7 @@ fn test_adv_10_rpc_bearer_auth_and_no_wildcard_cors_by_default() {
     assert!(resp_bad_auth.starts_with("HTTP/1.1 401 Unauthorized"));
 
     let req_ok = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nAuthorization: Bearer secreto_rpc_produccion_2026\r\nContent-Length: {}\r\n\r\n{}",
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Type: application/json\r\nAuthorization: Bearer secreto_rpc_produccion_2026\r\nContent-Length: {}\r\n\r\n{}",
         body.len(),
         body
     );

@@ -5,7 +5,7 @@ pub mod cluster;
 pub mod config;
 pub mod service;
 
-use cli::{AppMenu, CliCommand, ClusterInitCmd, CurveCmd, InitCmd, KeygenCmd, RunCmd, StartCmd, WalletCmd, WalletSendCmd};
+use cli::{AppMenu, CliCommand, ClusterInitCmd, CurveCmd, StartCmd, WalletCmd, WalletSendCmd};
 
 /// Tamaño de pila asignado para operaciones criptográficas post-cuánticas de Nivel 5 (16 MiB).
 const STACK_SIZE: usize = 16 * 1024 * 1024;
@@ -32,15 +32,6 @@ fn execute_cli() {
     match command {
         CliCommand::Curve => {
             CurveCmd::execute();
-        }
-        CliCommand::Keygen { scheme } => {
-            KeygenCmd::execute(&scheme);
-        }
-        CliCommand::Init { data_dir } => {
-            InitCmd::execute(&data_dir);
-        }
-        CliCommand::Run { data_dir, rounds } => {
-            RunCmd::execute(&data_dir, rounds);
         }
         CliCommand::Start {
             config_path,
@@ -90,18 +81,14 @@ fn execute_cli() {
             println!("[Rots] Nodo Soberano Ultra-Modular en Rust");
             println!("--------------------------------------------------------------------------------");
             println!("Uso: rots-node [COMANDO] [OPCIONES]\n");
-            println!("  (sin argumentos)   Arranque 1-Clic en modo Tor .onion + Cloudflare discovery\n");
+            println!("  (sin argumentos)   Centro de Control interactivo 1-Clic (Idioma + Menú)\n");
             println!("Comandos disponibles:");
-            println!("  curve              Muestra los hitos de la curva monetaria (2026-2050)");
-            println!("  keygen [ESQUEMA]   Genera claves PQC efímeras (mldsa | falcon | hybrid)");
-            println!("  wallet create [RUTA] [ESQUEMA] [PASSWORD]  Crea y cifra una billetera en disco con Argon2id");
-            println!("  wallet show   [RUTA] [PASSWORD]            Verifica el estado y la contraseña de la billetera");
-            println!("  wallet export [RUTA] [PASSWORD]            Exporta la clave privada de forma autorizada");
-            println!("  wallet send   [RUTA] [DESTINO] [CANTIDAD]  Firma y transmite una transacción a la red");
-            println!("  init [DATA_DIR]    Inicializa la base de datos y el bloque Génesis");
-            println!("  run [DATA_DIR] [N] Ejecuta N rondas operativas del motor BFT");
-            println!("  start [CONFIG]     Inicia el daemon del nodo validador conectado a la red P2P");
+            println!("  start [CONFIG]     Inicia el daemon del nodo conectado a la red P2P");
             println!("  cluster-init [N]   Genera claves, génesis y configs para un clúster de N nodos");
+            println!("  wallet create [RUTA] [ESQUEMA] [PASSWORD]  Crea y cifra una billetera en disco");
+            println!("  wallet show   [RUTA] [PASSWORD]            Verifica estado y dirección de billetera");
+            println!("  wallet send   [RUTA] [DESTINO] [CANTIDAD]  Firma y transmite una transacción");
+            println!("  curve              Muestra los hitos de la curva monetaria (2026-2050)");
             println!("  help               Muestra este mensaje de ayuda");
             println!("--------------------------------------------------------------------------------");
             println!("\nPresiona ENTER para cerrar esta ventana...");

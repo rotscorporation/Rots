@@ -11,6 +11,7 @@ pub mod keys;
 pub mod network_handler;
 pub mod pacemaker_loop;
 pub mod server_daemon;
+pub mod shard_manager;
 pub mod types;
 
 pub use bootstrap::ClusterBootstrap;
@@ -23,4 +24,5 @@ pub use keys::ClusterKeyManager;
 pub use network_handler::NetworkEventHandler;
 pub use pacemaker_loop::PacemakerLoop;
 pub use server_daemon::ServerDaemon;
+pub use shard_manager::{ShardManager, ShardRuntime};
 pub use types::ClusterNodeConfig;

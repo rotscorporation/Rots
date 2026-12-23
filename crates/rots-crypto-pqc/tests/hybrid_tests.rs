@@ -44,7 +44,10 @@ fn test_hybrid_partial_tamper_fails() {
     let sig2 = kp2.sign(msg).unwrap();
 
     // Mezclamos la firma ML-DSA de kp1 con la firma Falcon de kp2
-    let cross_sig = HybridPqcSignature::new(sig1.mldsa_signature, sig2.falcon_signature);
+    let cross_sig = HybridPqcSignature::new(
+        sig1.mldsa_signature().clone(),
+        sig2.falcon_signature().clone(),
+    );
 
     let res = kp1.public_key().verify_signature(msg, &cross_sig);
     assert_eq!(

@@ -11,8 +11,8 @@ use crate::traits::PqcSecretKey;
 
 /// Clave privada de 4.896 bytes para generación de firmas ML-DSA-87.
 pub struct MlDsa87SecretKey {
-    inner: ml_dsa_87::PrivateKey,
-    bytes: [u8; Self::BYTE_SIZE],
+    inner: Option<ml_dsa_87::PrivateKey>,
+    bytes: zeroize::Zeroizing<[u8; Self::BYTE_SIZE]>,
 }
 
 impl MlDsa87SecretKey {
@@ -20,15 +20,22 @@ impl MlDsa87SecretKey {
     pub const BYTE_SIZE: usize = 4896;
 
     pub(crate) fn from_inner(inner: ml_dsa_87::PrivateKey) -> Self {
-        let bytes = inner.clone().into_bytes();
-        Self { inner, bytes }
+        let bytes = zeroize::Zeroizing::new(inner.clone().into_bytes());
+        Self {
+            inner: Some(inner),
+            bytes,
+        }
     }
 
     /// Construye una clave privada desde un arreglo de 4.896 bytes.
     pub fn from_bytes(bytes: [u8; Self::BYTE_SIZE]) -> Result<Self, PqcError> {
-        let inner = ml_dsa_87::PrivateKey::try_from_bytes(bytes)
+        let bytes = zeroize::Zeroizing::new(bytes);
+        let inner = ml_dsa_87::PrivateKey::try_from_bytes(*bytes)
             .map_err(|e| PqcError::DeserializationError(e.to_string()))?;
-        Ok(Self { inner, bytes })
+        Ok(Self {
+            inner: Some(inner),
+            bytes,
+        })
     }
 
     /// Intenta construir la clave privada desde un slice de bytes.
@@ -39,9 +46,14 @@ impl MlDsa87SecretKey {
                 found: slice.len(),
             });
         }
-        let mut arr = [0u8; Self::BYTE_SIZE];
+        let mut arr = zeroize::Zeroizing::new([0u8; Self::BYTE_SIZE]);
         arr.copy_from_slice(slice);
-        Self::from_bytes(arr)
+        let inner = ml_dsa_87::PrivateKey::try_from_bytes(*arr)
+            .map_err(|e| PqcError::DeserializationError(e.to_string()))?;
+        Ok(Self {
+            inner: Some(inner),
+            bytes: arr,
+        })
     }
 
     /// Retorna los bytes serializados de la clave privada.
@@ -50,11 +62,23 @@ impl MlDsa87SecretKey {
         &self.bytes
     }
 
-    /// Firma un mensaje utilizando el generador determinista FIPS 204.
+    /// Firma un mensaje utilizando el generador determinista FIPS 204 con el contexto por defecto.
     pub fn sign_message(&self, message: &[u8]) -> Result<MlDsa87Signature, PqcError> {
-        let sig = self
+        self.sign_message_with_context(message, crate::mldsa::MLDSA_DEFAULT_CONTEXT)
+    }
+
+    /// Firma un mensaje utilizando el generador determinista FIPS 204 con separación de dominio explícita (AUD7-A01).
+    pub fn sign_message_with_context(
+        &self,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<MlDsa87Signature, PqcError> {
+        let inner = self
             .inner
-            .try_sign(message, b"")
+            .as_ref()
+            .ok_or_else(|| PqcError::SigningError("Clave privada ML-DSA-87 ya fue zeroizada".into()))?;
+        let sig = inner
+            .try_sign(message, context)
             .map_err(|e| PqcError::SigningError(e.to_string()))?;
 
         MlDsa87Signature::from_bytes(sig.to_vec())
@@ -63,7 +87,7 @@ impl MlDsa87SecretKey {
 
 impl PqcSecretKey for MlDsa87SecretKey {
     fn as_bytes(&self) -> std::borrow::Cow<'_, [u8]> {
-        std::borrow::Cow::Borrowed(&self.bytes)
+        std::borrow::Cow::Borrowed(&*self.bytes)
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, PqcError> {
@@ -76,7 +100,7 @@ impl Clone for MlDsa87SecretKey {
     fn clone(&self) -> Self {
         Self {
             inner: self.inner.clone(),
-            bytes: self.bytes,
+            bytes: self.bytes.clone(),
         }
     }
 }
@@ -84,6 +108,7 @@ impl Clone for MlDsa87SecretKey {
 impl Zeroize for MlDsa87SecretKey {
     fn zeroize(&mut self) {
         self.bytes.zeroize();
+        self.inner = None;
     }
 }
 

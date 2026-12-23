@@ -68,21 +68,21 @@ fn test_stark_qc_proof_air_roundtrip_and_tamper() {
 
     let expected_wc = rots_crypto_zk::stark::qc_stark::compute_weights_poseidon_commitment(&weights);
     assert!(proof
-        .verify_strict_with_weights(&qc_digest, &val_root, 600, &sig_comm, Some(&expected_wc))
+        .verify_strict(&qc_digest, &val_root, 600, &sig_comm, &expected_wc)
         .is_ok());
     // Un umbral externo mayor que el demostrado debe rechazarse
     assert!(proof
-        .verify_strict(&qc_digest, &val_root, 700, &sig_comm)
+        .verify_strict(&qc_digest, &val_root, 700, &sig_comm, &expected_wc)
         .is_err());
     // Un compromiso de firmas distinto también debe rechazarse
     let wrong_sig_comm = hash512(b"wrong-sigs");
     assert!(proof
-        .verify_strict(&qc_digest, &val_root, 600, &wrong_sig_comm)
+        .verify_strict(&qc_digest, &val_root, 600, &wrong_sig_comm, &expected_wc)
         .is_err());
 
     let mut tampered = StarkQcProof::from_bytes(&proof.to_bytes()).unwrap();
     tampered.total_weight += 1;
     assert!(tampered
-        .verify_strict(&qc_digest, &val_root, 600, &sig_comm)
+        .verify_strict(&qc_digest, &val_root, 600, &sig_comm, &expected_wc)
         .is_err());
 }

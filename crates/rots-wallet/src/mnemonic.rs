@@ -138,7 +138,8 @@ impl MnemonicPhrase {
         self.words.join(" ")
     }
 
-    /// Deriva una semilla maestra determinista de 64 bytes para generación de claves PQC.
+    /// Deriva una semilla maestra determinista de 64 bytes para generación de claves PQC (legado sin Argon2id).
+    #[deprecated(note = "Usar `to_seed_hardened` (Argon2id 64 MiB) para proteger passphrases humanos contra fuerza bruta offline (AUD5-M06)")]
     pub fn to_seed(&self, passphrase: &str) -> [u8; 64] {
         let mut canonical = self.as_phrase();
         let mut input = Vec::with_capacity(canonical.len() + 1 + passphrase.len());
@@ -154,25 +155,21 @@ impl MnemonicPhrase {
     /// Deriva una semilla maestra endurecida con Argon2id (64 MiB, 3 iteraciones)
     /// para proteger passphrases elegidos por humanos frente a ataques offline por fuerza bruta.
     pub fn to_seed_hardened(&self, passphrase: &str) -> Result<[u8; 64], WalletError> {
-        let mut canonical = self.as_phrase();
-        let mut salt_input = Vec::with_capacity(passphrase.len() + 1);
+        let canonical = zeroize::Zeroizing::new(self.as_phrase());
+        let mut salt_input = zeroize::Zeroizing::new(Vec::with_capacity(passphrase.len() + 1));
         salt_input.extend_from_slice(passphrase.as_bytes());
         let salt_hash = hash512_with_domain(DOMAIN_MNEMONIC_ARGON_SALT, &salt_input);
-        salt_input.zeroize();
+        drop(salt_input);
 
-        let mut salt = [0u8; 32];
+        let mut salt = zeroize::Zeroizing::new([0u8; 32]);
         salt.copy_from_slice(&salt_hash.as_bytes()[..32]);
 
-        let derive_res = crate::kdf::ArgonKdf::derive_keys(&canonical, &salt);
-        canonical.zeroize();
-        salt.zeroize();
-
-        let (mut k1, mut k2) = derive_res?;
+        let (k1, k2) = crate::kdf::ArgonKdf::derive_keys(&canonical, &salt)?;
+        let k1 = zeroize::Zeroizing::new(k1);
+        let k2 = zeroize::Zeroizing::new(k2);
         let mut seed = [0u8; 64];
-        seed[..32].copy_from_slice(&k1);
-        seed[32..].copy_from_slice(&k2);
-        k1.zeroize();
-        k2.zeroize();
+        seed[..32].copy_from_slice(&*k1);
+        seed[32..].copy_from_slice(&*k2);
         Ok(seed)
     }
 }

@@ -151,3 +151,116 @@ fn test_keystore_v2_authenticates_header_metadata() {
         "Alterar metadatos de cabecera (created_at) debe invalidar el MAC V2"
     );
 }
+
+
+#[test]
+fn test_aud4_c01_xmss_forbids_stateless_sign_and_persists_write_ahead() {
+    use rand_core::OsRng;
+    use rots_wallet::{KeystoreFile, PqcScheme, WalletStore};
+
+    let dir = std::env::temp_dir().join(format!(
+        "rots_aud4_c01_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("xmss_wallet.json");
+
+    let mut rng = OsRng;
+    let (mut ks, mut unlocked) = KeystoreFile::create(PqcScheme::Xmss, "pass123", &mut rng).unwrap();
+    WalletStore::save(&path, &ks).unwrap();
+
+    // 1. sign_message(&self) DEBE ser rechazado para XMSS (prohibido reutilizar hoja WOTS+)
+    assert!(unlocked.sign_message(b"msg_forbid").is_err());
+
+    // 2. sign_xmss_persisted persiste next_index + 1 ANTES de emitir la firma
+    let mut sk_at_idx_1: Vec<u8> = Vec::new();
+    let sig1 = unlocked
+        .sign_xmss_persisted(b"msg_1", |new_sk| {
+            sk_at_idx_1 = new_sk.to_vec();
+            ks.update_secret_key_and_save(&path, new_sk, "pass123")
+        })
+        .unwrap();
+    let mut sk_at_idx_2: Vec<u8> = Vec::new();
+    let sig2 = unlocked
+        .sign_xmss_persisted(b"msg_2", |new_sk| {
+            sk_at_idx_2 = new_sk.to_vec();
+            ks.update_secret_key_and_save(&path, new_sk, "pass123")
+        })
+        .unwrap();
+    assert!(unlocked.verify_signature(b"msg_1", &sig1));
+    assert!(unlocked.verify_signature(b"msg_2", &sig2));
+    assert_ne!(sig1, sig2);
+
+    // 3. Recargar desde disco debe arrancar en next_index = 2 (jamás reutiliza hojas 0 o 1)
+    let mut reloaded_ks = WalletStore::load(&path).unwrap();
+    let mut reloaded = reloaded_ks.unlock("pass123").unwrap();
+    let sig3 = reloaded
+        .sign_xmss_persisted(b"msg_3", |new_sk| {
+            reloaded_ks.update_secret_key_and_save(&path, new_sk, "pass123")
+        })
+        .unwrap();
+    assert!(reloaded.verify_signature(b"msg_3", &sig3));
+
+    // AUD5-M05: update_secret_key con contraseña errónea debe rechazarse sin corromper el keystore
+    let mut ks_copy = reloaded_ks.clone();
+    assert!(ks_copy.update_secret_key(&[0u8; 32], "wrong-pass", &mut rng).is_err());
+    assert!(ks_copy.unlock("pass123").is_ok());
+
+    // AUD7-B03: update_secret_key debe rechazar rollback de next_index (1 < 2) y alteración de semilla
+    assert!(
+        ks_copy.update_secret_key(&sk_at_idx_1, "pass123", &mut rng).is_err(),
+        "AUD7-B03: rollback de next_index XMSS debe rechazarse"
+    );
+    let mut tampered_seed_sk = sk_at_idx_2.clone();
+    tampered_seed_sk[0] ^= 0x01;
+    assert!(
+        ks_copy.update_secret_key(&tampered_seed_sk, "pass123", &mut rng).is_err(),
+        "AUD7-B03: alteración de master_seed XMSS debe rechazarse"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_aud9_a09_xmss_wallet_sighash_64b_matches_32b_verifier_convention() {
+    let mut rng = rand_core::OsRng;
+    let dir = std::env::temp_dir().join(format!(
+        "rots_aud9_a09_xmss_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("xmss_a09.json");
+
+    let (mut ks, mut unlocked) =
+        KeystoreFile::create(PqcScheme::Xmss, "pass123", &mut rng).unwrap();
+    WalletStore::save(&path, &ks).unwrap();
+
+    // Simular sighash de 64 bytes (Hash512)
+    let sighash_64 = rots_crypto_hash::hash512(b"tx_sighash_aud9_a09");
+    let sig_bytes = unlocked
+        .sign_xmss_persisted(sighash_64.as_bytes(), |new_sk| {
+            ks.update_secret_key_and_save(&path, new_sk, "pass123")
+        })
+        .unwrap();
+
+    // 1. UnlockedWallet::verify_signature acepta tanto 64B como el prefijo de 32B
+    assert!(unlocked.verify_signature(sighash_64.as_bytes(), &sig_bytes));
+    assert!(unlocked.verify_signature(&sighash_64.as_bytes()[..32], &sig_bytes));
+
+    // 2. XmssPublicKey::verify sobre &sighash[..32] (exactamente lo que ejecuta TxVerifier::verify_pqc_signature) debe aprobar
+    let pk = rots_crypto_zk::xmss::XmssPublicKey::from_bytes(unlocked.public_key()).unwrap();
+    let sig = rots_crypto_zk::xmss::XmssSignature::from_bytes(&sig_bytes).unwrap();
+    assert!(
+        pk.verify(&sighash_64.as_bytes()[..32], &sig).is_ok(),
+        "AUD9-A09: La firma XMSS producida por UnlockedWallet sobre sighash de 64B debe verificar en TxVerifier (32B)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

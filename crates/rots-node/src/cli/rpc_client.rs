@@ -24,6 +24,15 @@ impl SimpleRpcClient {
     ) -> Result<String, String> {
         let (host, port, is_onion) = Self::parse_endpoint(target_str)?;
 
+        // AUD9-M09: Validar `method` contra caracteres de control/comillas/backslashes para evitar inyección JSON.
+        if method.is_empty()
+            || method
+                .bytes()
+                .any(|b| b.is_ascii_control() || b == b'"' || b == b'\\')
+        {
+            return Err("Nombre de método JSON-RPC contiene caracteres inválidos".into());
+        }
+
         let request_body = format!(
             "{{\"jsonrpc\":\"2.0\",\"method\":\"{}\",\"params\":{},\"id\":1}}",
             method, params_json
@@ -67,11 +76,25 @@ impl SimpleRpcClient {
             };
             let target_addr: SocketAddr = match direct_str.parse::<SocketAddr>() {
                 Ok(addr) => addr,
-                Err(_) => tokio::net::lookup_host((host.as_str(), port))
-                    .await
-                    .map_err(|e| format!("Error al resolver destino RPC '{}:{}': {}", host, port, e))?
-                    .next()
-                    .ok_or_else(|| format!("No se encontraron direcciones IP para '{}:{}'", host, port))?,
+                Err(_) => {
+                    // AUD16-M02: Prohibir estrictamente resolución DNS en clearnet para dominios .onion/.i2p
+                    let lower_host = host.to_ascii_lowercase();
+                    if lower_host.ends_with(".onion")
+                        || lower_host.ends_with(".i2p")
+                        || lower_host.contains(".onion.")
+                        || lower_host.contains(".i2p.")
+                    {
+                        return Err(format!(
+                            "Resolución DNS clearnet bloqueada para host de red anónima '{}'",
+                            host
+                        ));
+                    }
+                    tokio::net::lookup_host((host.as_str(), port))
+                        .await
+                        .map_err(|e| format!("Error al resolver destino RPC '{}:{}': {}", host, port, e))?
+                        .next()
+                        .ok_or_else(|| format!("No se encontraron direcciones IP para '{}:{}'", host, port))?
+                }
             };
 
             tokio::time::timeout(
@@ -121,15 +144,23 @@ impl SimpleRpcClient {
             }
         }
 
+        const TOR_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
         // Intento 1: Demonio Tor oficial (puerto 9050)
         let addr_9050: SocketAddr = DEFAULT_TOR_SOCKS_PROXY.parse().unwrap();
-        if TcpStream::connect(addr_9050).await.is_ok() {
+        if matches!(
+            tokio::time::timeout(TOR_PROBE_TIMEOUT, TcpStream::connect(addr_9050)).await,
+            Ok(Ok(_))
+        ) {
             return Ok(addr_9050);
         }
 
         // Intento 2: Tor Browser activo (puerto 9150)
         let addr_9150: SocketAddr = TOR_BROWSER_SOCKS_PROXY.parse().unwrap();
-        if TcpStream::connect(addr_9150).await.is_ok() {
+        if matches!(
+            tokio::time::timeout(TOR_PROBE_TIMEOUT, TcpStream::connect(addr_9150)).await,
+            Ok(Ok(_))
+        ) {
             return Ok(addr_9150);
         }
 
@@ -184,8 +215,16 @@ impl SimpleRpcClient {
             (authority.to_string(), None)
         };
 
+        let host = host.trim_end_matches('.').to_string();
         if host.is_empty() {
             return Err("Endpoint RPC vacío o no válido".into());
+        }
+        // AUD9-M09: Rechazar caracteres de control (CR/LF) o espacios para prevenir inyección de cabeceras HTTP.
+        if host
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        {
+            return Err("Host RPC contiene caracteres de control o espacios inválidos".into());
         }
 
         let is_onion = host.to_ascii_lowercase().ends_with(".onion");
@@ -293,5 +332,34 @@ impl SimpleRpcClient {
         }
 
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod aud9_rpc_client_tests {
+    use super::SimpleRpcClient;
+
+    #[test]
+    fn test_aud9_m09_rpc_client_rejects_crlf_host() {
+        assert!(SimpleRpcClient::parse_endpoint("http://127.0.0.1:8545").is_ok());
+        assert!(
+            SimpleRpcClient::parse_endpoint("http://127.0.0.1\r\nX-Injected: 1:8545").is_err(),
+            "AUD9-M09: Host con CRLF debe ser rechazado"
+        );
+        assert!(
+            SimpleRpcClient::parse_endpoint("http://evil.host extra:8545").is_err(),
+            "AUD9-M09: Host con espacios debe ser rechazado"
+        );
+    }
+
+    #[test]
+    fn test_aud16_m02_onion_trailing_dot_normalized() {
+        let onion_56 = "a".repeat(56);
+        let endpoint = format!("http://{}.onion.:8545", onion_56);
+        let (host, port, is_onion) =
+            SimpleRpcClient::parse_endpoint(&endpoint).expect("endpoint .onion. debe parsearse");
+        assert!(is_onion, "AUD16-M02: .onion. debe detectarse como is_onion == true");
+        assert_eq!(host, format!("{}.onion", onion_56), "AUD16-M02: host no debe conservar punto final");
+        assert_eq!(port, 8545);
     }
 }

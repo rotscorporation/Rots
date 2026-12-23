@@ -56,22 +56,50 @@ impl EpochSchedule {
         }
     }
 
+    /// Retorna la duración efectiva de época en bloques (mínimo 2 para evitar congelar fronteras).
+    #[inline]
+    pub fn effective_blocks_per_epoch(&self) -> u64 {
+        self.blocks_per_epoch.max(2)
+    }
+
     /// Calcula la época correspondiente a una altura de bloque dada.
     #[inline]
     pub fn epoch_at_height(&self, height: BlockHeight) -> EpochNumber {
-        EpochNumber(height.as_u64() / self.blocks_per_epoch.max(1))
+        EpochNumber(height.as_u64() / self.effective_blocks_per_epoch())
     }
 
     /// Determina si una altura de bloque dada es la frontera de una nueva época.
     #[inline]
     pub fn is_epoch_boundary(&self, height: BlockHeight) -> bool {
-        let bpe = self.blocks_per_epoch.max(1);
+        let bpe = self.effective_blocks_per_epoch();
         height.as_u64() > 0 && height.as_u64().is_multiple_of(bpe)
     }
 
     /// Retorna la altura del primer bloque de la época indicada.
     #[inline]
     pub fn first_block_of_epoch(&self, epoch: EpochNumber) -> BlockHeight {
-        BlockHeight::new(epoch.as_u64().saturating_mul(self.blocks_per_epoch.max(1)))
+        BlockHeight::new(
+            epoch
+                .as_u64()
+                .saturating_mul(self.effective_blocks_per_epoch()),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_aud15_b07_effective_blocks_per_epoch_prevents_frozen_boundary() {
+        let sched = EpochSchedule { blocks_per_epoch: 1 };
+        assert_eq!(sched.effective_blocks_per_epoch(), 2);
+        assert!(!sched.is_epoch_boundary(BlockHeight::new(0)));
+        assert!(!sched.is_epoch_boundary(BlockHeight::new(1)));
+        assert!(sched.is_epoch_boundary(BlockHeight::new(2)));
+        assert_eq!(sched.epoch_at_height(BlockHeight::new(0)), EpochNumber::new(0));
+        assert_eq!(sched.epoch_at_height(BlockHeight::new(1)), EpochNumber::new(0));
+        assert_eq!(sched.epoch_at_height(BlockHeight::new(2)), EpochNumber::new(1));
+        assert_eq!(sched.first_block_of_epoch(EpochNumber::new(1)), BlockHeight::new(2));
     }
 }

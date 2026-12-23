@@ -48,9 +48,15 @@ impl JsonRpcParser {
             _ => 0,
         };
 
-        // 6. Extracción estructurada de parámetros
+        // 6. Extracción estructurada de parámetros (AUD5-A06: cota estricta anti-OOM en cardinalidad)
+        const MAX_RPC_PARAMS: usize = 64;
         let params = match obj.get("params") {
             Some(Value::Array(arr)) => {
+                if arr.len() > MAX_RPC_PARAMS {
+                    return Err(JsonRpcError::invalid_params(
+                        "Demasiados parámetros en el array 'params' (máximo 64)",
+                    ));
+                }
                 let mut items = Vec::with_capacity(arr.len());
                 for val in arr {
                     match val {
@@ -65,23 +71,15 @@ impl JsonRpcParser {
                 }
                 items
             }
-            Some(Value::Object(map)) => {
-                let mut items = Vec::with_capacity(map.len());
-                for (_key, val) in map {
-                    match val {
-                        Value::String(s) => items.push(s.clone()),
-                        Value::Number(n) => items.push(n.to_string()),
-                        Value::Bool(b) => items.push(b.to_string()),
-                        Value::Null => items.push("null".to_string()),
-                        other => items.push(serde_json::to_string(other).unwrap_or_default()),
-                    }
-                }
-                items
+            Some(Value::Object(_)) => {
+                return Err(JsonRpcError::invalid_params(
+                    "Los parámetros nombrados (objeto JSON) no están soportados; envíe un arreglo posicional en 'params'",
+                ));
             }
             Some(Value::Null) | None => Vec::new(),
             Some(_) => {
                 return Err(JsonRpcError::invalid_params(
-                    "El campo 'params' debe ser un array estructurado o un objeto",
+                    "El campo 'params' debe ser un arreglo posicional",
                 ));
             }
         };
@@ -92,5 +90,26 @@ impl JsonRpcParser {
             params,
             id,
         })
+    }
+}
+
+#[cfg(test)]
+mod aud5_parser_tests {
+    use super::*;
+
+    #[test]
+    fn test_aud5_a06_rejects_excessive_params_array_anti_oom() {
+        let many = vec!["0"; 100].join(",");
+        let body = format!(r#"{{"jsonrpc":"2.0","method":"rots_blockNumber","params":[{many}],"id":1}}"#);
+        let err = JsonRpcParser::parse_request(&body).unwrap_err();
+        assert_eq!(err.code, -32602);
+    }
+
+    #[test]
+    fn test_aud17_b05_rejects_named_object_params() {
+        let body = r#"{"jsonrpc":"2.0","method":"rots_getBalance","params":{"address":"abc","height":1},"id":2}"#;
+        let err = JsonRpcParser::parse_request(body).unwrap_err();
+        assert_eq!(err.code, -32602);
+        assert!(err.message.contains("arreglo posicional"));
     }
 }

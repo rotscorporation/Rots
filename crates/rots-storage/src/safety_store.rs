@@ -91,9 +91,9 @@ impl SafetyStore {
         let qc_end = 13usize
             .checked_add(qc_len)
             .ok_or_else(|| StorageError::SerializationError("Desbordamiento en longitud de QC en SafetyState".into()))?;
-        if raw.len() < qc_end {
+        if raw.len() != qc_end {
             return Err(StorageError::SerializationError(
-                "QC truncado en el archivo de SafetyState".into(),
+                "QC truncado o con bytes residuales en el archivo de SafetyState".into(),
             ));
         }
 

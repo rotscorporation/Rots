@@ -17,17 +17,19 @@ pub struct FeldmanVss {
 
 impl FeldmanVss {
     /// Calcula el compromiso hash BLAKE3-512 de una cuota `(participant_id, share_value, salt)`.
+    /// AUD7-M04: Usa buffer `Zeroizing` en stack para no dejar residuos de cuotas ni sales en heap.
     pub fn commit_share(participant_id: u32, share_value: &FieldElement, salt: &[u8; 32]) -> Hash512 {
-        let mut buf = Vec::with_capacity(4 + 32 + 32);
-        buf.extend_from_slice(&participant_id.to_le_bytes());
-        buf.extend_from_slice(&share_value.to_bytes());
-        buf.extend_from_slice(salt);
-        hash512_with_domain(DOMAIN_THRESHOLD_SHARE_COMMIT, &buf)
+        let mut buf = zeroize::Zeroizing::new([0u8; 4 + 32 + 32]);
+        buf[0..4].copy_from_slice(&participant_id.to_le_bytes());
+        buf[4..36].copy_from_slice(&share_value.to_bytes());
+        buf[36..68].copy_from_slice(salt);
+        hash512_with_domain(DOMAIN_THRESHOLD_SHARE_COMMIT, &buf[..])
     }
 
     /// Calcula el compromiso hash sobre el vector completo de coeficientes de un polinomio de grado `t - 1`.
+    /// AUD7-M04: Usa `Zeroizing<Vec<u8>>` para borrar los coeficientes secretos (`f(0)` incluido) al salir.
     pub fn commit_polynomial(coefficients: &[FieldElement], salt: &[u8; 32]) -> Hash512 {
-        let mut buf = Vec::with_capacity(4 + coefficients.len() * 32 + 32);
+        let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(4 + coefficients.len() * 32 + 32));
         buf.extend_from_slice(&(coefficients.len() as u32).to_le_bytes());
         for c in coefficients {
             buf.extend_from_slice(&c.to_bytes());

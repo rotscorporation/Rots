@@ -45,6 +45,7 @@ impl ClusterGenesis {
             proposer: genesis_proposer,
             justify_qc: QuorumCertificate::genesis(),
             proposer_signature: Vec::new(),
+            outgoing_receipts_root: Hash512::ZERO,
         };
 
         let genesis_block = Block::new(header, vec![coinbase])
@@ -54,7 +55,7 @@ impl ClusterGenesis {
         db.put_block(&genesis_block)
             .map_err(|e| format!("Fallo al persistir Bloque Génesis: {}", e))?;
 
-        db.save_utxo_snapshot(&genesis_utxo)
+        db.save_utxo_snapshot_at_height(&genesis_utxo, 0)
             .map_err(|e| format!("Fallo al persistir estado UTXO Génesis: {}", e))?;
 
         let mut genesis_account_state = rots_utxo::AccountLedgerState::new();

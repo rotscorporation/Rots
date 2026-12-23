@@ -1,6 +1,8 @@
 //! Despachador y manejadores de métodos JSON-RPC para Rots.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use rots_consensus_types::{Block, BlockHeader};
 use rots_crypto_hash::{Direction, Hash512, MerkleTree512};
@@ -15,6 +17,9 @@ use super::types::{JsonRpcError, JsonRpcRequest, JsonRpcResponse};
 /// Tipo de función callback para difundir transacciones a la red P2P tras ser aceptadas por RPC.
 pub type TxBroadcaster = Arc<dyn Fn(rots_tx::Transaction) + Send + Sync>;
 
+/// Mapa multi-shard sincronizado de pares `(UtxoSet, Mempool)` indexado por `shard_id: u16` (CRIT-04).
+pub type ShardStateMap = Arc<RwLock<BTreeMap<u16, (Arc<Mutex<UtxoSet>>, Arc<Mutex<Mempool>>)>>>;
+
 /// Estado compartido accesible para el servidor RPC.
 #[derive(Clone)]
 pub struct RpcContext {
@@ -27,6 +32,8 @@ pub struct RpcContext {
     pub account_state: Option<Arc<Mutex<AccountLedgerState>>>,
     pub pruning_policy: Option<PruningPolicy>,
     pub nullifier_set: Option<Arc<Mutex<NullifierSet>>>,
+    pub active_shards: Arc<AtomicU16>,
+    pub shard_states: ShardStateMap,
 }
 
 impl RpcContext {
@@ -38,6 +45,8 @@ impl RpcContext {
         staking_pool: Arc<Mutex<StakingPool>>,
         tx_broadcaster: Option<TxBroadcaster>,
     ) -> Self {
+        let mut initial = BTreeMap::new();
+        initial.insert(0u16, (Arc::clone(&utxo_set), Arc::clone(&mempool)));
         Self {
             chain_id,
             db,
@@ -48,7 +57,73 @@ impl RpcContext {
             account_state: None,
             pruning_policy: None,
             nullifier_set: None,
+            active_shards: Arc::new(AtomicU16::new(1)),
+            shard_states: Arc::new(RwLock::new(initial)),
         }
+    }
+
+    pub fn with_active_shards(mut self, active_shards: Arc<AtomicU16>) -> Self {
+        self.active_shards = active_shards;
+        self
+    }
+
+    pub fn with_shard_states(mut self, shard_states: ShardStateMap) -> Self {
+        self.shard_states = shard_states;
+        self
+    }
+
+    /// Resuelve el `UtxoSet` correspondiente al `shard_id` (fallback seguro a Shard 0).
+    pub fn utxo_for_shard(&self, shard_id: u16) -> Arc<Mutex<UtxoSet>> {
+        if let Ok(map) = self.shard_states.read() {
+            if let Some((u, _)) = map.get(&shard_id) {
+                return Arc::clone(u);
+            }
+        }
+        Arc::clone(&self.utxo_set)
+    }
+
+    /// Resuelve el par `(UtxoSet, Mempool)` correspondiente al `shard_id` (fallback seguro a Shard 0).
+    pub fn shard_pair(&self, shard_id: u16) -> (Arc<Mutex<UtxoSet>>, Arc<Mutex<Mempool>>) {
+        if let Ok(map) = self.shard_states.read() {
+            if let Some((u, m)) = map.get(&shard_id) {
+                return (Arc::clone(u), Arc::clone(m));
+            }
+        }
+        (Arc::clone(&self.utxo_set), Arc::clone(&self.mempool))
+    }
+
+    /// Retorna todos los `UtxoSet` de shards activos para consultas globales (`rots_getAllBalances`).
+    pub fn all_utxo_sets(&self) -> Vec<Arc<Mutex<UtxoSet>>> {
+        if let Ok(map) = self.shard_states.read() {
+            if !map.is_empty() {
+                return map.values().map(|(u, _)| Arc::clone(u)).collect();
+            }
+        }
+        vec![Arc::clone(&self.utxo_set)]
+    }
+
+    /// Suma el tamaño de mempool en todos los shards activos.
+    /// AUD8-B03: Clona los Arc<Mutex<Mempool>> y suelta el read-lock de shard_states
+    /// antes de adquirir los locks individuales de cada mempool.
+    pub fn total_mempool_len(&self) -> usize {
+        let mempools: Vec<Arc<Mutex<Mempool>>> = {
+            if let Ok(map) = self.shard_states.read() {
+                if !map.is_empty() {
+                    map.values().map(|(_, m)| Arc::clone(m)).collect()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        };
+        if !mempools.is_empty() {
+            return mempools
+                .into_iter()
+                .map(|m| m.lock().unwrap_or_else(|e| e.into_inner()).len())
+                .sum();
+        }
+        self.mempool.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn with_account_state(mut self, account_state: Arc<Mutex<AccountLedgerState>>) -> Self {
@@ -101,7 +176,7 @@ impl RpcDispatcher {
                         .map(|m| m.highest_height.as_u64())
                         .unwrap_or(0)
                 };
-                let mempool_size = Self::lock_unpoisoned(&ctx.mempool).len();
+                let mempool_size = ctx.total_mempool_len();
                 let (total_staked, candidates_count, committee_size, epoch) = {
                     let pool = Self::lock_unpoisoned(&ctx.staking_pool);
                     (
@@ -113,9 +188,10 @@ impl RpcDispatcher {
                 };
 
                 let chain_id_json = serde_json::to_string(&ctx.chain_id).unwrap_or_else(|_| "\"\"".into());
+                let active_shards = ctx.active_shards.load(Ordering::Relaxed).max(1);
                 let res = format!(
-                    "{{\"chain_id\":{},\"block_height\":{},\"mempool_size\":{},\"total_bonded_stake\":{},\"candidates_count\":{},\"committee_size\":{},\"epoch\":{},\"crypto_signature\":\"ML-DSA-87 + Falcon-1024\",\"hash_algo\":\"BLAKE3-512\",\"consensus\":\"2-Chain HotStuff BFT\"}}",
-                    chain_id_json, height, mempool_size, total_staked, candidates_count, committee_size, epoch
+                    "{{\"chain_id\":{},\"block_height\":{},\"mempool_size\":{},\"total_bonded_stake\":{},\"candidates_count\":{},\"committee_size\":{},\"epoch\":{},\"active_shards\":{},\"crypto_signature\":\"ML-DSA-87 + Falcon-1024\",\"hash_algo\":\"BLAKE3-512\",\"consensus\":\"2-Chain HotStuff BFT\"}}",
+                    chain_id_json, height, mempool_size, total_staked, candidates_count, committee_size, epoch, active_shards
                 );
                 JsonRpcResponse::success(req.id, res)
             }
@@ -282,7 +358,14 @@ impl RpcDispatcher {
                     }
                 };
 
-                let balance = Self::lock_unpoisoned(&ctx.utxo_set).get_balance(&addr);
+                let active_shards = ctx.active_shards.load(Ordering::Relaxed).max(1);
+                let target_shard = if active_shards > 1 {
+                    rots_utxo::shard_of_address(&addr, active_shards).as_u16()
+                } else {
+                    0
+                };
+                let target_utxo = ctx.utxo_for_shard(target_shard);
+                let balance = Self::lock_unpoisoned(&target_utxo).get_balance(&addr);
                 let res = format!(
                     "{{\"atomic\":{},\"formatted\":\"{}\"}}",
                     balance.as_atomic(),
@@ -291,14 +374,35 @@ impl RpcDispatcher {
                 JsonRpcResponse::success(req.id, res)
             }
             "rots_getAllBalances" => {
+                // Paginación obligatoria y acotada para evitar DoS de memoria/CPU y contención de `utxo_set` (AUD4-A09)
+                const MAX_BALANCES_PAGE_LIMIT: usize = 100;
+                const MAX_SCANNED_UTXOS: usize = 100_000;
+                let offset = req
+                    .params
+                    .first()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let limit = req
+                    .params
+                    .get(1)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(MAX_BALANCES_PAGE_LIMIT)
+                    .min(MAX_BALANCES_PAGE_LIMIT);
+
                 use std::collections::HashMap;
                 let mut totals: HashMap<Hash512, u128> = HashMap::new();
-                {
-                    let utxo = Self::lock_unpoisoned(&ctx.utxo_set);
-                    for (_outpoint, entry) in utxo.iter() {
+                let mut scanned: usize = 0;
+                for shard_utxo in ctx.all_utxo_sets() {
+                    if scanned >= MAX_SCANNED_UTXOS {
+                        break;
+                    }
+                    let remaining = MAX_SCANNED_UTXOS - scanned;
+                    let utxo = Self::lock_unpoisoned(&shard_utxo);
+                    for (_outpoint, entry) in utxo.iter().take(remaining) {
+                        scanned += 1;
                         if !entry.output.is_confidential() && !entry.output.amount.is_zero() {
-                            *totals.entry(entry.output.recipient_pubkey_hash).or_insert(0) +=
-                                entry.output.amount.as_atomic();
+                            let acc = totals.entry(entry.output.recipient_pubkey_hash).or_insert(0);
+                            *acc = acc.saturating_add(entry.output.amount.as_atomic());
                         }
                     }
                 }
@@ -308,9 +412,12 @@ impl RpcDispatcher {
                     .map(|(addr, amt)| (addr, rots_types::Amount::from_atomic(amt)))
                     .collect();
                 list.sort_by(|a, b| b.1.as_atomic().cmp(&a.1.as_atomic()));
+                let total_wallets = list.len();
 
                 let entries_json: Vec<String> = list
                     .iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|(addr, amt)| {
                         format!(
                             "{{\"address\":\"{}\",\"atomic\":\"{}\",\"formatted\":\"{}\"}}",
@@ -321,8 +428,10 @@ impl RpcDispatcher {
                     })
                     .collect();
                 let res = format!(
-                    "{{\"total_wallets\":{},\"wallets\":[{}]}}",
-                    entries_json.len(),
+                    "{{\"total_wallets\":{},\"offset\":{},\"limit\":{},\"wallets\":[{}]}}",
+                    total_wallets,
+                    offset,
+                    limit,
                     entries_json.join(",")
                 );
                 JsonRpcResponse::success(req.id, res)
@@ -345,13 +454,28 @@ impl RpcDispatcher {
                     }
                 };
 
-                let list = Self::lock_unpoisoned(&ctx.utxo_set).get_utxos_for_address(&addr);
+                // R2-A14 / CRIT-04: Consultar el shard propietario de `addr`, acotar resultados (máx 500) y liberar el lock antes de serializar JSON
+                const MAX_RPC_UTXOS_PER_CALL: usize = 500;
+                let active_shards = ctx.active_shards.load(Ordering::Relaxed).max(1);
+                let target_shard = if active_shards > 1 {
+                    rots_utxo::shard_of_address(&addr, active_shards).as_u16()
+                } else {
+                    0
+                };
+                let target_utxo = ctx.utxo_for_shard(target_shard);
+                let list: Vec<_> = {
+                    let utxo = Self::lock_unpoisoned(&target_utxo);
+                    utxo.get_utxos_for_address(&addr)
+                        .into_iter()
+                        .take(MAX_RPC_UTXOS_PER_CALL)
+                        .collect()
+                };
                 let mut json_items = Vec::new();
                 for (outpoint, amount) in list {
                     let tx_id_hex = Self::hex_encode(outpoint.tx_id.as_bytes());
                     json_items.push(format!(
-                        "{{\"tx_id\":\"{}\",\"index\":{},\"amount\":{},\"amount_str\":\"{}\"}}",
-                        tx_id_hex, outpoint.index, amount.as_atomic(), amount.as_atomic()
+                        "{{\"tx_id\":\"{}\",\"index\":{},\"amount\":{},\"amount_str\":\"{}\",\"shard_id\":{}}}",
+                        tx_id_hex, outpoint.index, amount.as_atomic(), amount.as_atomic(), target_shard
                     ));
                 }
                 let res = format!("[{}]", json_items.join(","));
@@ -561,14 +685,28 @@ impl RpcDispatcher {
                         JsonRpcError::invalid_params("Se requiere lista de Nullifiers en hex (param[0])"),
                     );
                 }
+                const MAX_NULLIFIERS_PER_QUERY: usize = 1_000;
+                const MAX_NULLIFIERS_PARAM_BYTES: usize = MAX_NULLIFIERS_PER_QUERY * 140;
                 let nullifiers_json = &req.params[0];
+                // AUD5-A06: Rechazar payloads sobredimensionados antes de deserializar o dividir por comas (anti-OOM).
+                if nullifiers_json.len() > MAX_NULLIFIERS_PARAM_BYTES {
+                    return JsonRpcResponse::error(
+                        req.id,
+                        JsonRpcError::invalid_params(
+                            "Parámetro de nullifiers excede el tamaño máximo permitido",
+                        ),
+                    );
+                }
                 let hex_list: Vec<String> = if let Ok(arr) = serde_json::from_str::<Vec<String>>(nullifiers_json) {
                     arr
                 } else {
-                    nullifiers_json.split(',').map(|s| s.trim().to_string()).collect()
+                    nullifiers_json
+                        .split(',')
+                        .take(MAX_NULLIFIERS_PER_QUERY + 1)
+                        .map(|s| s.trim().to_string())
+                        .collect()
                 };
 
-                const MAX_NULLIFIERS_PER_QUERY: usize = 1_000;
                 if hex_list.len() > MAX_NULLIFIERS_PER_QUERY {
                     return JsonRpcResponse::error(
                         req.id,
@@ -578,21 +716,17 @@ impl RpcDispatcher {
                     );
                 }
 
-                let nullifier_set_lock = ctx.nullifier_set.as_ref().map(|s| Self::lock_unpoisoned(s));
-                let utxo_lock = if nullifier_set_lock.is_none() {
-                    Some(Self::lock_unpoisoned(&ctx.utxo_set))
-                } else {
-                    None
-                };
-                let mut results = Vec::new();
-
+                // ALTA-09: Validar longitud exacta (128 hex = 64B) y decodificar TODOS los nullifiers
+                // ANTES de adquirir `Mutex<UtxoSet>` para minimizar contención con `ConsensusWorker`.
+                let mut parsed_nullifiers: Vec<([u8; 64], rots_crypto_zk::PqcNullifier)> =
+                    Vec::with_capacity(hex_list.len());
                 for hex_str in hex_list {
                     let clean = hex_str
                         .trim()
                         .strip_prefix("0x")
                         .or_else(|| hex_str.trim().strip_prefix("0X"))
                         .unwrap_or_else(|| hex_str.trim());
-                    if clean.is_empty() {
+                    if clean.len() != 128 {
                         continue;
                     }
                     if let Ok(bytes) = Self::hex_decode(clean) {
@@ -600,21 +734,32 @@ impl RpcDispatcher {
                             let mut arr = [0u8; 64];
                             arr.copy_from_slice(&bytes);
                             let nullifier = rots_crypto_zk::PqcNullifier::from_bytes(arr);
-                            let is_spent = if let Some(ref ns) = nullifier_set_lock {
-                                ns.is_spent(&nullifier)
-                            } else if let Some(ref utxo) = utxo_lock {
-                                utxo.nullifier_set().is_spent(&nullifier)
-                            } else {
-                                false
-                            };
-
-                            results.push(format!(
-                                "{{\"nullifier\":\"{}\",\"spent\":{}}}",
-                                Self::hex_encode(&arr),
-                                is_spent
-                            ));
+                            parsed_nullifiers.push((arr, nullifier));
                         }
                     }
+                }
+
+                let spent_flags: Vec<bool> = if let Some(ref ns_arc) = ctx.nullifier_set {
+                    let ns = Self::lock_unpoisoned(ns_arc);
+                    parsed_nullifiers
+                        .iter()
+                        .map(|(_, nf)| ns.is_spent(nf))
+                        .collect()
+                } else {
+                    let utxo = Self::lock_unpoisoned(&ctx.utxo_set);
+                    parsed_nullifiers
+                        .iter()
+                        .map(|(_, nf)| utxo.nullifier_set().is_spent(nf))
+                        .collect()
+                };
+
+                let mut results = Vec::with_capacity(parsed_nullifiers.len());
+                for ((arr, _), is_spent) in parsed_nullifiers.into_iter().zip(spent_flags.into_iter()) {
+                    results.push(format!(
+                        "{{\"nullifier\":\"{}\",\"spent\":{}}}",
+                        Self::hex_encode(&arr),
+                        is_spent
+                    ));
                 }
 
                 let res = format!("[{}]", results.join(","));
@@ -734,12 +879,152 @@ impl RpcDispatcher {
                         .unwrap_or(BlockHeight::GENESIS)
                 };
 
-                // 2. Adquirir cerrojos siguiendo el orden canónico estricto: utxo_set -> mempool
-                let utxo = Self::lock_unpoisoned(&ctx.utxo_set);
-                let mut mempool = Self::lock_unpoisoned(&ctx.mempool);
+                // A-14 / MED-06 / M-04 / AUD18-A05: Validar depósito/unbond de staking con paridad 1:1 con ConsensusWorker
+                {
+                    let reserve_addr = rots_staking::staking_reserve_address();
+                    let unbond_addr = rots_staking::staking_unbond_address();
+                    let active_shards_chk = ctx.active_shards.load(Ordering::Relaxed).max(1);
+                    let pool = Self::lock_unpoisoned(&ctx.staking_pool);
+                    for out in &tx.outputs {
+                        if active_shards_chk > 1 && out.recipient_pubkey_hash == reserve_addr {
+                            let Some(first_inp) = tx.inputs.first().filter(|i| !i.public_key.is_empty()) else {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Operación de staking en modo multi-shard sin entrada/clave pública rechazada",
+                                    ),
+                                );
+                            };
+                            let sender_addr = rots_crypto_hash::hash512(&first_inp.public_key);
+                            if !rots_utxo::shard_of_address(&sender_addr, active_shards_chk).is_beacon() {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Operaciones de staking en modo multi-shard solo se permiten desde direcciones de Shard 0",
+                                    ),
+                                );
+                            }
+                        }
+                        if out.recipient_pubkey_hash == unbond_addr {
+                            if out.is_confidential() || out.amount.is_zero() {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Operación de unbonding confidencial o con monto cero rechazada",
+                                    ),
+                                );
+                            }
+                            let Some(first_inp) = tx.inputs.first().filter(|i| !i.public_key.is_empty()) else {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Operación de unbonding sin entrada o sin clave pública rechazazada",
+                                    ),
+                                );
+                            };
+                            let sender_addr = rots_crypto_hash::hash512(&first_inp.public_key);
+                            let allowed_unbond = pool.get_candidate(&sender_addr).is_some()
+                                || pool
+                                    .all_delegations()
+                                    .iter()
+                                    .any(|d| d.delegator == sender_addr && !d.amount.is_zero());
+                            if !allowed_unbond {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Operación de unbonding rechazada: la dirección no es candidato registrado ni tiene delegaciones activas",
+                                    ),
+                                );
+                            }
+                        }
+                        if out.recipient_pubkey_hash == reserve_addr {
+                            if out.is_confidential() || out.amount.is_zero() {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Depósito de staking confidencial o con monto cero rechazado",
+                                    ),
+                                );
+                            }
+                            let Some(first_inp) = tx.inputs.first().filter(|i| !i.public_key.is_empty()) else {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(
+                                        "Depósito de staking sin entrada o sin clave pública rechazado",
+                                    ),
+                                );
+                            };
+                            if let Err(e) = pool.validate_stake_deposit(
+                                &first_inp.public_key,
+                                out.amount,
+                            ) {
+                                return JsonRpcResponse::error(
+                                    req.id,
+                                    JsonRpcError::internal_error(&format!(
+                                        "Depósito de staking inválido: {}",
+                                        e
+                                    )),
+                                );
+                            }
+                        }
+                    }
+                }
 
+                // 2. Resolver el shard propietario y desacoplar la verificación criptográfica PQC/STARK
+                // FUERA de `Mutex<UtxoSet>` y `Mutex<Mempool>` para evitar inanición del consenso BFT (ALTA-04 / CRIT-04).
                 let tx_clone = tx.clone();
-                match mempool.insert(tx, &utxo, height, now) {
+                let active_shards = ctx.active_shards.load(Ordering::Relaxed).max(1);
+                let target_shard_id = if active_shards > 1
+                    && !tx.is_confidential()
+                    && !tx.inputs.iter().any(|i| i.is_confidential())
+                {
+                    tx.inputs
+                        .first()
+                        .filter(|i| !i.public_key.is_empty())
+                        .map(|i| {
+                            let addr = rots_crypto_hash::hash512(&i.public_key);
+                            rots_utxo::shard_of_address(&addr, active_shards).as_u16()
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let (target_utxo_arc, target_mempool_arc) = ctx.shard_pair(target_shard_id);
+
+                // 2a. AUD-A04: Extraer contexto ligero O(|inputs|) bajo lock de microsegundos sin clonar UtxoSet
+                let snapshot_for_verify = {
+                    let utxo = Self::lock_unpoisoned(&target_utxo_arc);
+                    utxo.build_tx_verify_snapshot(&tx)
+                        .map_err(|e| format!("Transacción rechazada: {e}"))
+                };
+
+                // 2b. Ejecutar verificación PQC/STARK pesada con CERO locks retenidos
+                let verified_fee_res = snapshot_for_verify.and_then(|snap| {
+                    UtxoSet::validate_transaction_with_snapshot(
+                        &snap,
+                        &tx,
+                        height,
+                        false,
+                        rots_utxo::ShardId::new(target_shard_id),
+                    )
+                    .map_err(|e| format!("Transacción rechazada: {e}"))
+                });
+
+                let verified_fee = match verified_fee_res {
+                    Ok(fee) => fee,
+                    Err(msg) => {
+                        return JsonRpcResponse::error(req.id, JsonRpcError::invalid_params(&msg));
+                    }
+                };
+
+                // 2c. Re-adquirir en orden canónico `utxo_set -> mempool` para inserción atómica sin re-ejecutar PQC/STARK
+                let insert_res = {
+                    let utxo = Self::lock_unpoisoned(&target_utxo_arc);
+                    let mut mempool = Self::lock_unpoisoned(&target_mempool_arc);
+                    mempool.insert_for_shard_preverified(tx, &utxo, height, now, verified_fee)
+                };
+
+                match insert_res {
                     Ok(_) => {
                         if let Some(ref broadcaster) = ctx.tx_broadcaster {
                             broadcaster(tx_clone);
@@ -851,7 +1136,8 @@ impl RpcDispatcher {
             None => 0,
         };
 
-        let tree = match MerkleTree512::from_leaves(&tx_ids) {
+        let leaves = block.merkle_leaves();
+        let tree = match MerkleTree512::from_leaves(&leaves) {
             Ok(t) => t,
             Err(e) => {
                 return JsonRpcResponse::error(

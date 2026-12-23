@@ -39,12 +39,27 @@ impl CommitteeManager {
 
     /// Carga y construye el `ValidatorSet` desde un archivo de comité en disco.
     pub fn load_committee(path: &Path) -> Result<ValidatorSet, String> {
+        let (set, _) = Self::load_committee_with_raw_bytes(path)?;
+        Ok(set)
+    }
+
+    /// Carga el archivo de comité en una sola lectura atómica devolviendo `(ValidatorSet, bytes_crudos)`
+    /// para verificar `ROTS_EXPECTED_COMMITTEE_HASH` sin ventana TOCTOU (ALTA-03).
+    pub fn load_committee_with_raw_bytes(path: &Path) -> Result<(ValidatorSet, Vec<u8>), String> {
         if !path.exists() {
             return Err(format!("El archivo de comité no existe: {}", path.display()));
         }
 
-        let content = fs::read_to_string(path)
+        let raw = fs::read(path)
             .map_err(|e| format!("Error al leer comité {}: {}", path.display(), e))?;
+        let content = String::from_utf8(raw.clone())
+            .map_err(|e| format!("El archivo de comité {} no es UTF-8 válido: {}", path.display(), e))?;
+        let set = Self::parse_committee_str(&content)?;
+        Ok((set, raw))
+    }
+
+    /// Parsea un `ValidatorSet` directamente desde texto en memoria (sin lecturas adicionales a disco).
+    pub fn parse_committee_str(content: &str) -> Result<ValidatorSet, String> {
         let content = content.trim_start_matches('\u{feff}');
 
         let mut validators = Vec::new();

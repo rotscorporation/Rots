@@ -84,6 +84,17 @@ pub(crate) fn derive_alpha(transcript_state: &mut Hash512, root: &Hash512) -> Go
     GoldilocksField::new(limb)
 }
 
+fn init_fri_transcript(domain_size: usize, initial_transcript: Option<Hash512>) -> Hash512 {
+    if let Some(seed) = initial_transcript {
+        let mut buf = [0u8; 72];
+        buf[0..64].copy_from_slice(seed.as_bytes());
+        buf[64..72].copy_from_slice(&(domain_size as u64).to_le_bytes());
+        hash512_with_domain(DOMAIN_FRI_TRANSCRIPT, &buf)
+    } else {
+        hash512_with_domain(DOMAIN_FRI_TRANSCRIPT, &(domain_size as u64).to_le_bytes())
+    }
+}
+
 fn derive_query_indices(
     transcript_state: &mut Hash512,
     domain_size: usize,
@@ -108,6 +119,17 @@ pub fn fri_prove(
     final_degree_bound: usize,
     num_queries: usize,
 ) -> Result<FriProof, ZkError> {
+    fri_prove_with_transcript(initial_evals, final_degree_bound, num_queries, None)
+}
+
+/// Genera una prueba FRI vinculando opcionalmente un estado de transcript inicial (`initial_transcript`).
+/// Garantiza tasa Reed-Solomon $\rho \le 1/4$ en la capa final (`final_domain == final_degree_bound * 4`).
+pub fn fri_prove_with_transcript(
+    initial_evals: Vec<GoldilocksField>,
+    final_degree_bound: usize,
+    num_queries: usize,
+    initial_transcript: Option<Hash512>,
+) -> Result<FriProof, ZkError> {
     let domain_size = initial_evals.len();
     if !domain_size.is_power_of_two()
         || !final_degree_bound.is_power_of_two()
@@ -117,7 +139,7 @@ pub fn fri_prove(
         return Err(ZkError::InvalidRangeProof("Tamaño de dominio FRI inválido".into()));
     }
 
-    let mut transcript = hash512_with_domain(DOMAIN_FRI_TRANSCRIPT, &(domain_size as u64).to_le_bytes());
+    let mut transcript = init_fri_transcript(domain_size, initial_transcript);
     let mut layer_evals: Vec<Vec<GoldilocksField>> = Vec::new();
     let mut layer_trees: Vec<MerkleTree512> = Vec::new();
     let mut layer_roots: Vec<Hash512> = Vec::new();
@@ -155,9 +177,17 @@ pub fn fri_prove(
         cur_domain = half;
     }
 
-    // Interpolar en la capa final (cur_domain = 4 * final_degree_bound) y truncar/exigir grado < final_degree_bound
+    // Interpolar en la capa final (cur_domain = 4 * final_degree_bound) y exigir grado < final_degree_bound
     let mut coeffs = current;
     ntt(&mut coeffs, true);
+    if coeffs[final_degree_bound..]
+        .iter()
+        .any(|&c| c != GoldilocksField::ZERO)
+    {
+        return Err(ZkError::InvalidRangeProof(
+            "Polinomio final FRI excede el grado máximo permitido".into(),
+        ));
+    }
     let final_poly = coeffs[..final_degree_bound].to_vec();
 
     for coeff in &final_poly {
@@ -205,6 +235,17 @@ pub fn fri_verify(
     final_degree_bound: usize,
     num_queries: usize,
 ) -> Result<(), ZkError> {
+    fri_verify_with_transcript(proof, expected_root0, final_degree_bound, num_queries, None)
+}
+
+/// Verifica una prueba FRI vinculando opcionalmente un estado de transcript inicial (`initial_transcript`).
+pub fn fri_verify_with_transcript(
+    proof: &FriProof,
+    expected_root0: Option<&Hash512>,
+    final_degree_bound: usize,
+    num_queries: usize,
+    initial_transcript: Option<Hash512>,
+) -> Result<(), ZkError> {
     if !proof.domain_size.is_power_of_two()
         || !final_degree_bound.is_power_of_two()
         || final_degree_bound == 0
@@ -222,11 +263,11 @@ pub fn fri_verify(
             return Err(ZkError::InvalidRangeProof("Raíz inicial FRI no coincide".into()));
         }
     }
-    if proof.final_poly.is_empty() || proof.final_poly.len() > final_degree_bound {
-        return Err(ZkError::InvalidRangeProof("Polinomio final FRI excede grado".into()));
+    if proof.final_poly.len() != final_degree_bound {
+        return Err(ZkError::InvalidRangeProof("Longitud de polinomio final FRI no canónica".into()));
     }
 
-    let mut transcript = hash512_with_domain(DOMAIN_FRI_TRANSCRIPT, &(proof.domain_size as u64).to_le_bytes());
+    let mut transcript = init_fri_transcript(proof.domain_size, initial_transcript);
     let mut alphas = Vec::with_capacity(proof.layer_roots.len());
     for root in &proof.layer_roots {
         alphas.push(derive_alpha(&mut transcript, root));
@@ -479,5 +520,38 @@ impl FriProof {
             final_poly,
             queries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_aud15_b04_fri_verify_rejects_non_canonical_final_poly_len() {
+        let domain_size = 64;
+        let final_degree_bound = 4;
+        let num_queries = 4;
+
+        // Polinomio de grado 2 (< final_degree_bound) evaluado en dominio de tamaño 64
+        let mut coeffs = vec![GoldilocksField::ZERO; domain_size];
+        coeffs[0] = GoldilocksField::new(7);
+        coeffs[1] = GoldilocksField::new(3);
+        coeffs[2] = GoldilocksField::new(5);
+        ntt(&mut coeffs, false);
+
+        let proof = fri_prove(coeffs, final_degree_bound, num_queries).expect("fri_prove válido");
+        assert_eq!(proof.final_poly.len(), final_degree_bound);
+        assert!(fri_verify(&proof, None, final_degree_bound, num_queries).is_ok());
+
+        // Recortar un cero final / reducir longitud debe ser rechazado
+        let mut truncated = proof.clone();
+        truncated.final_poly.pop();
+        let err = fri_verify(&truncated, None, final_degree_bound, num_queries)
+            .expect_err("Debe rechazar final_poly no canónico");
+        assert!(
+            matches!(err, ZkError::InvalidRangeProof(ref msg) if msg.contains("no canónica")),
+            "Error inesperado: {err:?}"
+        );
     }
 }

@@ -4,7 +4,7 @@
 # Compatible con Ubuntu 22.04 / 24.04 LTS y Debian 11 / 12
 # ==============================================================================
 
-set -e
+set -euo pipefail
 
 echo "=============================================================================="
 echo "          CONFIGURACIÓN DE NODO SOBERANO ROTS SOBRE LA RED TOR"
@@ -66,7 +66,7 @@ if [ -f "$HOSTNAME_FILE" ]; then
     echo "  Solo el puerto P2P 9001 está expuesto a través del servicio oculto Tor."
     echo ""
     echo "  Para enviar transacciones desde la billetera CLI de forma local:"
-    echo "    rots-node wallet send ./mi_billetera.rots <DESTINO> <MONTO> <PASS> http://127.0.0.1:8545"
+    echo "    rots-node wallet send ./mi_billetera.rots <DESTINO> <MONTO>  # usa 127.0.0.1:8545 por defecto y solicita contraseña por prompt interactivo"
     echo "=============================================================================="
 else
     echo "[!] Advertencia: No se encontró $HOSTNAME_FILE todavía. Verifica con: sudo cat /var/lib/tor/rots_service/hostname"

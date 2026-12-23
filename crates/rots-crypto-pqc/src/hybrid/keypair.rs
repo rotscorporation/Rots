@@ -43,10 +43,19 @@ impl HybridKeyPair {
         })
     }
 
-    /// Genera un par de claves híbrido de forma determinista a partir de una semilla maestra.
+    /// Genera un par de claves híbrido de forma determinista a partir de una semilla maestra,
+    /// derivando sub-semillas separadas por dominio para evitar colisión con esquemas standalone (AUD7-A01).
     pub fn generate_from_seed(seed: &[u8]) -> Result<Self, PqcError> {
-        let mldsa_kp = MlDsa87KeyPair::generate_from_seed(seed)?;
-        let falcon_kp = Falcon1024KeyPair::generate_from_seed(seed)?;
+        let mldsa_subseed = zeroize::Zeroizing::new(crate::seed::derive_subseed(
+            "ROTS-HYBRID-MLDSA87-KEYGEN-V1",
+            seed,
+        ));
+        let falcon_subseed = zeroize::Zeroizing::new(crate::seed::derive_subseed(
+            "ROTS-HYBRID-FALCON1024-KEYGEN-V1",
+            seed,
+        ));
+        let mldsa_kp = MlDsa87KeyPair::generate_from_seed(&*mldsa_subseed)?;
+        let falcon_kp = Falcon1024KeyPair::generate_from_seed(&*falcon_subseed)?;
         let public_key = HybridPublicKey::new(
             mldsa_kp.public_key().clone(),
             falcon_kp.public_key().clone(),
@@ -91,8 +100,14 @@ impl HybridKeyPair {
 
     /// Firma un mensaje con ambos algoritmos criptográficos, produciendo una firma híbrida fuertemente tipada.
     pub fn sign(&self, message: &[u8]) -> Result<HybridPqcSignature, PqcError> {
-        let mldsa_sig = self.inner.mldsa_kp.sign(message)?;
-        let falcon_sig = self.inner.falcon_kp.sign(message)?;
+        let mldsa_sig = self
+            .inner
+            .mldsa_kp
+            .sign_with_context(message, crate::mldsa::MLDSA_DOMAIN_HYBRID)?;
+        let falcon_sig = self
+            .inner
+            .falcon_kp
+            .sign_with_context(message, crate::falcon::FALCON_DOMAIN_HYBRID)?;
 
         Ok(HybridPqcSignature::new(mldsa_sig, falcon_sig))
     }

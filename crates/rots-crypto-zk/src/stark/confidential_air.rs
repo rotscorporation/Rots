@@ -176,14 +176,17 @@ impl RangeCommitmentAir {
         value: u128,
         blinding: &Scalar,
         rng: &mut R,
-    ) -> Result<Vec<Vec<GoldilocksField>>, ZkError> {
+    ) -> Result<crate::stark::goldilocks::ZeroizingTraceMatrix, ZkError> {
         if self.num_bits < 128 && value >= (1u128 << self.num_bits) {
             return Err(ZkError::InvalidRangeProof(
                 "El valor excede el rango num_bits especificado".into(),
             ));
         }
 
-        let mut cols = vec![vec![GoldilocksField::ZERO; Self::TRACE_LEN]; Self::NUM_COLS];
+        let mut cols = crate::stark::goldilocks::ZeroizingTraceMatrix(vec![
+            vec![GoldilocksField::ZERO; Self::TRACE_LEN];
+            Self::NUM_COLS
+        ]);
 
         // 1. Filas 0..=32: descomposición binaria en 4 limbs de 32 bits (MSB a LSB) y acumuladores
         let limbs = u128_to_limbs32(value);
@@ -220,7 +223,7 @@ impl RangeCommitmentAir {
         }
 
         // 3. Filas 64..256 (192 filas): relleno aleatorio criptográfico (Zero-Knowledge blinding)
-        for col in &mut cols {
+        for col in cols.iter_mut() {
             for row in 64..Self::TRACE_LEN {
                 col[row] = random_field(rng);
             }
@@ -615,7 +618,7 @@ impl ConfidentialTxAir {
         output_values: &[u128],
         output_blindings: &[Scalar],
         rng: &mut R,
-    ) -> Result<Vec<Vec<GoldilocksField>>, ZkError> {
+    ) -> Result<crate::stark::goldilocks::ZeroizingTraceMatrix, ZkError> {
         if input_values.len() != self.input_commitments.len()
             || input_blindings.len() != self.input_commitments.len()
             || output_values.len() != self.output_commitments.len()
@@ -664,7 +667,10 @@ impl ConfidentialTxAir {
             return Err(ZkError::BalanceMismatch);
         }
 
-        let mut cols = vec![vec![GoldilocksField::ZERO; self.trace_len]; Self::NUM_COLS];
+        let mut cols = crate::stark::goldilocks::ZeroizingTraceMatrix(vec![
+            vec![GoldilocksField::ZERO; self.trace_len];
+            Self::NUM_COLS
+        ]);
 
         // Inicializar bal[0..4] en -fee_limbs
         let mut cur_bal = [GoldilocksField::ZERO; 4];
@@ -798,7 +804,7 @@ impl ConfidentialTxAir {
         }
 
         // Filas de blinding aleatorio Zero-Knowledge (ce + 1 .. trace_len)
-        for col in &mut cols {
+        for col in cols.iter_mut() {
             for row in (ce + 1)..self.trace_len {
                 col[row] = random_field(rng);
             }
@@ -1479,7 +1485,7 @@ impl ConfidentialSpendAir {
         merkle_siblings: &[[GoldilocksField; 4]; SPEND_MERKLE_DEPTH],
         leaf_index: u64,
         rng: &mut R,
-    ) -> Result<Vec<Vec<GoldilocksField>>, ZkError> {
+    ) -> Result<crate::stark::goldilocks::ZeroizingTraceMatrix, ZkError> {
         if let Some(expected_c) = self.bound_commitment {
             if expected_c != comm_limbs {
                 return Err(ZkError::InvalidRangeProof(
@@ -1488,7 +1494,10 @@ impl ConfidentialSpendAir {
             }
         }
 
-        let mut cols = vec![vec![GoldilocksField::ZERO; Self::TRACE_LEN]; Self::NUM_COLS];
+        let mut cols = crate::stark::goldilocks::ZeroizingTraceMatrix(vec![
+            vec![GoldilocksField::ZERO; Self::TRACE_LEN];
+            Self::NUM_COLS
+        ]);
 
         // Rellenar columnas constantes sk (12..16) y comm (16..20) en todas las filas activas
         for row in 0..SPEND_ACTIVE_ROWS {
@@ -1569,7 +1578,7 @@ impl ConfidentialSpendAir {
         }
 
         // Relleno criptográfico de blinding ZK en filas 1120..2048 (928 filas)
-        for col in &mut cols {
+        for col in cols.iter_mut() {
             for row in SPEND_ACTIVE_ROWS..Self::TRACE_LEN {
                 col[row] = random_field(rng);
             }
@@ -1768,13 +1777,6 @@ impl DeepAirCircuit for ConfidentialSpendAir {
             let fnf_e = l_nf_end[i];
             for k in 0..4 {
                 let c_anchor = fm_end * (s_curr[k] - self.anchor_root[k]);
-                let c_nf_sk = fnf_s * (s_curr[k] - trace_lde[12 + k][i]);
-                let c_nf_comm = fnf_s * (s_curr[4 + k] - trace_lde[16 + k][i]);
-                let c_nf_dom = fnf_s * (s_curr[8 + k] - POSEIDON2_DOMAIN_NULLIFIER[k]);
-                let c_nf_out = fnf_e * (s_curr[k] - self.nullifier[k]);
-                // Como fm_end, fnf_s y fnf_e son filas disjuntas, solo los separamos en constraints propios:
-                // aquí usamos c_anchor en 57..61 y los otros abajo (wait: idx 61..65)
-                let _ = (c_nf_sk, c_nf_comm, c_nf_dom, c_nf_out);
                 sum = sum + ap[idx].mul_base(c_anchor);
                 idx += 1;
             }
@@ -2012,7 +2014,8 @@ impl ConfidentialSpendProof {
         };
         let circuit =
             ConfidentialSpendAir::new(anchor_root, nullifier, bound_commitment, sighash.to_vec());
-        let trace = circuit.build_trace(sk_limbs, comm_limbs, merkle_siblings, leaf_index, rng)?;
+        let trace =
+            circuit.build_trace(sk_limbs, comm_limbs, merkle_siblings, leaf_index, rng)?;
         let deep_proof = prove_deep_air(&circuit, &trace)?;
         Ok(Self {
             anchor_root,

@@ -4,14 +4,15 @@ use rots_crypto_hash::{hash512_with_domain, Hash512};
 
 use crate::error::ZkError;
 use crate::stark::fri::{
-    build_merkle_tree_from_evals, derive_alpha, fri_prove, fri_verify, merkle_proof_for_index,
-    verify_fri_merkle_leaf, FriProof,
+    build_merkle_tree_from_evals, derive_alpha, fri_prove_with_transcript,
+    fri_verify_with_transcript, merkle_proof_for_index, verify_fri_merkle_leaf, FriProof,
 };
 use crate::stark::goldilocks::{
     evaluate_polynomial_domain, interpolate_domain, ntt, GoldilocksField, GOLDILOCKS_GENERATOR,
 };
 
 pub const DOMAIN_AIR_QUOTIENT: &[u8] = b"ROTS-AIR-QUOTIENT-V1";
+pub const DOMAIN_AIR_FRI_TRANSCRIPT: &[u8] = b"ROTS-AIR-FRI-TRANSCRIPT-V1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AirQueryOpening {
@@ -91,6 +92,20 @@ fn derive_air_beta(trace_root: &Hash512, quotient_root: &Hash512) -> GoldilocksF
     derive_alpha(&mut t, quotient_root)
 }
 
+fn derive_air_fri_transcript(
+    domain_size: usize,
+    trace_root: &Hash512,
+    quotient_root: &Hash512,
+    beta: GoldilocksField,
+) -> Hash512 {
+    let mut buf = [0u8; 144];
+    buf[0..8].copy_from_slice(&(domain_size as u64).to_le_bytes());
+    buf[8..72].copy_from_slice(trace_root.as_bytes());
+    buf[72..136].copy_from_slice(quotient_root.as_bytes());
+    buf[136..144].copy_from_slice(&beta.to_le_bytes());
+    hash512_with_domain(DOMAIN_AIR_FRI_TRANSCRIPT, &buf)
+}
+
 /// Genera una prueba AIR completa con polinomio cociente $Q(X) = C(X) / Z_H(X)$.
 pub fn prove_air_quotient<F>(
     trace_evals: &[GoldilocksField],
@@ -137,7 +152,8 @@ where
         combined_d.push(t_evals_d[i] + beta * q_evals_d[i]);
     }
 
-    let fri_proof = fri_prove(combined_d, final_degree, num_queries)?;
+    let initial_transcript = derive_air_fri_transcript(domain_size, &trace_root, &quotient_root, beta);
+    let fri_proof = fri_prove_with_transcript(combined_d, final_degree, num_queries, Some(initial_transcript))?;
 
     let half = domain_size / 2;
     let mut openings = Vec::with_capacity(fri_proof.queries.len());
@@ -186,14 +202,24 @@ where
         return Err(ZkError::InvalidRangeProof("Cantidad de aperturas AIR inválida".into()));
     }
 
-    fri_verify(&proof.fri_proof, None, final_degree, num_queries)?;
-
     let beta = derive_air_beta(&proof.trace_root, &proof.quotient_root);
+    let initial_transcript =
+        derive_air_fri_transcript(expected_domain, &proof.trace_root, &proof.quotient_root, beta);
+    fri_verify_with_transcript(
+        &proof.fri_proof,
+        None,
+        final_degree,
+        num_queries,
+        Some(initial_transcript),
+    )?;
     let omega_d = GoldilocksField::primitive_root_of_unity(expected_domain);
     let half = expected_domain / 2;
 
     for (q_idx, opening) in proof.openings.iter().enumerate() {
-        let step0 = &proof.fri_proof.queries[q_idx].steps[0];
+        let step0 = proof.fri_proof.queries[q_idx]
+            .steps
+            .first()
+            .ok_or_else(|| ZkError::InvalidRangeProof("Consulta FRI sin pasos".into()))?;
         let idx = step0.index;
 
         if !verify_fri_merkle_leaf(&proof.trace_root, expected_domain, idx, opening.t_pos, &opening.t_proof_pos)
@@ -371,4 +397,108 @@ fn read_hash_vec(bytes: &[u8], offset: &mut usize) -> Result<Vec<Hash512>, ZkErr
         out.push(h);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stark::fri::{FriProof, FriQuery};
+
+    #[test]
+    fn test_aud10_b04_verify_air_quotient_rejects_empty_steps_without_panic() {
+        let proof = AirQuotientProof {
+            trace_len: 16,
+            trace_root: Hash512::ZERO,
+            quotient_root: Hash512::ZERO,
+            openings: vec![AirQueryOpening {
+                t_pos: GoldilocksField::ZERO,
+                t_neg: GoldilocksField::ZERO,
+                t_proof_pos: Vec::new(),
+                t_proof_neg: Vec::new(),
+                q_pos: GoldilocksField::ZERO,
+                q_neg: GoldilocksField::ZERO,
+                q_proof_pos: Vec::new(),
+                q_proof_neg: Vec::new(),
+            }],
+            fri_proof: FriProof {
+                domain_size: 64,
+                layer_roots: Vec::new(),
+                queries: vec![FriQuery { steps: Vec::new() }],
+                final_poly: vec![GoldilocksField::ZERO],
+            },
+        };
+
+        let res = verify_air_quotient(&proof, 0, 1, |_x, _t| GoldilocksField::ZERO);
+        assert!(
+            res.is_err(),
+            "AUD10-B04: verify_air_quotient debe devolver Err sin pánico ante query FRI con steps vacío"
+        );
+    }
+
+    #[test]
+    fn test_aud14_m07_air_quotient_binds_fri_transcript() {
+        let trace_evals = vec![GoldilocksField::new(7); 32];
+        let final_degree = 8;
+        let num_queries = 4;
+        let constraint = |_x: GoldilocksField, t: GoldilocksField| t - GoldilocksField::new(7);
+
+        let proof = prove_air_quotient(&trace_evals, final_degree, num_queries, constraint)
+            .expect("prueba AIR válida debe generarse");
+        verify_air_quotient(&proof, final_degree, num_queries, constraint)
+            .expect("prueba AIR válida debe verificarse");
+
+        // Alterar trace_root debe fallar en la verificación de transcript/FRI
+        let mut tampered_trace = proof.clone();
+        let mut tr_bytes = *tampered_trace.trace_root.as_bytes();
+        tr_bytes[0] ^= 0x01;
+        tampered_trace.trace_root = Hash512::from_bytes(tr_bytes);
+        assert!(
+            verify_air_quotient(&tampered_trace, final_degree, num_queries, constraint).is_err(),
+            "AUD14-M07: trace_root alterado debe ser rechazado"
+        );
+
+        // Alterar quotient_root debe fallar en la verificación de transcript/FRI
+        let mut tampered_quotient = proof.clone();
+        let mut qr_bytes = *tampered_quotient.quotient_root.as_bytes();
+        qr_bytes[0] ^= 0x01;
+        tampered_quotient.quotient_root = Hash512::from_bytes(qr_bytes);
+        assert!(
+            verify_air_quotient(&tampered_quotient, final_degree, num_queries, constraint).is_err(),
+            "AUD14-M07: quotient_root alterado debe ser rechazado"
+        );
+
+        // Sustituir fri_proof por uno generado sin transcript vinculado debe ser rechazado
+        let beta = derive_air_beta(&proof.trace_root, &proof.quotient_root);
+        let domain_size = proof.trace_len * 4;
+        let t_coeffs = interpolate_domain(&trace_evals);
+        let t_evals_d = evaluate_polynomial_domain(&t_coeffs, domain_size);
+        let combined_d: Vec<GoldilocksField> = t_evals_d
+            .iter()
+            .map(|&t| t + beta * GoldilocksField::ZERO)
+            .collect();
+        let unbound_fri = crate::stark::fri::fri_prove(combined_d, final_degree, num_queries)
+            .expect("fri_prove sin transcript debe generar prueba");
+        let mut unbound_air = proof.clone();
+        unbound_air.fri_proof = unbound_fri;
+        assert!(
+            verify_air_quotient(&unbound_air, final_degree, num_queries, constraint).is_err(),
+            "AUD14-M07: FriProof con transcript desvinculado debe ser rechazado por verify_air_quotient"
+        );
+    }
+
+    #[test]
+    fn test_aud14_m07_fri_prove_rejects_degree_exceeding_bound() {
+        let domain_size = 64;
+        let final_degree_bound = 16;
+        // Polinomio de grado == final_degree_bound (coeficiente 16 no nulo)
+        let mut coeffs = vec![GoldilocksField::ZERO; domain_size];
+        coeffs[final_degree_bound] = GoldilocksField::ONE;
+        let evals = evaluate_polynomial_domain(&coeffs, domain_size);
+
+        let res = crate::stark::fri::fri_prove(evals, final_degree_bound, 4);
+        assert!(
+            res.is_err(),
+            "AUD14-M07: fri_prove debe rechazar polinomios con grado >= final_degree_bound"
+        );
+    }
 }

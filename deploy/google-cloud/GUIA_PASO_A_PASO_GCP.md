@@ -52,16 +52,23 @@ En Google Cloud **no necesitas descargar claves complicadas**:
 
 ---
 
-## 4. Abrir los Puertos 9001 (P2P) y 8545 (RPC) en Google Cloud
+## 4. Abrir el Puerto 9001 (P2P) en Google Cloud
 
-Para que el nodo reciba transacciones de todo el mundo:
+Para que el nodo participe en el consenso P2P con otros validadores:
 1. En el menú de la izquierda ($\equiv$), ve a:
    👉 **VPC network** $\rightarrow$ **Firewall** (Cortafuegos).
 2. Haz clic en **`Create Firewall Rule`** (Crear regla de cortafuegos).
 3. Configuración:
-   * **Name:** `rots-ports`
+   * **Name:** `rots-p2p`
    * **Targets:** `All instances in the network` (Todas las instancias).
    * **Source IPv4 ranges:** `0.0.0.0/0`
    * **Protocols and ports:**
-     * Marca **TCP** y escribe: `9001, 8545`
+     * Marca **TCP** y escribe: `9001`
 4. Haz clic en **`Create`**.
+
+> **Seguridad (`INFRA-01`):** El puerto JSON-RPC `8545` escucha únicamente en `127.0.0.1` y **nunca debe exponerse a Internet sin TLS** ni abrirse en reglas de firewall públicas (`0.0.0.0/0`).
+
+Para conectar tu billetera o herramientas locales al RPC del nodo de forma segura, abre un túnel SSH local desde tu PC y apunta a `http://127.0.0.1:8545`:
+```bash
+ssh -L 8545:127.0.0.1:8545 <usuario>@<IP>
+```

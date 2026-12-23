@@ -18,6 +18,7 @@ use crate::error::MempoolError;
 pub struct Mempool {
     config: MempoolConfig,
     by_id: HashMap<Hash512, MempoolEntry>,
+    short_id_index: HashMap<[u8; 16], Hash512>,
     encrypted_by_id: HashMap<Hash512, EncryptedMempoolEntry>,
     spent_outpoints: HashMap<OutPoint, Hash512>,
     spent_nullifiers: HashMap<rots_crypto_zk::PqcNullifier, Hash512>,
@@ -31,6 +32,7 @@ impl Mempool {
         Self {
             config,
             by_id: HashMap::new(),
+            short_id_index: HashMap::new(),
             encrypted_by_id: HashMap::new(),
             spent_outpoints: HashMap::new(),
             spent_nullifiers: HashMap::new(),
@@ -39,13 +41,215 @@ impl Mempool {
         }
     }
 
-    /// Inserta una nueva transacción validando previamente contra el estado UTXO y verificando ausencias de conflicto.
+    /// Limpia completamente todas las transacciones y reservas de la mempool (p. ej. tras State Sync, ALTA-02).
+    pub fn clear(&mut self) {
+        self.by_id.clear();
+        self.short_id_index.clear();
+        self.encrypted_by_id.clear();
+        self.spent_outpoints.clear();
+        self.spent_nullifiers.clear();
+        self.spent_leaves.clear();
+        self.current_memory_bytes = 0;
+    }
+
+    /// Inserta una transacción cuya criptografía PQC/STARK ya fue verificada fuera de los locks (ALTA-04),
+    /// re-comprobando atómicamente bajo lock que sus entradas UTXO/nullifiers/hojas sigan vigentes (cero TOCTOU).
+    pub fn insert_for_shard_preverified(
+        &mut self,
+        tx: Transaction,
+        utxo_set: &UtxoSet,
+        current_height: BlockHeight,
+        timestamp: u64,
+        verified_fee: Amount,
+    ) -> Result<Hash512, MempoolError> {
+        self.clean_expired(timestamp);
+
+        let tx_id = tx.tx_id();
+        // B-01 / AUD-B03: Guardas O(1) de defensa en profundidad en método público
+        if tx.is_coinbase() || tx.inputs.is_empty() || tx.outputs.is_empty() {
+            return Err(MempoolError::UtxoValidationFailed(
+                UtxoError::MonetaryError(
+                    "Coinbase o transacción sin entradas/salidas rechazada en mempool".into(),
+                ),
+            ));
+        }
+        if tx.lock_time > current_height {
+            return Err(MempoolError::UtxoValidationFailed(
+                UtxoError::MonetaryError(format!(
+                    "lock_time {} aún no alcanzado en altura {}",
+                    tx.lock_time, current_height
+                )),
+            ));
+        }
+        if self.by_id.contains_key(&tx_id) {
+            return Err(MempoolError::TransactionAlreadyExists(tx_id));
+        }
+
+        let tx_size = tx.size_bytes().max(1);
+        if self.config.max_transactions == 0
+            || tx_size > self.config.max_memory_bytes
+            || tx_size > self.config.max_block_weight_bytes
+        {
+            return Err(MempoolError::MempoolFull);
+        }
+
+        let mut seen_ops = HashSet::with_capacity(tx.inputs.len());
+        let mut seen_nfs = HashSet::new();
+        let mut seen_leaves = HashSet::new();
+        for input in &tx.inputs {
+            if !input.is_confidential()
+                && (input.merkle_branch.is_some()
+                    || input.anchor_root.is_some()
+                    || input.stealth_opening.is_some())
+            {
+                return Err(MempoolError::UtxoValidationFailed(
+                    UtxoError::ConfidentialVerificationFailed(
+                        "Entrada transparente con campos confidenciales espurios rechazada".into(),
+                    ),
+                ));
+            }
+            if let Some(ref nullifier) = input.nullifier {
+                if !seen_nfs.insert(*nullifier) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::NullifierAlreadySpent(*nullifier),
+                    ));
+                }
+                if let Some(&existing_tx_id) = self.spent_nullifiers.get(nullifier) {
+                    return Err(MempoolError::NullifierConflict {
+                        nullifier: *nullifier,
+                        existing_tx_id,
+                    });
+                }
+                if utxo_set.nullifier_set().is_spent(nullifier) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::ConfidentialVerificationFailed(
+                            "Nullifier ya consumido en el estado UTXO".into(),
+                        ),
+                    ));
+                }
+            } else if !input.is_confidential() {
+                if !seen_ops.insert(input.previous_outpoint) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::DoubleSpendAttempt(input.previous_outpoint),
+                    ));
+                }
+                if let Some(&existing_tx_id) = self.spent_outpoints.get(&input.previous_outpoint) {
+                    return Err(MempoolError::OutpointConflict {
+                        outpoint: Box::new(input.previous_outpoint),
+                        existing_tx_id,
+                    });
+                }
+                let utxo = utxo_set
+                    .get(&input.previous_outpoint)
+                    .ok_or(MempoolError::UtxoValidationFailed(UtxoError::UtxoNotFound(
+                        input.previous_outpoint,
+                    )))?;
+                if !utxo.is_mature(current_height) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::CoinbaseImmature {
+                            current_height: current_height.as_u64(),
+                            created_height: utxo.block_height.as_u64(),
+                            required_maturity: rots_utxo::UtxoEntry::COINBASE_MATURITY,
+                        },
+                    ));
+                }
+            }
+            if input.is_confidential() {
+                // B-01 / AUD-B03: Re-verificar `anchor_root` y exigir `merkle_branch` bajo lock
+                let anchor = input.anchor_root.as_ref().ok_or_else(|| {
+                    MempoolError::UtxoValidationFailed(UtxoError::ConfidentialVerificationFailed(
+                        "Entrada confidencial carece de anchor_root".into(),
+                    ))
+                })?;
+                if !utxo_set.commitment_tree().is_valid_root(anchor) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::InvalidAnchorRoot(*anchor),
+                    ));
+                }
+                let branch = input.merkle_branch.as_ref().ok_or_else(|| {
+                    MempoolError::UtxoValidationFailed(UtxoError::ConfidentialVerificationFailed(
+                        "Entrada confidencial carece de MerkleBranch".into(),
+                    ))
+                })?;
+                if !seen_leaves.insert(branch.leaf_index) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::ConfidentialVerificationFailed(format!(
+                            "Doble gasto de la hoja #{} dentro de la misma transacción",
+                            branch.leaf_index
+                        )),
+                    ));
+                }
+                if let Some(&existing_tx_id) = self.spent_leaves.get(&branch.leaf_index) {
+                    return Err(MempoolError::OutpointConflict {
+                        outpoint: Box::new(OutPoint::null()),
+                        existing_tx_id,
+                    });
+                }
+                if utxo_set.is_leaf_spent(branch.leaf_index) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::ConfidentialVerificationFailed(
+                            "Hoja del acumulador ya gastada en el estado UTXO".into(),
+                        ),
+                    ));
+                }
+            }
+        }
+
+        let entry = MempoolEntry::new(tx, verified_fee, timestamp);
+        if entry.fee_rate < self.config.min_fee_rate_per_byte {
+            return Err(MempoolError::FeeRateTooLow {
+                fee_rate: entry.fee_rate,
+                min_required: self.config.min_fee_rate_per_byte,
+            });
+        }
+        if !self.can_make_room_for(entry.size_bytes, entry.fee_rate) {
+            return Err(MempoolError::MempoolFull);
+        }
+        while self.len() + self.encrypted_len() >= self.config.max_transactions
+            || self.current_memory_bytes.saturating_add(entry.size_bytes) > self.config.max_memory_bytes
+        {
+            if !self.evict_lowest_fee(entry.fee_rate) {
+                return Err(MempoolError::MempoolFull);
+            }
+        }
+
+        for outpoint in &entry.spent_outpoints {
+            self.spent_outpoints.insert(*outpoint, tx_id);
+        }
+        for nullifier in &entry.spent_nullifiers {
+            self.spent_nullifiers.insert(*nullifier, tx_id);
+        }
+        for leaf_idx in &entry.spent_leaves {
+            self.spent_leaves.insert(*leaf_idx, tx_id);
+        }
+        self.current_memory_bytes += entry.size_bytes;
+        let mut short_id = [0u8; 16];
+        short_id.copy_from_slice(&tx_id.as_bytes()[..16]);
+        self.short_id_index.insert(short_id, tx_id);
+        self.by_id.insert(tx_id, entry);
+
+        Ok(tx_id)
+    }
+
+    /// Inserta una nueva transacción validando previamente contra el estado UTXO y verificando ausencias de conflicto (Shard 0 / Monolithic).
     pub fn insert(
         &mut self,
         tx: Transaction,
         utxo_set: &UtxoSet,
         current_height: BlockHeight,
         timestamp: u64,
+    ) -> Result<Hash512, MempoolError> {
+        self.insert_for_shard(tx, utxo_set, current_height, timestamp, 0)
+    }
+
+    /// Inserta una nueva transacción validándola contra el dominio criptográfico de `shard_id`.
+    pub fn insert_for_shard(
+        &mut self,
+        tx: Transaction,
+        utxo_set: &UtxoSet,
+        current_height: BlockHeight,
+        timestamp: u64,
+        shard_id: u16,
     ) -> Result<Hash512, MempoolError> {
         // 1. Limpiar transacciones expiradas según el TTL
         self.clean_expired(timestamp);
@@ -93,6 +297,17 @@ impl Mempool {
                 });
             }
             if input.is_confidential() {
+                // B-01: Re-verificar `anchor_root` bajo lock para cerrar TOCTOU con ventana `MAX_CACHED_ROOTS`
+                let anchor = input.anchor_root.as_ref().ok_or_else(|| {
+                    MempoolError::UtxoValidationFailed(UtxoError::ConfidentialVerificationFailed(
+                        "Entrada confidencial carece de anchor_root".into(),
+                    ))
+                })?;
+                if !utxo_set.commitment_tree().is_valid_root(anchor) {
+                    return Err(MempoolError::UtxoValidationFailed(
+                        UtxoError::InvalidAnchorRoot(*anchor),
+                    ));
+                }
                 if let Some(ref branch) = input.merkle_branch {
                     if let Some(&existing_tx_id) = self.spent_leaves.get(&branch.leaf_index) {
                         return Err(MempoolError::OutpointConflict {
@@ -152,8 +367,18 @@ impl Mempool {
                     },
                 ));
             }
+            // M-05(a): Excluir salidas explícitas a `Hash512::ZERO` (comisión explícita) en paridad con UtxoSet
+            let mut spendable_out = Amount::ZERO;
+            for out in &tx.outputs {
+                if out.recipient_pubkey_hash.is_zero() {
+                    continue;
+                }
+                spendable_out = spendable_out
+                    .checked_add(out.amount)
+                    .map_err(|_| MempoolError::UtxoValidationFailed(UtxoError::InvalidFeeCalculation))?;
+            }
             total_in
-                .checked_sub(total_out)
+                .checked_sub(spendable_out)
                 .map_err(|_| MempoolError::UtxoValidationFailed(UtxoError::InvalidFeeCalculation))?
         };
         let pre_fee_rate = pre_fee.as_allianz() / (tx_size as u128);
@@ -167,8 +392,13 @@ impl Mempool {
             return Err(MempoolError::MempoolFull);
         }
 
-        // 4. Validar criptografía PQC/STARK y balance contra el conjunto UTXO
-        let fee = utxo_set.validate_transaction(&tx, current_height)?;
+        // 4. Validar criptografía PQC/STARK y balance contra el conjunto UTXO en el dominio de `shard_id`
+        let fee = utxo_set.validate_transaction_for_shard(
+            &tx,
+            current_height,
+            false,
+            rots_utxo::ShardId::new(shard_id),
+        )?;
 
         // 5. Crear entrada y validar tasa mínima de comisión
         let entry = MempoolEntry::new(tx, fee, timestamp);
@@ -206,14 +436,30 @@ impl Mempool {
         }
 
         self.current_memory_bytes += entry.size_bytes;
+        let mut short_id = [0u8; 16];
+        short_id.copy_from_slice(&tx_id.as_bytes()[..16]);
+        self.short_id_index.insert(short_id, tx_id);
         self.by_id.insert(tx_id, entry);
 
         Ok(tx_id)
     }
 
+    /// Búsqueda en `O(1)` de una transacción en la mempool mediante su prefijo corto de 16 bytes
+    /// (utilizado para reconstruir `GossipCompactBlock` sin escanear toda la mempool).
+    #[inline]
+    pub fn get_by_short_id(&self, short_id: &[u8; 16]) -> Option<&Transaction> {
+        let tx_id = self.short_id_index.get(short_id)?;
+        self.by_id.get(tx_id).map(|e| &e.transaction)
+    }
+
     /// Remueve una transacción por su TxId liberando los outpoints y Nullifiers reservados.
     pub fn remove(&mut self, tx_id: &Hash512) -> Option<MempoolEntry> {
         if let Some(entry) = self.by_id.remove(tx_id) {
+            let mut short_id = [0u8; 16];
+            short_id.copy_from_slice(&tx_id.as_bytes()[..16]);
+            if self.short_id_index.get(&short_id) == Some(tx_id) {
+                self.short_id_index.remove(&short_id);
+            }
             for outpoint in &entry.spent_outpoints {
                 self.spent_outpoints.remove(outpoint);
             }
@@ -330,34 +576,25 @@ impl Mempool {
         self.by_id.values()
     }
 
-    /// Inserta una transacción cifrada en la mempool a ciegas usando el reloj confiable `current_timestamp`
-    /// del nodo (nunca `entry.received_timestamp` controlado por el remitente) para limpiar expiradas.
-    pub fn insert_encrypted_at(
+    /// Inserta una transacción cifrada en la mempool a ciegas validando también madurez Coinbase
+    /// en `current_height` (AUD-B04) y usando el reloj confiable `current_timestamp`.
+    pub fn insert_encrypted_at_height(
         &mut self,
         mut entry: EncryptedMempoolEntry,
         utxo_set: &UtxoSet,
+        current_height: BlockHeight,
         current_timestamp: u64,
     ) -> Result<Hash512, MempoolError> {
         self.clean_expired(current_timestamp);
         entry.received_timestamp = current_timestamp;
-        self.insert_encrypted_inner(entry, utxo_set)
-    }
-
-    /// Inserta una transacción cifrada en la mempool a ciegas verificando titularidad de los outpoints (VULN-05)
-    /// y ausencias de conflicto. NUNCA usa `entry.received_timestamp` para expirar entradas existentes
-    /// (cierra el ataque de vaciado total enviando `received_timestamp = u64::MAX`).
-    pub fn insert_encrypted(
-        &mut self,
-        entry: EncryptedMempoolEntry,
-        utxo_set: &UtxoSet,
-    ) -> Result<Hash512, MempoolError> {
-        self.insert_encrypted_inner(entry, utxo_set)
+        self.insert_encrypted_inner(entry, utxo_set, current_height)
     }
 
     fn insert_encrypted_inner(
         &mut self,
         entry: EncryptedMempoolEntry,
         utxo_set: &UtxoSet,
+        current_height: BlockHeight,
     ) -> Result<Hash512, MempoolError> {
         // 1. Rechazar cuotas de descifrado pre-inyectadas sin verificar
         if !entry.decryption_shares.is_empty() {
@@ -437,7 +674,7 @@ impl Mempool {
                 min_required: self.config.min_fee_rate_per_byte,
             });
         }
-        if !self.can_make_room_for(entry.size_bytes, entry.fee_rate) {
+        if !self.can_make_room_for_encrypted(entry.size_bytes, entry.fee_rate) {
             return Err(MempoolError::MempoolFull);
         }
 
@@ -456,6 +693,17 @@ impl Mempool {
             let utxo = utxo_set
                 .get(outpoint)
                 .ok_or_else(|| MempoolError::OutpointNotFound(Box::new(*outpoint)))?;
+
+            // AUD7-B04: Madurez Coinbase de 100 bloques siempre obligatoria en mempool cifrada
+            if !utxo.is_mature(current_height) {
+                return Err(MempoolError::UtxoValidationFailed(
+                    UtxoError::CoinbaseImmature {
+                        current_height: current_height.as_u64(),
+                        created_height: utxo.block_height.as_u64(),
+                        required_maturity: rots_utxo::UtxoEntry::COINBASE_MATURITY,
+                    },
+                ));
+            }
 
             total_declared_balance = total_declared_balance
                 .checked_add(utxo.output.amount)
@@ -483,19 +731,25 @@ impl Mempool {
             ));
         }
 
-        // 4. Recién superados todos los pre-chequeos O(n), verificar firmas PQC de ownership_proofs
+        // 4. Recién superados todos los pre-chequeos O(n), verificar firmas PQC/XMSS de ownership_proofs (AUD9-M12)
         for (outpoint, pk, sig) in proofs_to_verify {
-            rots_crypto_pqc::verify_pqc_signature(pk, sig, blind_id.as_bytes())
+            rots_utxo::TxVerifier::verify_pqc_signature(pk, sig, blind_id.as_bytes())
                 .map_err(|_| MempoolError::OwnershipVerificationFailed(Box::new(outpoint)))?;
         }
 
-        // 5. Desalojar entradas de menor comisión si es necesario
-        while self.len() + self.encrypted_len() >= self.config.max_transactions
+        // 5. A-05 / R2-A06: Desalojar ÚNICAMENTE entradas cifradas respetando cuota estricta del 25%.
+        let max_enc_txs = (self.config.max_transactions / 4).max(1);
+        let max_enc_mem = (self.config.max_memory_bytes / 4).max(1);
+        let mut enc_mem_bytes: usize = self.encrypted_by_id.values().map(|e| e.size_bytes).sum();
+        while self.encrypted_len() >= max_enc_txs
+            || enc_mem_bytes.saturating_add(entry.size_bytes) > max_enc_mem
+            || self.len() + self.encrypted_len() >= self.config.max_transactions
             || self.current_memory_bytes.saturating_add(entry.size_bytes) > self.config.max_memory_bytes
         {
-            if !self.evict_lowest_fee(entry.fee_rate) {
+            if !self.evict_lowest_encrypted_fee(entry.fee_rate) {
                 return Err(MempoolError::MempoolFull);
             }
+            enc_mem_bytes = self.encrypted_by_id.values().map(|e| e.size_bytes).sum();
         }
 
         // 7. Reservar outpoints declarados
@@ -571,8 +825,7 @@ impl Mempool {
         Ok(Some(tx))
     }
 
-    /// Descifra y promociona una transacción de la mempool a ciegas a la mempool regular en texto claro,
-    /// validándola formalmente contra el estado UTXO actual.
+    /// Descifra y promociona una transacción de la mempool a ciegas a la mempool regular en texto claro (Shard 0).
     pub fn promote_encrypted_to_plain(
         &mut self,
         blind_id: &Hash512,
@@ -582,6 +835,29 @@ impl Mempool {
         key_set: &ThresholdKeySet,
         pqc_dk: Option<&ml_kem_1024::DecapsKey>,
     ) -> Result<Hash512, MempoolError> {
+        self.promote_encrypted_to_plain_for_shard(
+            blind_id,
+            utxo_set,
+            current_height,
+            timestamp,
+            key_set,
+            pqc_dk,
+            0,
+        )
+    }
+
+    /// Descifra y promociona una transacción de la mempool a ciegas validando su dominio `shard_id` (R2-M08).
+    #[allow(clippy::too_many_arguments)]
+    pub fn promote_encrypted_to_plain_for_shard(
+        &mut self,
+        blind_id: &Hash512,
+        utxo_set: &UtxoSet,
+        current_height: BlockHeight,
+        timestamp: u64,
+        key_set: &ThresholdKeySet,
+        pqc_dk: Option<&ml_kem_1024::DecapsKey>,
+        shard_id: u16,
+    ) -> Result<Hash512, MempoolError> {
         let (tx, declared_fee, declared_outpoints) = {
             let entry = self.encrypted_by_id.get(blind_id).ok_or_else(|| {
                 MempoolError::ThresholdError(format!("Transacción cifrada {} no encontrada", blind_id))
@@ -590,7 +866,6 @@ impl Mempool {
             match entry.try_decrypt(key_set, pqc_dk) {
                 Ok(tx) => (tx, entry.declared_fee, entry.declared_spent_outpoints.clone()),
                 Err(e) => {
-                    // Evitar entradas zombi reteniendo outpoints si ya tenemos quórum y el descifrado falló
                     if has_threshold
                         && !matches!(e, rots_crypto_threshold::ThresholdError::InsufficientShares { .. })
                     {
@@ -601,7 +876,6 @@ impl Mempool {
             }
         };
 
-        // Verificar vinculación estricta entre lo declarado en la mempool a ciegas y la tx real descifrada
         let actual_transparent_ops: HashSet<OutPoint> = tx
             .inputs
             .iter()
@@ -618,10 +892,14 @@ impl Mempool {
             }
         }
 
-        let actual_fee = match utxo_set.validate_transaction(&tx, current_height) {
+        let actual_fee = match utxo_set.validate_transaction_for_shard(
+            &tx,
+            current_height,
+            false,
+            rots_utxo::ShardId(shard_id),
+        ) {
             Ok(fee) => fee,
             Err(e) => {
-                // Expulsar entrada cifrada zombi si la tx descifrada es inválida (salvo lock_time futuro)
                 if !matches!(e, UtxoError::TransactionLocked { .. }) {
                     self.remove_encrypted(blind_id);
                 }
@@ -636,11 +914,34 @@ impl Mempool {
             });
         }
 
-        // Remueve la entrada cifrada liberando sus reservas temporales
-        self.remove_encrypted(blind_id);
-
-        // Inserta la transacción descifrada validando sus firmas PQC y estado UTXO
-        self.insert(tx, utxo_set, current_height, timestamp)
+        let removed_entry = self.remove_encrypted(blind_id).ok_or_else(|| {
+            MempoolError::ThresholdError(format!(
+                "Transacción cifrada {} no encontrada",
+                blind_id
+            ))
+        })?;
+        match self.insert_for_shard_preverified(
+            tx,
+            utxo_set,
+            current_height,
+            timestamp,
+            actual_fee,
+        ) {
+            Ok(tx_id) => Ok(tx_id),
+            Err(e) => {
+                if matches!(
+                    e,
+                    MempoolError::MempoolFull | MempoolError::FeeRateTooLow { .. }
+                ) {
+                    for outpoint in &removed_entry.declared_spent_outpoints {
+                        self.spent_outpoints.insert(*outpoint, *blind_id);
+                    }
+                    self.current_memory_bytes += removed_entry.size_bytes;
+                    self.encrypted_by_id.insert(*blind_id, removed_entry);
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Selecciona de forma codiciosa transacciones cifradas ordenadas por tasa de comisión.
@@ -750,6 +1051,44 @@ impl Mempool {
             && remaining_bytes.saturating_add(needed_bytes) <= self.config.max_memory_bytes
     }
 
+    /// R2-A06: Comprueba de forma no destructiva si es posible alojar una nueva entrada cifrada
+    /// desalojando EXCLUSIVAMENTE entradas de `self.encrypted_by_id` (nunca `self.by_id`)
+    /// y respetando tanto los límites globales como la cuota estricta del 25% para entradas cifradas.
+    fn can_make_room_for_encrypted(&self, needed_bytes: usize, candidate_fee_rate: u128) -> bool {
+        let max_enc_txs = (self.config.max_transactions / 4).max(1);
+        let max_enc_mem = (self.config.max_memory_bytes / 4).max(1);
+        if needed_bytes > max_enc_mem {
+            return false;
+        }
+        let enc_mem_bytes: usize = self.encrypted_by_id.values().map(|e| e.size_bytes).sum();
+        let total_count = self.len() + self.encrypted_len();
+        if self.encrypted_len() < max_enc_txs
+            && enc_mem_bytes.saturating_add(needed_bytes) <= max_enc_mem
+            && total_count < self.config.max_transactions
+            && self.current_memory_bytes.saturating_add(needed_bytes) <= self.config.max_memory_bytes
+        {
+            return true;
+        }
+
+        let mut evictable_count: usize = 0;
+        let mut evictable_bytes: usize = 0;
+        for entry in self.encrypted_by_id.values() {
+            if entry.fee_rate < candidate_fee_rate {
+                evictable_count += 1;
+                evictable_bytes = evictable_bytes.saturating_add(entry.size_bytes);
+            }
+        }
+        let rem_enc_count = self.encrypted_len().saturating_sub(evictable_count);
+        let rem_enc_bytes = enc_mem_bytes.saturating_sub(evictable_bytes);
+        let rem_total_count = total_count.saturating_sub(evictable_count);
+        let rem_total_bytes = self.current_memory_bytes.saturating_sub(evictable_bytes);
+
+        rem_enc_count < max_enc_txs
+            && rem_enc_bytes.saturating_add(needed_bytes) <= max_enc_mem
+            && rem_total_count < self.config.max_transactions
+            && rem_total_bytes.saturating_add(needed_bytes) <= self.config.max_memory_bytes
+    }
+
     /// Intenta desalojar la transacción con menor tasa de comisión de la mempool (entre claras y cifradas),
     /// siempre y cuando la tasa de comisión de la nueva transacción candidata (`candidate_fee_rate`)
     /// sea estrictamente superior.
@@ -801,6 +1140,28 @@ impl Mempool {
             }
         }
 
+        false
+    }
+
+    /// A-05: Desaloja únicamente la entrada cifrada con menor tasa de comisión, protegiendo las TXs
+    /// transparentes ya verificadas en `self.by_id` contra censura a coste cero con payloads cifrados basura.
+    fn evict_lowest_encrypted_fee(&mut self, candidate_fee_rate: u128) -> bool {
+        let min_encrypted = self
+            .encrypted_by_id
+            .iter()
+            .min_by(|(id_a, a), (id_b, b)| {
+                a.fee_rate
+                    .cmp(&b.fee_rate)
+                    .then_with(|| id_a.as_bytes().cmp(id_b.as_bytes()))
+            })
+            .map(|(id, entry)| (*id, entry.fee_rate));
+
+        if let Some((id, lowest_fee)) = min_encrypted {
+            if candidate_fee_rate > lowest_fee {
+                self.remove_encrypted(&id);
+                return true;
+            }
+        }
         false
     }
 }

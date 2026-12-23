@@ -151,6 +151,7 @@ impl ThresholdCiphertext {
             ));
         }
         let mut share_commitments = Vec::with_capacity(comm_count.min(256));
+        let mut seen_comm_ids = std::collections::HashSet::with_capacity(comm_count.min(256));
         for _ in 0..comm_count {
             let end = offset
                 .checked_add(4 + 64)
@@ -161,6 +162,11 @@ impl ThresholdCiphertext {
                 ));
             }
             let id = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            if id == 0 || !seen_comm_ids.insert(id) {
+                return Err(ThresholdError::Serialization(
+                    "participant_id inválido (0) o duplicado en share_commitments".into(),
+                ));
+            }
             let h = Hash512::try_from_slice(&bytes[offset + 4..end])
                 .map_err(|e| ThresholdError::Serialization(e.to_string()))?;
             offset = end;
@@ -183,6 +189,7 @@ impl ThresholdCiphertext {
             ));
         }
         let mut encapsulated_shares = Vec::with_capacity(enc_count.min(256));
+        let mut seen_enc_ids = std::collections::HashSet::with_capacity(enc_count.min(256));
         for _ in 0..enc_count {
             let head = offset
                 .checked_add(8)
@@ -193,6 +200,11 @@ impl ThresholdCiphertext {
                 ));
             }
             let participant_id = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap());
+            if participant_id == 0 || !seen_enc_ids.insert(participant_id) {
+                return Err(ThresholdError::Serialization(
+                    "participant_id inválido (0) o duplicado en encapsulated_shares".into(),
+                ));
+            }
             let kem_len =
                 u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
             offset = head;
@@ -238,6 +250,13 @@ impl ThresholdCiphertext {
         if offset != bytes.len() {
             return Err(ThresholdError::Serialization(
                 "Bytes residuales en ThresholdCiphertext".into(),
+            ));
+        }
+
+        if seen_comm_ids != seen_enc_ids {
+            return Err(ThresholdError::Serialization(
+                "Conjunto de participant_id inconsistente entre share_commitments y encapsulated_shares"
+                    .into(),
             ));
         }
 

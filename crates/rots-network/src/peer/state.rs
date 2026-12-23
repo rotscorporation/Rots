@@ -1,5 +1,6 @@
 //! Estado y metadatos de un nodo par (peer) en la red ROTS.
 
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use rots_types::BlockHeight;
 
@@ -45,11 +46,15 @@ pub struct PeerInfo {
     pub is_inbound: bool,
     /// Hash de transcript ML-KEM-1024 de la sesión activa (channel binding anti-MitM).
     pub session_transcript: Option<rots_crypto_hash::Hash512>,
+    /// Tópicos de shard (`ShardId` en `0..=63`) a los que este peer está suscrito (`0` implícito por defecto).
+    pub subscribed_topics: HashSet<u8>,
 }
 
 impl PeerInfo {
     /// Crea un nuevo registro de peer conocido.
     pub fn new(address: SocketAddr) -> Self {
+        let mut subscribed_topics = HashSet::new();
+        subscribed_topics.insert(0u8);
         Self {
             address,
             listen_port: None,
@@ -63,6 +68,7 @@ impl PeerInfo {
             challenge_nonce: None,
             is_inbound: false,
             session_transcript: None,
+            subscribed_topics,
         }
     }
 }

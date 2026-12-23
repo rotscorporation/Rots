@@ -349,7 +349,11 @@ impl TorControlClient {
             .filter(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
-                    .map(|n| n.eq_ignore_ascii_case("control_auth_cookie"))
+                    .map(|n| {
+                        // AUD9-B08: Aceptar tanto `control_auth_cookie` (Windows/Tor Browser) como `control.authcookie` (Linux/systemd).
+                        n.eq_ignore_ascii_case("control_auth_cookie")
+                            || n.eq_ignore_ascii_case("control.authcookie")
+                    })
                     .unwrap_or(false)
             });
 

@@ -51,13 +51,26 @@ impl SafetyRules {
         }
     }
 
-    /// Vincula un directorio de almacenamiento a estas reglas de seguridad y sincroniza su estado.
+    /// Vincula un directorio de almacenamiento a estas reglas de seguridad y sincroniza su estado
+    /// de forma estrictamente monótona para preservar SafeNode (AUD9-M02).
     pub fn bind_storage<P: AsRef<Path>>(&mut self, storage_dir: P) -> Result<(), BftError> {
         let dir = storage_dir.as_ref().to_path_buf();
         let store = SafetyStore::new(&dir);
         if let Some(state) = store.load_safety_state()? {
-            self.last_voted_view = state.last_voted_view;
-            self.locked_qc = state.locked_qc;
+            let mut ram_ahead = false;
+            if state.last_voted_view > self.last_voted_view {
+                self.last_voted_view = state.last_voted_view;
+            } else if self.last_voted_view > state.last_voted_view {
+                ram_ahead = true;
+            }
+            if state.locked_qc.view > self.locked_qc.view {
+                self.locked_qc = state.locked_qc;
+            } else if self.locked_qc.view > state.locked_qc.view {
+                ram_ahead = true;
+            }
+            if ram_ahead {
+                self.persist_state(&dir, self.last_voted_view, &self.locked_qc)?;
+            }
         } else {
             self.persist_state(&dir, self.last_voted_view, &self.locked_qc)?;
         }

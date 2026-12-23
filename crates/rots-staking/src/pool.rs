@@ -1,6 +1,6 @@
 //! Pool central de Staking dinámico para la red pública Rots.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rots_consensus_types::{ValidatorInfo, ValidatorSet};
 use rots_crypto_hash::{Blake3XofHasher, Hash512};
@@ -23,6 +23,7 @@ use super::slashing::{EquivocationProof, SlashingProcessor};
 #[derive(Clone, Debug)]
 pub struct StakingPool {
     candidates: HashMap<Hash512, ValidatorCandidate>,
+    unbonding_by_release: BTreeMap<u64, Vec<Hash512>>,
     delegations: HashMap<(Hash512, Hash512), DelegationEntry>,
     unbonding_delegations: Vec<UnbondingDelegation>,
     schedule: EpochSchedule,
@@ -53,6 +54,7 @@ impl StakingPool {
 
         Self {
             candidates,
+            unbonding_by_release: BTreeMap::new(),
             delegations: HashMap::new(),
             unbonding_delegations: Vec::new(),
             schedule,
@@ -97,7 +99,14 @@ impl StakingPool {
         total_rewards_distributed: Amount,
     ) -> Self {
         let mut map = HashMap::with_capacity(candidates.len());
+        let mut unbonding_by_release: BTreeMap<u64, Vec<Hash512>> = BTreeMap::new();
         for c in candidates {
+            if let StakeStatus::Unbonding { release_block } = c.status {
+                unbonding_by_release
+                    .entry(release_block)
+                    .or_default()
+                    .push(c.validator_id);
+            }
             map.insert(c.validator_id, c);
         }
         let mut del_map = HashMap::with_capacity(delegations.len());
@@ -106,6 +115,7 @@ impl StakingPool {
         }
         Self {
             candidates: map,
+            unbonding_by_release,
             delegations: del_map,
             unbonding_delegations,
             schedule,
@@ -212,13 +222,21 @@ impl StakingPool {
             ));
         }
 
-        if let Some(existing) = self.candidates.get(&validator_id) {
+        if let Some(existing) = self.candidates.get_mut(&validator_id) {
             if existing.status == StakeStatus::Slashed {
                 return Err(StakingError::CandidateSlashed(validator_id));
             }
             if existing.status != StakeStatus::Unbonded {
                 return Err(StakingError::CandidateAlreadyExists(validator_id));
             }
+            // Preservar `delegated_amount`, `pending_rewards` y `commission_bps` al reactivar
+            // un candidato `Unbonded` para impedir desincronización de delegaciones e inflación (AUD4-C02).
+            existing.public_key = public_key;
+            existing.bonded_amount = amount;
+            existing.genesis_non_withdrawable_stake = Amount::ZERO;
+            existing.status = StakeStatus::Active;
+            existing.registered_at_block = current_block;
+            return Ok(());
         }
 
         let candidate = ValidatorCandidate::new(validator_id, public_key, amount, current_block);
@@ -236,7 +254,7 @@ impl StakingPool {
         current_block: u64,
     ) -> Result<(), StakingError> {
         let validator_id = rots_crypto_hash::hash512(&public_key);
-        if let Some(candidate) = self.candidates.get(&validator_id) {
+        if let Some(candidate) = self.candidates.get_mut(&validator_id) {
             if candidate.status == StakeStatus::Slashed {
                 return Err(StakingError::CandidateSlashed(validator_id));
             }
@@ -247,9 +265,12 @@ impl StakingPool {
                         required: MINIMUM_VALIDATOR_STAKE,
                     });
                 }
-                let new_cand =
-                    ValidatorCandidate::new(validator_id, public_key, amount, current_block);
-                self.candidates.insert(validator_id, new_cand);
+                // Preservar `delegated_amount`, `pending_rewards` y `commission_bps` (AUD4-C02).
+                candidate.public_key = public_key;
+                candidate.bonded_amount = amount;
+                candidate.genesis_non_withdrawable_stake = Amount::ZERO;
+                candidate.status = StakeStatus::Active;
+                candidate.registered_at_block = current_block;
                 return Ok(());
             }
             self.add_stake(&validator_id, amount)?;
@@ -343,16 +364,22 @@ impl StakingPool {
             .get_mut(validator_id)
             .ok_or(StakingError::CandidateNotFound(*validator_id))?;
         cand_mut.begin_unbonding(current_block);
+        if let StakeStatus::Unbonding { release_block } = cand_mut.status {
+            self.unbonding_by_release
+                .entry(release_block)
+                .or_default()
+                .push(*validator_id);
+        }
         Ok(())
     }
 
-    /// Inicia el proceso de retiro de fondos (unbonding), impidiendo vaciar por completo el conjunto activo.
+    /// Inicia el proceso de retiro de fondos (unbonding), impidiendo caer por debajo del mínimo BFT (4 validadores).
     pub fn start_unbonding(
         &mut self,
         validator_id: &Hash512,
         current_block: u64,
     ) -> Result<(), StakingError> {
-        self.start_unbonding_guarded(validator_id, current_block, 1)
+        self.start_unbonding_guarded(validator_id, current_block, 4)
     }
 
     /// Retira los fondos liberados una vez finalizado el periodo de enfriamiento.
@@ -361,32 +388,41 @@ impl StakingPool {
         validator_id: &Hash512,
         current_block: u64,
     ) -> Result<Amount, StakingError> {
-        let candidate = self
-            .candidates
-            .get_mut(validator_id)
-            .ok_or(StakingError::CandidateNotFound(*validator_id))?;
+        let (amount, release_block) = {
+            let candidate = self
+                .candidates
+                .get_mut(validator_id)
+                .ok_or(StakingError::CandidateNotFound(*validator_id))?;
 
-        match candidate.status {
-            StakeStatus::Unbonding { release_block } => {
-                if current_block < release_block {
-                    return Err(StakingError::UnbondingNotMatured {
-                        current_block,
-                        release_block,
-                    });
+            match candidate.status {
+                StakeStatus::Unbonding { release_block } => {
+                    if current_block < release_block {
+                        return Err(StakingError::UnbondingNotMatured {
+                            current_block,
+                            release_block,
+                        });
+                    }
+                    let amount = candidate.withdrawable_bonded_amount();
+                    candidate.bonded_amount = Amount::ZERO;
+                    candidate.genesis_non_withdrawable_stake = Amount::ZERO;
+                    candidate.status = StakeStatus::Unbonded;
+                    (amount, release_block)
                 }
-                let amount = candidate.withdrawable_bonded_amount();
-                candidate.bonded_amount = Amount::ZERO;
-                candidate.genesis_non_withdrawable_stake = Amount::ZERO;
-                candidate.status = StakeStatus::Unbonded;
-                Ok(amount)
+                _ => return Err(StakingError::NotUnbonding(*validator_id)),
             }
-            _ => Err(StakingError::NotUnbonding(*validator_id)),
+        };
+        // Limpiar índice `unbonding_by_release` para evitar estado residual (AUD4-M05)
+        if let Some(ids) = self.unbonding_by_release.get_mut(&release_block) {
+            ids.retain(|id| id != validator_id);
+            if ids.is_empty() {
+                self.unbonding_by_release.remove(&release_block);
+            }
         }
+        Ok(amount)
     }
 
     /// Elimina del registro un candidato que ya completó su retiro (`Unbonded`).
-    /// PROHIBIDO eliminar candidatos `Slashed`: el registro penalizado debe persistir permanentemente
-    /// para impedir que el infractor vuelva a registrarse con la misma clave pública.
+    /// PROHIBIDO eliminar candidatos `Slashed` o candidatos que aún conserven delegaciones/recompensas pendientes.
     pub fn remove_candidate(
         &mut self,
         validator_id: &Hash512,
@@ -398,6 +434,21 @@ impl StakingPool {
 
         match candidate.status {
             StakeStatus::Unbonded => {
+                let has_active_delegations = !candidate.delegated_amount.is_zero()
+                    || !candidate.pending_rewards.is_zero()
+                    || self
+                        .delegations
+                        .iter()
+                        .any(|((_, vid), e)| vid == validator_id && (!e.amount.is_zero() || !e.pending_rewards.is_zero()))
+                    || self
+                        .unbonding_delegations
+                        .iter()
+                        .any(|u| &u.validator_id == validator_id && !u.amount.is_zero());
+                if has_active_delegations {
+                    return Err(StakingError::InvalidCommittee(
+                        "No se puede eliminar un candidato Unbonded con delegaciones o recompensas pendientes".into(),
+                    ));
+                }
                 Ok(self.candidates.remove(validator_id).expect("candidate exists"))
             }
             StakeStatus::Slashed => Err(StakingError::CandidateSlashed(*validator_id)),
@@ -490,26 +541,71 @@ impl StakingPool {
             return Err(StakingError::InvalidAmount);
         }
 
-        entry.amount = entry
+        let remaining_after = entry
             .amount
             .checked_sub(amount)
             .map_err(|_| StakingError::ArithmeticOverflow)?;
-        candidate.delegated_amount = candidate
+        // R2-M06: Impedir fragmentación por polvo (1 Allianz) en unbonding_delegations.
+        // En retiros parciales, tanto el monto retirado como el saldo remanente deben cumplir el mínimo.
+        if !remaining_after.is_zero()
+            && (amount < MINIMUM_DELEGATION_STAKE || remaining_after < MINIMUM_DELEGATION_STAKE)
+        {
+            return Err(StakingError::InvalidAmount);
+        }
+
+        let release_block = current_block.saturating_add(UNBONDING_PERIOD_BLOCKS);
+        const MAX_UNBONDING_ENTRIES_PER_DELEGATION: usize = 8;
+
+        // AUD9-M13: Pre-validar todas las operaciones aritméticas ANTES de mutar estado para atomicidad total.
+        let new_candidate_delegated = candidate
             .delegated_amount
             .checked_sub(amount)
             .map_err(|_| StakingError::ArithmeticOverflow)?;
+        let existing_idx_and_new_amount = if let Some((idx, existing)) = self
+            .unbonding_delegations
+            .iter()
+            .enumerate()
+            .find(|(_, u)| {
+                u.delegator == delegator
+                    && u.validator_id == *validator_id
+                    && u.release_block == release_block
+            })
+        {
+            let summed = existing
+                .amount
+                .checked_add(amount)
+                .map_err(|_| StakingError::ArithmeticOverflow)?;
+            Some((idx, summed))
+        } else {
+            let active_entries = self
+                .unbonding_delegations
+                .iter()
+                .filter(|u| u.delegator == delegator && u.validator_id == *validator_id)
+                .count();
+            if active_entries >= MAX_UNBONDING_ENTRIES_PER_DELEGATION {
+                return Err(StakingError::InvalidAmount);
+            }
+            None
+        };
+
+        // Todas las validaciones pasaron: comprometer mutaciones atómicamente (sin `?` intermedios).
+        entry.amount = remaining_after;
+        candidate.delegated_amount = new_candidate_delegated;
 
         if entry.amount.is_zero() && entry.pending_rewards.is_zero() {
             self.delegations.remove(&key);
         }
 
-        let release_block = current_block.saturating_add(UNBONDING_PERIOD_BLOCKS);
-        self.unbonding_delegations.push(UnbondingDelegation {
-            delegator,
-            validator_id: *validator_id,
-            amount,
-            release_block,
-        });
+        if let Some((idx, summed)) = existing_idx_and_new_amount {
+            self.unbonding_delegations[idx].amount = summed;
+        } else {
+            self.unbonding_delegations.push(UnbondingDelegation {
+                delegator,
+                validator_id: *validator_id,
+                amount,
+                release_block,
+            });
+        }
 
         Ok(release_block)
     }
@@ -569,15 +665,19 @@ impl StakingPool {
             .map_err(|_| StakingError::ArithmeticOverflow)?;
 
         if delegated.is_zero() || effective.is_zero() {
-            let cand = self.candidates.get_mut(validator_id).expect("exists");
-            cand.pending_rewards = cand
-                .pending_rewards
-                .checked_add(total_reward)
-                .map_err(|_| StakingError::ArithmeticOverflow)?;
-            self.total_rewards_distributed = self
+            let new_cand_rewards = {
+                let cand = self.candidates.get(validator_id).expect("exists");
+                cand.pending_rewards
+                    .checked_add(total_reward)
+                    .map_err(|_| StakingError::ArithmeticOverflow)?
+            };
+            let new_total_dist = self
                 .total_rewards_distributed
                 .checked_add(total_reward)
                 .map_err(|_| StakingError::ArithmeticOverflow)?;
+            let cand = self.candidates.get_mut(validator_id).expect("exists");
+            cand.pending_rewards = new_cand_rewards;
+            self.total_rewards_distributed = new_total_dist;
             return Ok((total_reward, Amount::ZERO));
         }
 
@@ -619,8 +719,11 @@ impl StakingPool {
             payouts.push((*key, Amount::from_atomic(share_u128)));
         }
 
-        // Residuo de división entera (< número de delegadores Allianz) asignado al validador para conservación exacta
-        let dust_u128 = deleg_net_u128.saturating_sub(distributed_deleg_u128);
+        // Residuo de división entera (< número de delegadores Allianz) asignado al validador para conservación exacta.
+        // Verificar estrictamente que nunca se distribuya más que `deleg_net_u128` (anti-inflación AUD4-C02).
+        let dust_u128 = deleg_net_u128
+            .checked_sub(distributed_deleg_u128)
+            .ok_or(StakingError::ArithmeticOverflow)?;
         let validator_total_u128 = self_share_u128
             .checked_add(commission_u128)
             .and_then(|v| v.checked_add(dust_u128))
@@ -750,7 +853,32 @@ impl StakingPool {
             .checked_add(backed_slashed_this_event)
             .map_err(|_| StakingError::ArithmeticOverflow)?;
 
-        // 4. Comprometer la penalización al candidato, delegaciones y comité activo
+        // 3b. AUD9-M13: Pre-construir el nuevo comité activo ANTES de comprometer cualquier mutación.
+        let updated_committee_opt = if self.active_committee.contains(&proof.validator_id) {
+            let remaining: Vec<ValidatorInfo> = self
+                .active_committee
+                .validators()
+                .iter()
+                .filter(|v| v.validator_id != proof.validator_id)
+                .cloned()
+                .collect();
+            if remaining.is_empty() {
+                return Err(StakingError::InvalidCommittee(
+                    "No se puede expulsar al último validador del comité activo mediante slashing"
+                        .into(),
+                ));
+            }
+            let updated = ValidatorSet::new(remaining).map_err(|e| {
+                StakingError::InvalidCommittee(format!(
+                    "Error reconstruyendo comité tras slashing: {e}"
+                ))
+            })?;
+            Some(updated)
+        } else {
+            None
+        };
+
+        // 4. Comprometer la penalización al candidato, delegaciones y comité activo (infallible)
         candidate_probe.genesis_non_withdrawable_stake = Amount::ZERO;
         candidate_probe.delegated_amount = Amount::ZERO;
         candidate_probe.pending_rewards = Amount::ZERO;
@@ -759,23 +887,17 @@ impl StakingPool {
             .retain(|(_, vid), _| *vid != proof.validator_id);
         self.unbonding_delegations
             .retain(|u| u.validator_id != proof.validator_id);
+        // Purgar cualquier entrada residual del infractor en `unbonding_by_release` (AUD4-M05)
+        self.unbonding_by_release.retain(|_, ids| {
+            ids.retain(|id| *id != proof.validator_id);
+            !ids.is_empty()
+        });
         self.total_slashed = new_total_slashed;
         self.recyclable_slashed = new_recyclable_slashed;
 
         // 5. Expulsión inmediata del comité activo BFT si el infractor pertenecía a él
-        if self.active_committee.contains(&proof.validator_id) {
-            let remaining: Vec<ValidatorInfo> = self
-                .active_committee
-                .validators()
-                .iter()
-                .filter(|v| v.validator_id != proof.validator_id)
-                .cloned()
-                .collect();
-            if !remaining.is_empty() {
-                if let Ok(updated_committee) = ValidatorSet::new(remaining) {
-                    self.active_committee = updated_committee;
-                }
-            }
+        if let Some(updated_committee) = updated_committee_opt {
+            self.active_committee = updated_committee;
         }
 
         Ok(total_slashed_this_event)
@@ -995,22 +1117,112 @@ impl StakingPool {
 
     /// Libera de forma estrictamente determinista (ordenado por `validator_id`) únicamente los depósitos
     /// respaldados por UTXOs reales cuyo periodo de enfriamiento (`unbonding`) ya venció en `current_block`.
+    /// Opera en `O(1)` amortizado cuando no hay unbondings maduros gracias al índice `BTreeMap`.
     pub fn process_mature_unbondings(&mut self, current_block: u64) -> Vec<(Hash512, Amount)> {
         let mut released = Vec::new();
-        for candidate in self.candidates.values_mut() {
-            if let StakeStatus::Unbonding { release_block } = candidate.status {
-                if current_block >= release_block {
-                    let amt = candidate.withdrawable_bonded_amount();
-                    candidate.bonded_amount = Amount::ZERO;
-                    candidate.genesis_non_withdrawable_stake = Amount::ZERO;
-                    candidate.status = StakeStatus::Unbonded;
-                    if !amt.is_zero() {
-                        released.push((candidate.validator_id, amt));
+        let mature_keys: Vec<u64> = self
+            .unbonding_by_release
+            .range(..=current_block)
+            .map(|(&k, _)| k)
+            .collect();
+
+        if mature_keys.is_empty() {
+            return released;
+        }
+
+        for release_key in mature_keys {
+            if let Some(ids) = self.unbonding_by_release.remove(&release_key) {
+                for validator_id in ids {
+                    if let Some(candidate) = self.candidates.get_mut(&validator_id) {
+                        if let StakeStatus::Unbonding { release_block } = candidate.status {
+                            if current_block >= release_block {
+                                let amt = candidate.withdrawable_bonded_amount();
+                                candidate.bonded_amount = Amount::ZERO;
+                                candidate.genesis_non_withdrawable_stake = Amount::ZERO;
+                                candidate.status = StakeStatus::Unbonded;
+                                if !amt.is_zero() {
+                                    released.push((candidate.validator_id, amt));
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
         released.sort_unstable_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         released
+    }
+}
+
+#[cfg(test)]
+mod aud13_tests {
+    use super::*;
+    use rots_consensus_types::{ViewNumber, Vote};
+    use rots_crypto_hash::hash512;
+    use rots_crypto_pqc::MlDsa87KeyPair;
+    use rots_types::BlockHeight;
+
+    #[test]
+    fn test_aud13_m07_slash_equivocation_last_committee_validator_rejected() {
+        let kp = MlDsa87KeyPair::generate().unwrap();
+        let pk_bytes = kp.public_key().as_bytes().to_vec();
+        let val_id = hash512(&pk_bytes);
+        let v1 = ValidatorInfo {
+            validator_id: val_id,
+            public_key: pk_bytes,
+            weight: 1,
+        };
+        let committee = ValidatorSet::new(vec![v1.clone()]).unwrap();
+        let mut pool = StakingPool::new(committee, EpochSchedule::default());
+
+        let extra_backed = Amount::from_tokens(500).unwrap();
+        pool.add_stake(&val_id, extra_backed).unwrap();
+
+        let height = BlockHeight::new(5);
+        let view = ViewNumber::new(1);
+        let block_a = hash512(b"aud13_m07_block_a");
+        let block_b = hash512(b"aud13_m07_block_b");
+
+        let digest1 = Vote::compute_digest(&block_a, view, height);
+        let sig1 = kp.sign(digest1.as_bytes()).unwrap();
+        let vote1 = Vote {
+            block_hash: block_a,
+            view,
+            height,
+            voter: val_id,
+            signature: sig1.as_bytes().to_vec(),
+        };
+
+        let digest2 = Vote::compute_digest(&block_b, view, height);
+        let sig2 = kp.sign(digest2.as_bytes()).unwrap();
+        let vote2 = Vote {
+            block_hash: block_b,
+            view,
+            height,
+            voter: val_id,
+            signature: sig2.as_bytes().to_vec(),
+        };
+
+        let proof = EquivocationProof::new(vote1, vote2, pool.active_committee()).unwrap();
+        let res = pool.slash_equivocation(&proof);
+        assert!(
+            matches!(res, Err(StakingError::InvalidCommittee(_))),
+            "AUD13-M07: slash_equivocation sobre el último validador del comité debe retornar InvalidCommittee, recibido: {:?}",
+            res
+        );
+
+        // El estado no debe haber sido mutado
+        assert!(pool.active_committee().contains(&val_id));
+        assert_eq!(pool.total_slashed(), Amount::ZERO);
+        let cand = pool
+            .all_candidates()
+            .into_iter()
+            .find(|c| c.validator_id == val_id)
+            .unwrap();
+        assert_eq!(cand.status, StakeStatus::Active);
+        assert_eq!(
+            cand.bonded_amount,
+            MINIMUM_VALIDATOR_STAKE.checked_add(extra_backed).unwrap()
+        );
     }
 }

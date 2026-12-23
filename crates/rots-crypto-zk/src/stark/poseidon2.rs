@@ -377,6 +377,80 @@ pub fn poseidon2_permute(state: &mut [GoldilocksField; POSEIDON2_WIDTH]) {
     }
 }
 
+/// AUD7-B01: Variante de `apply_external_matrix_base` que zeroiza `block` y `sums` en stack
+/// para derivación de secretos WOTS+/XMSS.
+#[inline]
+fn apply_external_matrix_base_zeroized(state: &mut [GoldilocksField; POSEIDON2_WIDTH]) {
+    use zeroize::Zeroize;
+
+    for chunk in 0..3 {
+        let base = chunk * 4;
+        let mut block = [
+            state[base],
+            state[base + 1],
+            state[base + 2],
+            state[base + 3],
+        ];
+        apply_m4_base(&mut block);
+        state[base..base + 4].copy_from_slice(&block);
+        for limb in &mut block {
+            limb.0.zeroize();
+        }
+    }
+    let mut sums = [GoldilocksField::ZERO; 4];
+    for j in 0..4 {
+        sums[j] = state[j] + state[j + 4] + state[j + 8];
+    }
+    for i in 0..POSEIDON2_WIDTH {
+        state[i] = state[i] + sums[i % 4];
+    }
+    for limb in &mut sums {
+        limb.0.zeroize();
+    }
+}
+
+/// AUD7-B01: Variante de `apply_internal_matrix_base` que zeroiza `sum` en stack.
+#[inline]
+fn apply_internal_matrix_base_zeroized(state: &mut [GoldilocksField; POSEIDON2_WIDTH]) {
+    use zeroize::Zeroize;
+
+    let mut sum = GoldilocksField::ZERO;
+    for &s in state.iter() {
+        sum = sum + s;
+    }
+    for i in 0..POSEIDON2_WIDTH {
+        state[i] = state[i] * INTERNAL_DIAG_MINUS_1[i] + sum;
+    }
+    sum.0.zeroize();
+}
+
+/// AUD7-B01: Permutación Poseidon2 con limpieza explícita de temporales en stack (`block`, `sums`, `sum`),
+/// usada para derivación de claves secretas WOTS+ y pasos de cadena sobre secretos XMSS.
+pub fn poseidon2_permute_zeroized(state: &mut [GoldilocksField; POSEIDON2_WIDTH]) {
+    let rc = poseidon2_constants();
+
+    apply_external_matrix_base_zeroized(state);
+
+    for r in 0..POSEIDON2_FULL_ROUNDS_HALF {
+        for i in 0..POSEIDON2_WIDTH {
+            state[i] = (state[i] + rc.external_initial[r][i]).pow7();
+        }
+        apply_external_matrix_base_zeroized(state);
+    }
+
+    for r in 0..POSEIDON2_PARTIAL_ROUNDS {
+        state[0] = (state[0] + rc.internal[r]).pow7();
+        apply_internal_matrix_base_zeroized(state);
+    }
+
+    for r in 0..POSEIDON2_FULL_ROUNDS_HALF {
+        for i in 0..POSEIDON2_WIDTH {
+            state[i] = (state[i] + rc.external_terminal[r][i]).pow7();
+        }
+        apply_external_matrix_base_zeroized(state);
+    }
+}
+
 /// Genera las 32 filas de traza (`[state_row_0, ..., state_row_31]`) de una permutación Poseidon2
 /// para insertarlas directamente en el circuito AIR.
 pub fn poseidon2_trace_rows(

@@ -1,21 +1,21 @@
 //! Política y lógica de poda rodante para el historial de bloques en ROTS.
 //!
-//! Permite mantener intacto el historial completo de los últimos 31 días (669.600 bloques)
+//! Permite mantener intacto el historial completo de los últimos 31 días (267.840 bloques)
 //! y purgar los cuerpos pesados de bloques anteriores, preservando permanentemente
 //! los encabezados (`BlockHeader`) para auditoría de la cadena criptográfica.
 
 use rots_types::BlockHeight;
 
-/// Tiempo promedio estimado entre bloques en segundos (4 segundos canónico).
-pub const BLOCK_TIME_SECS: u64 = 4;
+/// Tiempo promedio estimado entre bloques en segundos (10 segundos canónico).
+pub const BLOCK_TIME_SECS: u64 = 10;
 
-/// Cantidad de bloques generados por día a 4 segundos por bloque (21.600 bloques/día).
+/// Cantidad de bloques generados por día a 10 segundos por bloque (8.640 bloques/día).
 pub const BLOCKS_PER_DAY: u64 = 86_400 / BLOCK_TIME_SECS;
 
 /// Días por defecto de retención de historial de transacciones en los nodos (31 días).
 pub const RETENTION_DAYS_DEFAULT: u64 = 31;
 
-/// Bloques de retención correspondientes a la ventana rodante de 31 días (669.600 bloques).
+/// Bloques de retención correspondientes a la ventana rodante de 31 días (267.840 bloques).
 pub const RETENTION_BLOCKS_31_DAYS: u64 = RETENTION_DAYS_DEFAULT * BLOCKS_PER_DAY;
 
 /// Política de poda para el almacenamiento de bloques en disco.

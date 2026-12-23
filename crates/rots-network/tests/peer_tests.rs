@@ -90,3 +90,27 @@ fn test_gossip_engine_deduplication() {
     // Segunda vez: ya visto, debe retornar false (no retransmitir)
     assert!(!engine.process_inbound(&msg));
 }
+
+
+#[test]
+fn test_aud4_a03_gossip_shard_payload_never_leaks_to_topic_zero() {
+    let mut engine = GossipEngine::new();
+    engine.subscribe_topic(2);
+
+    let tx = Transaction {
+        version: 1,
+        inputs: vec![],
+        outputs: vec![],
+        lock_time: BlockHeight::new(7),
+        excess_signature: None,
+    };
+    let msg = NetworkMessage::GossipTx { tx };
+    let sid = GossipEngine::short_id(&GossipEngine::compute_message_id(&msg).unwrap());
+
+    engine.cache_payload_for_topic(2, &msg);
+    assert!(engine.get_cached_payload_for_topic(2, &sid).is_some());
+    assert!(
+        engine.get_cached_payload_for_topic(0, &sid).is_none(),
+        "Payload de Shard 2 jamás debe filtrarse a través de IWant en Topic 0"
+    );
+}

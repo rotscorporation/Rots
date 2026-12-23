@@ -186,12 +186,30 @@ impl MessageCodec {
                 snapshot_bytes,
                 header,
                 quorum_cert,
+                child_header,
+                child_qc,
             } => {
                 buf.extend_from_slice(&height.as_u64().to_le_bytes());
                 buf.extend_from_slice(state_root.as_bytes());
                 buf.extend_from_slice(&(snapshot_bytes.len() as u32).to_le_bytes());
                 buf.extend_from_slice(snapshot_bytes);
-                if let (Some(hdr), Some(qc)) = (header, quorum_cert) {
+                if let (Some(hdr), Some(qc), Some(child_hdr), Some(c_qc)) =
+                    (header, quorum_cert, child_header, child_qc)
+                {
+                    let hdr_bytes = StorageCodec::encode_header(hdr);
+                    let qc_bytes = StorageCodec::encode_qc(qc);
+                    let child_hdr_bytes = StorageCodec::encode_header(child_hdr);
+                    let child_qc_bytes = StorageCodec::encode_qc(c_qc);
+                    buf.push(2u8);
+                    buf.extend_from_slice(&(hdr_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&hdr_bytes);
+                    buf.extend_from_slice(&(qc_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&qc_bytes);
+                    buf.extend_from_slice(&(child_hdr_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&child_hdr_bytes);
+                    buf.extend_from_slice(&(child_qc_bytes.len() as u32).to_le_bytes());
+                    buf.extend_from_slice(&child_qc_bytes);
+                } else if let (Some(hdr), Some(qc)) = (header, quorum_cert) {
                     let hdr_bytes = StorageCodec::encode_header(hdr);
                     let qc_bytes = StorageCodec::encode_qc(qc);
                     buf.push(1u8);
@@ -202,6 +220,24 @@ impl MessageCodec {
                 } else {
                     buf.push(0u8);
                 }
+            }
+            NetworkMessage::IHave { topic, ids } | NetworkMessage::IWant { topic, ids } => {
+                buf.push(*topic);
+                let count = ids.len().min(128) as u32;
+                buf.extend_from_slice(&count.to_le_bytes());
+                for id in ids.iter().take(128) {
+                    buf.extend_from_slice(id);
+                }
+            }
+            NetworkMessage::SubscribeTopics { topics } => {
+                let count = topics.len().min(64) as u8;
+                buf.push(count);
+                buf.extend_from_slice(&topics[..count as usize]);
+            }
+            NetworkMessage::TopicEnvelope { topic, payload } => {
+                buf.push(*topic);
+                buf.push(payload.message_type() as u8);
+                buf.extend_from_slice(&Self::encode(payload));
             }
         }
         buf
@@ -231,8 +267,21 @@ impl MessageCodec {
                 if payload.len() < 1 + 4 {
                     return Err(NetworkError::Serialization("HandshakeAck truncado".into()));
                 }
-                let success = payload[0] == 1;
+                let success = match payload[0] {
+                    0 => false,
+                    1 => true,
+                    other => {
+                        return Err(NetworkError::Serialization(format!(
+                            "Tag booleano inválido en HandshakeAck: {other}"
+                        )));
+                    }
+                };
                 let msg_len = u32::from_le_bytes(payload[1..5].try_into().unwrap()) as usize;
+                if msg_len > 1024 {
+                    return Err(NetworkError::Serialization(
+                        "Mensaje en HandshakeAck excede 1024 bytes".into(),
+                    ));
+                }
                 let msg_end = 5usize
                     .checked_add(msg_len)
                     .ok_or_else(|| NetworkError::Serialization("Desbordamiento en HandshakeAck".into()))?;
@@ -409,6 +458,9 @@ impl MessageCodec {
                     ));
                 }
                 let mut blocks = Vec::with_capacity(count.min(256));
+                // AUD6-A04: Acotar peso expandido global (anti-amplificación PKD1 acumulada en lote)
+                const MAX_BLOCKS_RESPONSE_EXPANDED_BYTES: usize = crate::codec::frame::MAX_FRAME_PAYLOAD_SIZE;
+                let mut total_expanded_bytes: usize = 0;
 
                 for _ in 0..count {
                     let len_end = offset
@@ -428,6 +480,19 @@ impl MessageCodec {
                     }
                     let block = StorageCodec::decode_block(&payload[offset..block_end])
                         .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                    let block_expanded = block
+                        .transactions
+                        .iter()
+                        .map(|tx| tx.size_bytes())
+                        .fold(0usize, usize::saturating_add)
+                        .max(block_len);
+                    total_expanded_bytes = total_expanded_bytes.saturating_add(block_expanded);
+                    if total_expanded_bytes > MAX_BLOCKS_RESPONSE_EXPANDED_BYTES {
+                        return Err(NetworkError::FrameTooLarge {
+                            size: total_expanded_bytes,
+                            max: MAX_BLOCKS_RESPONSE_EXPANDED_BYTES,
+                        });
+                    }
                     offset = block_end;
                     blocks.push(block);
                 }
@@ -458,6 +523,11 @@ impl MessageCodec {
                 }
                 let sig_len = u32::from_le_bytes(payload[offset..offset + 4].try_into().unwrap()) as usize;
                 offset += 4;
+                if sig_len == 0 || sig_len > 8_192 {
+                    return Err(NetworkError::Serialization(
+                        "Longitud de firma fuera de límites seguros en HandshakeChallengeResponse".into(),
+                    ));
+                }
                 let sig_end = offset
                     .checked_add(sig_len)
                     .ok_or_else(|| NetworkError::Serialization("Desbordamiento en firma de HandshakeChallengeResponse".into()))?;
@@ -475,6 +545,11 @@ impl MessageCodec {
                 }
                 let pk_len = u32::from_le_bytes(payload[offset..pk_len_end].try_into().unwrap()) as usize;
                 offset = pk_len_end;
+                if pk_len == 0 || pk_len > 4_096 {
+                    return Err(NetworkError::Serialization(
+                        "Longitud de clave pública fuera de límites seguros en HandshakeChallengeResponse".into(),
+                    ));
+                }
                 let pk_end = offset
                     .checked_add(pk_len)
                     .ok_or_else(|| NetworkError::Serialization("Desbordamiento en pk de HandshakeChallengeResponse".into()))?;
@@ -492,6 +567,11 @@ impl MessageCodec {
                 }
                 let val_len = u32::from_le_bytes(payload[offset..val_len_end].try_into().unwrap()) as usize;
                 offset = val_len_end;
+                if val_len != 64 {
+                    return Err(NetworkError::Serialization(
+                        "ValidatorId debe tener exactamente 64 bytes en HandshakeChallengeResponse".into(),
+                    ));
+                }
                 let val_end = offset
                     .checked_add(val_len)
                     .ok_or_else(|| NetworkError::Serialization("Desbordamiento en val_id de HandshakeChallengeResponse".into()))?;
@@ -574,7 +654,12 @@ impl MessageCodec {
                     short_tx_ids,
                 })
             }
-            MessageType::GetPeers => Ok(NetworkMessage::GetPeers),
+            MessageType::GetPeers => {
+                if !payload.is_empty() {
+                    return Err(NetworkError::Serialization("Bytes residuales en GetPeers".into()));
+                }
+                Ok(NetworkMessage::GetPeers)
+            }
             MessageType::PeersList => {
                 if payload.len() < 4 {
                     return Err(NetworkError::Serialization("PeersList truncada".into()));
@@ -607,6 +692,11 @@ impl MessageCodec {
                         .map_err(|_| NetworkError::Serialization("UTF-8 inválido en PeersList".into()))?;
                     offset = str_end;
                     peers.push(s);
+                }
+                if offset != payload.len() {
+                    return Err(NetworkError::Serialization(
+                        "Bytes residuales en PeersList".into(),
+                    ));
                 }
                 Ok(NetworkMessage::PeersList { peers })
             }
@@ -784,7 +874,14 @@ impl MessageCodec {
                     timeout_cert: TimeoutCertificate { view, signatures, high_qc },
                 })
             }
-            MessageType::GetStateSnapshot => Ok(NetworkMessage::GetStateSnapshot),
+            MessageType::GetStateSnapshot => {
+                if !payload.is_empty() {
+                    return Err(NetworkError::Serialization(
+                        "Bytes residuales en GetStateSnapshot".into(),
+                    ));
+                }
+                Ok(NetworkMessage::GetStateSnapshot)
+            }
             MessageType::StateSnapshotResponse => {
                 if payload.len() < 8 + 64 + 4 {
                     return Err(NetworkError::Serialization("StateSnapshotResponse truncado".into()));
@@ -801,10 +898,10 @@ impl MessageCodec {
                 }
                 let snapshot_bytes = payload[76..offset].to_vec();
 
-                let (header, quorum_cert) = if offset < payload.len() {
+                let (header, quorum_cert, child_header, child_qc) = if offset < payload.len() {
                     let has_proof = payload[offset];
                     offset += 1;
-                    if has_proof == 1 {
+                    if has_proof == 1 || has_proof == 2 {
                         let hdr_len_end = offset.checked_add(4).ok_or_else(|| {
                             NetworkError::Serialization("Desbordamiento hdr_len en StateSnapshotResponse".into())
                         })?;
@@ -843,14 +940,57 @@ impl MessageCodec {
                         let qc = StorageCodec::decode_qc(&payload[offset..qc_end])
                             .map_err(|e| NetworkError::Serialization(e.to_string()))?;
                         offset = qc_end;
-                        (Some(Box::new(hdr)), Some(qc))
+
+                        if has_proof == 2 {
+                            let chdr_len_end = offset.checked_add(4).ok_or_else(|| {
+                                NetworkError::Serialization("Desbordamiento child_hdr_len en StateSnapshotResponse".into())
+                            })?;
+                            if payload.len() < chdr_len_end {
+                                return Err(NetworkError::Serialization("child_hdr_len truncado en StateSnapshotResponse".into()));
+                            }
+                            let chdr_len = u32::from_le_bytes(payload[offset..chdr_len_end].try_into().unwrap()) as usize;
+                            offset = chdr_len_end;
+                            let chdr_end = offset.checked_add(chdr_len).ok_or_else(|| {
+                                NetworkError::Serialization("Desbordamiento child_header en StateSnapshotResponse".into())
+                            })?;
+                            if payload.len() < chdr_end {
+                                return Err(NetworkError::Serialization("child_header truncado en StateSnapshotResponse".into()));
+                            }
+                            let (child_hdr, c_consumed) = StorageCodec::decode_header(&payload[offset..chdr_end])
+                                .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                            if c_consumed != chdr_len {
+                                return Err(NetworkError::Serialization("child_header inconsistente en StateSnapshotResponse".into()));
+                            }
+                            offset = chdr_end;
+
+                            let cqc_len_end = offset.checked_add(4).ok_or_else(|| {
+                                NetworkError::Serialization("Desbordamiento child_qc_len en StateSnapshotResponse".into())
+                            })?;
+                            if payload.len() < cqc_len_end {
+                                return Err(NetworkError::Serialization("child_qc_len truncado en StateSnapshotResponse".into()));
+                            }
+                            let cqc_len = u32::from_le_bytes(payload[offset..cqc_len_end].try_into().unwrap()) as usize;
+                            offset = cqc_len_end;
+                            let cqc_end = offset.checked_add(cqc_len).ok_or_else(|| {
+                                NetworkError::Serialization("Desbordamiento child_qc en StateSnapshotResponse".into())
+                            })?;
+                            if payload.len() < cqc_end {
+                                return Err(NetworkError::Serialization("child_qc truncado en StateSnapshotResponse".into()));
+                            }
+                            let c_qc = StorageCodec::decode_qc(&payload[offset..cqc_end])
+                                .map_err(|e| NetworkError::Serialization(e.to_string()))?;
+                            offset = cqc_end;
+                            (Some(Box::new(hdr)), Some(qc), Some(Box::new(child_hdr)), Some(c_qc))
+                        } else {
+                            (Some(Box::new(hdr)), Some(qc), None, None)
+                        }
                     } else if has_proof == 0 {
-                        (None, None)
+                        (None, None, None, None)
                     } else {
                         return Err(NetworkError::Serialization("Tag de prueba inválido en StateSnapshotResponse".into()));
                     }
                 } else {
-                    (None, None)
+                    (None, None, None, None)
                 };
 
                 if offset != payload.len() {
@@ -863,8 +1003,102 @@ impl MessageCodec {
                     snapshot_bytes,
                     header,
                     quorum_cert,
+                    child_header,
+                    child_qc,
                 })
             }
+            MessageType::IHave | MessageType::IWant => {
+                if payload.len() < 1 + 4 {
+                    return Err(NetworkError::Serialization("IHave/IWant truncado".into()));
+                }
+                let topic = payload[0];
+                let count = u32::from_le_bytes(payload[1..5].try_into().unwrap()) as usize;
+                if count > 128 {
+                    return Err(NetworkError::Serialization(
+                        "Demasiados IDs en IHave/IWant (máx 128)".into(),
+                    ));
+                }
+                let expected_len = 5 + count * 32;
+                if payload.len() != expected_len {
+                    return Err(NetworkError::Serialization(
+                        "Longitud inválida en IHave/IWant".into(),
+                    ));
+                }
+                let mut ids = Vec::with_capacity(count);
+                let mut offset = 5usize;
+                for _ in 0..count {
+                    let mut id = [0u8; 32];
+                    id.copy_from_slice(&payload[offset..offset + 32]);
+                    ids.push(id);
+                    offset += 32;
+                }
+                if msg_type == MessageType::IHave {
+                    Ok(NetworkMessage::IHave { topic, ids })
+                } else {
+                    Ok(NetworkMessage::IWant { topic, ids })
+                }
+            }
+            MessageType::SubscribeTopics => {
+                if payload.is_empty() {
+                    return Err(NetworkError::Serialization("SubscribeTopics vacío".into()));
+                }
+                let count = payload[0] as usize;
+                if count > 64 || payload.len() != 1 + count {
+                    return Err(NetworkError::Serialization(
+                        "Longitud inválida en SubscribeTopics (máx 64 tópicos)".into(),
+                    ));
+                }
+                let topics = payload[1..1 + count].to_vec();
+                let mut seen = std::collections::HashSet::with_capacity(count);
+                for &t in &topics {
+                    if t > 63 || !seen.insert(t) {
+                        return Err(NetworkError::Serialization(
+                            "Tópico fuera de rango (> 63) o duplicado en SubscribeTopics".into(),
+                        ));
+                    }
+                }
+                Ok(NetworkMessage::SubscribeTopics { topics })
+            }
+            MessageType::TopicEnvelope => {
+                if payload.len() < 2 {
+                    return Err(NetworkError::Serialization("TopicEnvelope truncado".into()));
+                }
+                let topic = payload[0];
+                if topic == 0 || topic > 63 {
+                    return Err(NetworkError::Serialization(
+                        "Tópico fuera de rango en TopicEnvelope (debe estar en 1..=63)".into(),
+                    ));
+                }
+                let inner_type = MessageType::try_from(payload[1])?;
+                if matches!(
+                    inner_type,
+                    MessageType::TopicEnvelope
+                        | MessageType::ChunkedFrame
+                        | MessageType::Handshake
+                        | MessageType::HandshakeAck
+                        | MessageType::HandshakeChallenge
+                        | MessageType::HandshakeChallengeResponse
+                        | MessageType::Ping
+                        | MessageType::Pong
+                        | MessageType::GetPeers
+                        | MessageType::PeersList
+                        | MessageType::SubscribeTopics
+                        | MessageType::IHave
+                        | MessageType::IWant
+                ) {
+                    return Err(NetworkError::Serialization(
+                        "Tipo de mensaje no permitido dentro de TopicEnvelope".into(),
+                    ));
+                }
+                let inner = Self::decode(inner_type, &payload[2..])?;
+                Ok(NetworkMessage::TopicEnvelope {
+                    topic,
+                    payload: Box::new(inner),
+                })
+            }
+            MessageType::ChunkedFrame => Err(NetworkError::Serialization(
+                "ChunkedFrame debe ensamblarse en la capa de transporte antes de MessageCodec::decode".into(),
+            )),
         }
     }
 }

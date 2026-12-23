@@ -31,6 +31,11 @@ impl WalletCmd {
             _ => {
                 println!("Acción de billetera no reconocida: {}", action);
                 println!("Uso: rots-node wallet <create|restore|show|export> [RUTA] [ESQUEMA] [PASSWORD]");
+                println!("Esquemas soportados:");
+                println!("  • hybrid : Bóveda / Máxima redundancia (ML-DSA-87 + Falcon-1024)");
+                println!("  • falcon : Pagos rápidos sin estado (~3 KB/TX, 100 % NIST Nivel 5)");
+                println!("  • xmss   : Pagos agregables por STARK (~247 B/TX en bloque)");
+                println!("  • mldsa  : ML-DSA-87 puro (FIPS 204)");
             }
         }
     }
@@ -45,32 +50,29 @@ impl WalletCmd {
             return;
         }
 
-        let password = match password_opt {
+        let password = zeroize::Zeroizing::new(match password_opt {
             Some(p) => p,
             None => Self::prompt_password("Ingresa la contraseña para proteger tu billetera: "),
-        };
+        });
 
         if password.trim().len() < 4 {
             println!("Error: La contraseña debe tener al menos 4 caracteres.");
             return;
         }
 
-        let scheme = match scheme_str.to_lowercase().as_str() {
-            "falcon" => PqcScheme::Falcon1024,
-            "mldsa" => PqcScheme::MlDsa87,
-            _ => PqcScheme::Hybrid,
-        };
+        let scheme = Self::parse_scheme(scheme_str);
 
         println!("\n>> Generando identidad matemática post-cuántica determinista...");
         let mut rng = OsRng;
         let mnemonic = MnemonicPhrase::generate(&mut rng);
-        let (keystore, _unlocked) = match KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng) {
-            Ok(res) => res,
-            Err(e) => {
-                println!("Error al crear billetera: {}", e);
-                return;
-            }
-        };
+        let (keystore, _unlocked) = match scheme {
+            PqcScheme::Xmss => KeystoreFile::restore_xmss_from_mnemonic(&mnemonic, "", &password, 0, &mut rng),
+            _ => KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng),
+        }
+        .unwrap_or_else(|e| {
+            println!("Error al crear billetera: {}", e);
+            std::process::exit(1);
+        });
 
         if let Err(e) = WalletStore::save(path, &keystore) {
             println!("Error al guardar la billetera en disco: {}", e);
@@ -85,7 +87,8 @@ impl WalletCmd {
         println!("  • Cifrado Local:          Argon2id (64 MiB RAM, 3 iter) + BLAKE3-XOF Keyed MAC");
         println!("--------------------------------------------------------------------------------");
         println!("FRASE SEMILLA DE RECUPERACIÓN (33 PALABRAS — ANÓTALA EN PAPEL):");
-        println!("  {}", mnemonic.as_phrase());
+        let phrase = zeroize::Zeroizing::new(mnemonic.as_phrase());
+        println!("  {}", &*phrase);
         println!("--------------------------------------------------------------------------------");
         println!("IMPORTANTE:");
         println!("Con estas 33 palabras puedes restaurar tu dirección y claves en cualquier equipo");
@@ -102,7 +105,7 @@ impl WalletCmd {
             return;
         }
 
-        let phrase_input = Self::prompt_password("Ingresa las 33 palabras de recuperación separadas por espacios: ");
+        let phrase_input = zeroize::Zeroizing::new(Self::prompt_password("Ingresa las 33 palabras de recuperación separadas por espacios: "));
         let mnemonic = match MnemonicPhrase::from_phrase(&phrase_input) {
             Ok(m) => m,
             Err(e) => {
@@ -111,29 +114,55 @@ impl WalletCmd {
             }
         };
 
-        let password = match password_opt {
+        let password = zeroize::Zeroizing::new(match password_opt {
             Some(p) => p,
             None => Self::prompt_password("Ingresa la nueva contraseña local para cifrar la billetera: "),
-        };
+        });
 
         if password.trim().len() < 4 {
             println!("Error: La contraseña debe tener al menos 4 caracteres.");
             return;
         }
 
-        let scheme = match scheme_str.to_lowercase().as_str() {
-            "falcon" => PqcScheme::Falcon1024,
-            "mldsa" => PqcScheme::MlDsa87,
-            _ => PqcScheme::Hybrid,
-        };
+        let scheme = Self::parse_scheme(scheme_str);
 
         let mut rng = OsRng;
-        let (keystore, _unlocked) = match KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng) {
-            Ok(res) => res,
-            Err(e) => {
-                println!("Error al restaurar billetera: {}", e);
-                return;
+        // AUD7-B09: Soportar restauración explícita de XMSS solicitando el índice inicial seguro (anti-reutilización WOTS+).
+        let (keystore, _unlocked) = match scheme {
+            PqcScheme::Xmss => {
+                print!("Ingresa el índice XMSS inicial seguro (mayor al último usado, ej. 0 si es nueva): ");
+                let _ = io::stdout().flush();
+                let mut idx_str = String::new();
+                let _ = io::stdin().read_line(&mut idx_str);
+                let start_index: u32 = match idx_str.trim().parse() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        println!("Error: Índice XMSS inicial inválido (debe ser un entero u32).");
+                        return;
+                    }
+                };
+                match KeystoreFile::restore_xmss_from_mnemonic(
+                    &mnemonic,
+                    "",
+                    &password,
+                    start_index,
+                    &mut rng,
+                ) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        println!("Error al restaurar billetera XMSS: {}", e);
+                        return;
+                    }
+                }
             }
+            _ => match KeystoreFile::create_from_mnemonic(scheme, &mnemonic, "", &password, &mut rng)
+            {
+                Ok(res) => res,
+                Err(e) => {
+                    println!("Error al restaurar billetera: {}", e);
+                    return;
+                }
+            },
         };
 
         if let Err(e) = WalletStore::save(path, &keystore) {
@@ -168,10 +197,10 @@ impl WalletCmd {
         println!("--------------------------------------------------------------------------------");
 
         // Si se provee contraseña o se solicita, verificar integridad del descifrado
-        let password = match password_opt {
+        let password = zeroize::Zeroizing::new(match password_opt {
             Some(p) => p,
             None => Self::prompt_password("Ingresa tu contraseña para verificar la clave privada: "),
-        };
+        });
 
         match keystore.unlock(&password) {
             Ok(_) => {
@@ -197,20 +226,20 @@ impl WalletCmd {
             }
         };
 
-        let password = match password_opt {
+        let password = zeroize::Zeroizing::new(match password_opt {
             Some(p) => p,
             None => Self::prompt_password("Ingresa tu contraseña para autorizar la exportación: "),
-        };
+        });
 
         match keystore.unlock(&password) {
             Ok(unlocked) => {
-                let sk_hex = hex_encode(unlocked.secret_key_bytes());
+                let sk_hex = zeroize::Zeroizing::new(hex_encode(unlocked.secret_key_bytes()));
                 println!("ADVERTENCIA EXTREMA: NUNCA compartas esta clave privada con nadie.");
                 println!("Cualquiera con esta clave puede transferir y gastar todos tus fondos.");
                 println!("--------------------------------------------------------------------------------");
                 println!("  • Dirección Pública: {}", unlocked.address());
                 println!("  • Clave Privada Hex ({} bytes):", unlocked.secret_key_bytes().len());
-                println!("{}", sk_hex);
+                println!("{}", *sk_hex);
             }
             Err(_) => {
                 println!("Error: Contraseña incorrecta. Operación de exportación cancelada.");
@@ -219,11 +248,22 @@ impl WalletCmd {
         println!("--------------------------------------------------------------------------------");
     }
 
+    fn parse_scheme(scheme_str: &str) -> PqcScheme {
+        match scheme_str.trim().to_lowercase().as_str() {
+            "falcon" | "falcon1024" | "falcon-1024" => PqcScheme::Falcon1024,
+            "xmss" | "leansig" | "poseidon2-xmss" => PqcScheme::Xmss,
+            "mldsa" | "mldsa87" | "ml-dsa-87" => PqcScheme::MlDsa87,
+            _ => PqcScheme::Hybrid,
+        }
+    }
+
     fn prompt_password(prompt: &str) -> String {
         print!("{}", prompt);
         let _ = io::stdout().flush();
-        let mut input = String::new();
+        let mut input = zeroize::Zeroizing::new(String::new());
         let _ = io::stdin().read_line(&mut input);
+        let trimmed_len = input.trim_end_matches(&['\r', '\n'][..]).len();
+        input.truncate(trimmed_len);
         input.trim().to_string()
     }
 }

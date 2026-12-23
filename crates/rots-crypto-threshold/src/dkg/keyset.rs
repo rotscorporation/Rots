@@ -93,7 +93,8 @@ impl ThresholdKeySet {
                 ThresholdError::Serialization(format!("Error ML-KEM-1024 keygen: {e:?}"))
             })?;
             let ek_bytes = ek.into_bytes().to_vec();
-            let dk_bytes = dk.into_bytes().to_vec();
+            let dk_arr = zeroize::Zeroizing::new(dk.into_bytes());
+            let dk_bytes = dk_arr.to_vec();
 
             pqc_encaps_keys.push((i, ek_bytes));
             private_shares.push(PrivateShare::new(i, dk_bytes));

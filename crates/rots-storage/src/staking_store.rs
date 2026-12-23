@@ -36,6 +36,12 @@ impl StakingStore {
     }
 
     pub fn save(&self, pool: &StakingPool) -> Result<(), StorageError> {
+        let buf = Self::encode_bytes(pool);
+        AtomicFile::write_with_checksum(self.snapshot_path(), &buf)
+    }
+
+    /// Serializa el estado completo de `StakingPool` a bytes canónicos V3 (usado en disco y State Sync, CRIT-03).
+    pub fn encode_bytes(pool: &StakingPool) -> Vec<u8> {
         let mut buf = Vec::new();
         buf.extend_from_slice(&STAKING_SNAPSHOT_MAGIC_V3.to_le_bytes());
         buf.extend_from_slice(&pool.current_epoch().as_u64().to_le_bytes());
@@ -94,7 +100,7 @@ impl StakingStore {
             buf.extend_from_slice(&u.release_block.to_le_bytes());
         }
 
-        AtomicFile::write_with_checksum(self.snapshot_path(), &buf)
+        buf
     }
 
     pub fn load(&self) -> Result<Option<StakingPool>, StorageError> {
@@ -103,6 +109,11 @@ impl StakingStore {
             return Ok(None);
         }
         let raw = AtomicFile::read_with_checksum(path)?;
+        Self::decode_bytes(&raw).map(Some)
+    }
+
+    /// Deserializa `StakingPool` desde bytes canónicos V1/V2/V3 validando longitud exacta (CRIT-03).
+    pub fn decode_bytes(raw: &[u8]) -> Result<StakingPool, StorageError> {
         if raw.len() < 4 + 8 + 8 + 16 + 4 {
             return Err(StorageError::SerializationError("staking.snapshot truncado".into()));
         }
@@ -230,6 +241,7 @@ impl StakingStore {
         }
         let extra_v2_cand_bytes = (if is_v2 { 16 + 2 + 16 } else { 0 }) + (if is_v3 { 16 } else { 0 });
         let mut candidates = Vec::with_capacity(cand_len.min(1024));
+        let mut seen_validators = std::collections::HashSet::with_capacity(cand_len.min(1024));
         for _ in 0..cand_len {
             let head_end = offset
                 .checked_add(64 + 4)
@@ -240,6 +252,11 @@ impl StakingStore {
             let validator_id = Hash512::try_from_slice(&raw[offset..offset + 64])
                 .map_err(|e| StorageError::SerializationError(e.to_string()))?;
             offset += 64;
+            if !seen_validators.insert(validator_id) {
+                return Err(StorageError::SerializationError(
+                    "Candidato duplicado en StakingStore".into(),
+                ));
+            }
             let pk_len = u32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap()) as usize;
             offset += 4;
             let body_end = offset
@@ -248,13 +265,19 @@ impl StakingStore {
                 .ok_or_else(|| {
                     StorageError::SerializationError("Desbordamiento en datos candidato".into())
                 })?;
-            if pk_len > MAX_PK_LEN || raw.len() < body_end {
+            if pk_len == 0 || pk_len > MAX_PK_LEN || raw.len() < body_end {
                 return Err(StorageError::SerializationError(
                     "Datos de candidato inválidos o truncados".into(),
                 ));
             }
             let public_key = raw[offset..offset + pk_len].to_vec();
             offset += pk_len;
+            // AUD7-B05: Verificar vínculo criptográfico `hash512(public_key) == validator_id`.
+            if rots_crypto_hash::hash512(&public_key) != validator_id {
+                return Err(StorageError::SerializationError(
+                    "validator_id inconsistente con hash512(public_key) en StakingStore".into(),
+                ));
+            }
             let bonded_amount = Amount::from_atomic(u128::from_le_bytes(
                 raw[offset..offset + 16].try_into().unwrap(),
             ));
@@ -265,6 +288,11 @@ impl StakingStore {
                     raw[offset..offset + 16].try_into().unwrap(),
                 ));
                 offset += 16;
+                if g > bonded_amount {
+                    return Err(StorageError::SerializationError(
+                        "genesis_non_withdrawable_stake excede bonded_amount en StakingStore".into(),
+                    ));
+                }
                 g
             } else {
                 Amount::ZERO
@@ -277,6 +305,11 @@ impl StakingStore {
                 offset += 16;
                 let comm = u16::from_le_bytes(raw[offset..offset + 2].try_into().unwrap());
                 offset += 2;
+                if comm > 10_000 {
+                    return Err(StorageError::SerializationError(
+                        "commission_bps excede 10000 en StakingStore".into(),
+                    ));
+                }
                 let rew = Amount::from_atomic(u128::from_le_bytes(
                     raw[offset..offset + 16].try_into().unwrap(),
                 ));
@@ -348,6 +381,10 @@ impl StakingStore {
                 ));
             }
             delegations.reserve(del_len.min(1024));
+            let mut seen_delegations: std::collections::HashSet<(Hash512, Hash512)> =
+                std::collections::HashSet::with_capacity(del_len.min(1024));
+            let mut delegated_sum_by_val: std::collections::HashMap<Hash512, u128> =
+                std::collections::HashMap::new();
             for _ in 0..del_len {
                 let end = offset.checked_add(64 + 64 + 16 + 16).ok_or_else(|| {
                     StorageError::SerializationError("Desbordamiento entrada delegación".into())
@@ -371,12 +408,40 @@ impl StakingStore {
                     raw[offset..offset + 16].try_into().unwrap(),
                 ));
                 offset += 16;
+                if !seen_validators.contains(&validator_id) {
+                    return Err(StorageError::SerializationError(
+                        "Delegación referencia validator_id inexistente en staking.snapshot".into(),
+                    ));
+                }
+                if !seen_delegations.insert((delegator, validator_id)) {
+                    return Err(StorageError::SerializationError(
+                        "Delegación duplicada (delegator, validator_id) en staking.snapshot".into(),
+                    ));
+                }
+                let sum = delegated_sum_by_val.entry(validator_id).or_insert(0);
+                *sum = sum.checked_add(amount.as_allianz()).ok_or_else(|| {
+                    StorageError::SerializationError(
+                        "Overflow sumando delegaciones en staking.snapshot".into(),
+                    )
+                })?;
                 delegations.push(DelegationEntry {
                     delegator,
                     validator_id,
                     amount,
                     pending_rewards,
                 });
+            }
+            for cand in &candidates {
+                let actual = delegated_sum_by_val
+                    .get(&cand.validator_id)
+                    .copied()
+                    .unwrap_or(0);
+                if actual != cand.delegated_amount.as_allianz() {
+                    return Err(StorageError::SerializationError(
+                        "Discrepancia entre suma de delegaciones y delegated_amount del validador en staking.snapshot"
+                            .into(),
+                    ));
+                }
             }
 
             let unb_hdr_end = offset.checked_add(4).ok_or_else(|| {
@@ -432,7 +497,7 @@ impl StakingStore {
             ));
         }
 
-        Ok(Some(StakingPool::from_full_state_v3(
+        Ok(StakingPool::from_full_state_v3(
             candidates,
             delegations,
             unbonding_delegations,
@@ -442,6 +507,6 @@ impl StakingStore {
             total_slashed,
             recyclable_slashed,
             total_rewards_distributed,
-        )))
+        ))
     }
 }

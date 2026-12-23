@@ -3,637 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:* https:; object-src 'none'; base-uri 'self'; form-action 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self'">
     <title>ROTS NETWORK — Explorer</title>
     <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400&family=Montserrat:wght@300;400&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg-deep: #000000;
-            --bg-card: #0e0e0e;
-            --bg-card-subtle: #080808;
-            --gold-accent: #d8b977;
-            --gold-subtle: rgba(216, 185, 119, 0.18);
-            --gold-hairline: rgba(216, 185, 119, 0.28);
-            --border-subtle: rgba(255, 255, 255, 0.07);
-            --text-main: #f2f2f2;
-            --text-secondary: #9a9a9a;
-            --text-dim: #555555;
-            --danger-color: #d65555;
-            --success-color: #55c477;
-        }
-
-        * {
-            box-sizing: border-box;
-            margin: 0;
-            padding: 0;
-            -webkit-font-smoothing: antialiased;
-            -moz-osx-font-smoothing: grayscale;
-            font-weight: 300;
-        }
-
-        body {
-            background-color: var(--bg-deep);
-            color: var(--text-main);
-            font-family: 'Montserrat', sans-serif;
-            font-size: 13.5px;
-            line-height: 1.6;
-            min-height: 100vh;
-            padding: 36px 44px;
-            position: relative;
-        }
-
-        .container {
-            max-width: 1320px;
-            margin: 0 auto;
-            position: relative;
-            z-index: 1;
-        }
-
-        /* Cabecera Minimalista Moderna */
-        header.app-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding-bottom: 24px;
-            border-bottom: 1px solid var(--border-subtle);
-            margin-bottom: 32px;
-            flex-wrap: wrap;
-            gap: 20px;
-        }
-
-        .brand-block {
-            display: flex;
-            align-items: center;
-            gap: 18px;
-        }
-
-        .brand-logo {
-            width: 48px;
-            height: 48px;
-            object-fit: cover;
-            border: 1px solid var(--gold-hairline);
-            background: var(--bg-card);
-            padding: 2px;
-        }
-
-        .brand-meta {
-            display: flex;
-            flex-direction: column;
-            gap: 3px;
-        }
-
-        .brand-title {
-            font-family: 'Montserrat', sans-serif;
-            font-size: 20px;
-            font-weight: 300;
-            letter-spacing: 0.16em;
-            color: #ffffff;
-            text-transform: uppercase;
-        }
-
-        .brand-subtitle {
-            font-size: 10px;
-            font-weight: 300;
-            letter-spacing: 0.18em;
-            text-transform: uppercase;
-            color: var(--gold-accent);
-        }
-
-        .controls-block {
-            display: flex;
-            align-items: center;
-            gap: 14px;
-            flex-wrap: wrap;
-        }
-
-        .rpc-wrapper {
-            display: flex;
-            align-items: center;
-            border: 1px solid var(--border-subtle);
-            background: var(--bg-card);
-            padding: 7px 12px;
-            transition: border-color 0.2s;
-        }
-
-        .rpc-wrapper:focus-within {
-            border-color: var(--gold-accent);
-        }
-
-        .rpc-prefix {
-            font-size: 10px;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            margin-right: 10px;
-            white-space: nowrap;
-        }
-
-        .rpc-field {
-            background: transparent;
-            border: none;
-            color: #ffffff;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 11.5px;
-            font-weight: 300;
-            outline: none;
-            width: 200px;
-        }
-
-        .node-pill {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            border: 1px solid var(--border-subtle);
-            background: var(--bg-card);
-            padding: 7px 14px;
-        }
-
-        .status-dot {
-            width: 6px;
-            height: 6px;
-            border-radius: 50%;
-            background-color: var(--danger-color);
-            transition: all 0.3s;
-        }
-
-        .status-dot.online {
-            background-color: var(--gold-accent);
-            box-shadow: 0 0 6px rgba(216, 185, 119, 0.5);
-        }
-
-        .status-label {
-            font-size: 10.5px;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-        }
-
-        /* Panel de Métricas Horizontales */
-        .metrics-strip {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-            gap: 12px;
-            margin-bottom: 32px;
-        }
-
-        .metric-card {
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            padding: 22px 24px;
-            position: relative;
-            transition: border-color 0.2s;
-        }
-
-        .metric-card:hover {
-            border-color: var(--gold-subtle);
-        }
-
-        .metric-name {
-            font-size: 10px;
-            letter-spacing: 0.16em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            margin-bottom: 10px;
-        }
-
-        .metric-data {
-            font-size: 26px;
-            font-weight: 300;
-            color: #ffffff;
-            letter-spacing: 0.02em;
-            line-height: 1.15;
-        }
-
-        .metric-data.accent {
-            color: var(--gold-accent);
-        }
-
-        .metric-sub {
-            font-size: 11px;
-            color: var(--text-dim);
-            margin-top: 8px;
-            letter-spacing: 0.02em;
-        }
-
-        /* Barra de Navegación */
-        nav.nav-bar {
-            display: flex;
-            gap: 6px;
-            border-bottom: 1px solid var(--border-subtle);
-            margin-bottom: 28px;
-            overflow-x: auto;
-        }
-
-        .nav-item {
-            background: transparent;
-            border: none;
-            font-family: 'Montserrat', sans-serif;
-            font-size: 11.5px;
-            font-weight: 300;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            padding: 12px 20px;
-            cursor: pointer;
-            position: relative;
-            transition: color 0.2s;
-            white-space: nowrap;
-            border-bottom: 2px solid transparent;
-            margin-bottom: -1px;
-        }
-
-        .nav-item:hover {
-            color: #ffffff;
-        }
-
-        .nav-item.active {
-            color: var(--gold-accent);
-            border-bottom: 2px solid var(--gold-accent);
-            background: transparent;
-        }
-
-        /* Contenedores de Vista */
-        .content-panel {
-            display: none;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            padding: 32px 36px;
-        }
-
-        .content-panel.active {
-            display: block;
-        }
-
-        .panel-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: baseline;
-            border-bottom: 1px solid var(--border-subtle);
-            padding-bottom: 16px;
-            margin-bottom: 24px;
-            flex-wrap: wrap;
-            gap: 12px;
-        }
-
-        .panel-title {
-            font-size: 16px;
-            font-weight: 300;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            color: #ffffff;
-        }
-
-        .panel-desc {
-            font-size: 11.5px;
-            color: var(--text-secondary);
-        }
-
-        .panel-text {
-            font-size: 13px;
-            color: var(--text-secondary);
-            max-width: 820px;
-            line-height: 1.7;
-            margin-bottom: 26px;
-        }
-
-        /* Formularios Modernos */
-        .field-group {
-            margin-bottom: 20px;
-            max-width: 680px;
-        }
-
-        .field-label {
-            display: block;
-            font-size: 10px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            margin-bottom: 8px;
-        }
-
-        .field-input {
-            width: 100%;
-            background: var(--bg-card-subtle);
-            border: 1px solid var(--border-subtle);
-            padding: 11px 14px;
-            color: #ffffff;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 12.5px;
-            font-weight: 300;
-            outline: none;
-            transition: border-color 0.2s;
-        }
-
-        .field-input:focus {
-            border-color: var(--gold-accent);
-        }
-
-        /* Botones Elegantes Minimalistas */
-        .btn-prime {
-            background: transparent;
-            color: var(--gold-accent);
-            font-family: 'Montserrat', sans-serif;
-            font-weight: 400;
-            font-size: 10.5px;
-            letter-spacing: 0.15em;
-            text-transform: uppercase;
-            padding: 12px 28px;
-            border: 1px solid var(--gold-accent);
-            cursor: pointer;
-            transition: all 0.2s ease;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 8px;
-        }
-
-        .btn-prime:hover {
-            background: var(--gold-accent);
-            color: #000000;
-        }
-
-        .btn-ghost {
-            background: transparent;
-            color: var(--text-secondary);
-            font-family: 'Montserrat', sans-serif;
-            font-weight: 300;
-            font-size: 10px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            padding: 9px 18px;
-            border: 1px solid var(--border-subtle);
-            cursor: pointer;
-            transition: all 0.2s ease;
-        }
-
-        .btn-ghost:hover {
-            border-color: var(--gold-accent);
-            color: #ffffff;
-        }
-
-        /* Tablas Limpias */
-        .data-table {
-            width: 100%;
-            border-collapse: collapse;
-            font-size: 12.5px;
-        }
-
-        .data-table th {
-            text-align: left;
-            padding: 12px 16px;
-            font-size: 9.5px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            border-bottom: 1px solid var(--border-subtle);
-            background: rgba(0, 0, 0, 0.3);
-        }
-
-        .data-table td {
-            padding: 14px 16px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.04);
-            color: var(--text-main);
-        }
-
-        .data-table tbody tr:hover td {
-            background: rgba(255, 255, 255, 0.02);
-        }
-
-        .chip-tag {
-            display: inline-flex;
-            align-items: center;
-            border: 1px solid var(--border-subtle);
-            padding: 2px 8px;
-            font-size: 9px;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            color: var(--text-secondary);
-            background: var(--bg-deep);
-        }
-
-        .chip-tag.active {
-            border-color: var(--gold-subtle);
-            color: var(--gold-accent);
-        }
-
-        .mono-code {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 11.5px;
-            font-weight: 300;
-            color: var(--text-main);
-        }
-
-        .terminal-box {
-            background: var(--bg-deep);
-            border: 1px solid var(--border-subtle);
-            padding: 16px 20px;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
-            font-weight: 300;
-            line-height: 1.6;
-            color: var(--gold-accent);
-            word-break: break-all;
-            margin-top: 12px;
-        }
-
-        /* Cuadrícula de Validadores */
-        .committee-cards {
-            display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-            gap: 14px;
-        }
-
-        .validator-item {
-            background: var(--bg-card-subtle);
-            border: 1px solid var(--border-subtle);
-            padding: 18px 20px;
-            transition: border-color 0.2s;
-        }
-
-        .validator-item:hover {
-            border-color: var(--gold-subtle);
-        }
-
-        .val-top {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 10px;
-            padding-bottom: 8px;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-        }
-
-        .val-id {
-            font-size: 11.5px;
-            letter-spacing: 0.1em;
-            color: #ffffff;
-        }
-
-        .val-desc {
-            font-size: 11px;
-            color: var(--text-secondary);
-            margin-bottom: 4px;
-        }
-
-        .val-algo {
-            font-size: 9.5px;
-            letter-spacing: 0.08em;
-            color: var(--gold-accent);
-        }
-
-        /* Pie de Página */
-        footer.app-footer {
-            margin-top: 48px;
-            padding-top: 20px;
-            border-top: 1px solid var(--border-subtle);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 14px;
-            font-size: 10.5px;
-            color: var(--text-dim);
-            letter-spacing: 0.06em;
-        }
-
-        footer .footer-brand {
-            color: var(--text-secondary);
-            text-transform: uppercase;
-            letter-spacing: 0.12em;
-        }
-
-        .github-link {
-            display: inline-flex;
-            align-items: center;
-            gap: 7px;
-            background: var(--bg-card);
-            border: 1px solid var(--border-subtle);
-            color: var(--text-secondary);
-            text-decoration: none;
-            padding: 7px 12px;
-            font-size: 11px;
-            letter-spacing: 0.1em;
-            text-transform: uppercase;
-            transition: all 0.2s ease;
-        }
-
-        .github-link:hover {
-            border-color: var(--gold-accent);
-            color: var(--gold-accent);
-        }
-
-        .footer-link {
-            color: var(--text-dim);
-            text-decoration: none;
-            transition: color 0.2s ease;
-        }
-
-        .footer-link:hover {
-            color: var(--gold-accent);
-        }
-
-        /* Modal Detallado de Bloque */
-        .modal-overlay {
-            position: fixed;
-            top: 0;
-            left: 0;
-            width: 100vw;
-            height: 100vh;
-            background: rgba(0, 0, 0, 0.85);
-            backdrop-filter: blur(10px);
-            z-index: 9999;
-            display: none;
-            align-items: center;
-            justify-content: center;
-            padding: 20px;
-        }
-
-        .modal-overlay.active {
-            display: flex;
-        }
-
-        .modal-box {
-            background: var(--bg-card);
-            border: 1px solid var(--gold-hairline);
-            max-width: 920px;
-            width: 100%;
-            max-height: 90vh;
-            overflow-y: auto;
-            padding: 32px 36px;
-            box-shadow: 0 25px 60px rgba(0, 0, 0, 0.9);
-            position: relative;
-        }
-
-        .modal-close-btn {
-            position: absolute;
-            top: 24px;
-            right: 28px;
-            background: transparent;
-            border: none;
-            color: var(--text-secondary);
-            font-size: 22px;
-            cursor: pointer;
-            transition: color 0.2s;
-            line-height: 1;
-        }
-
-        .modal-close-btn:hover {
-            color: var(--gold-accent);
-        }
-
-        .modal-title {
-            font-size: 18px;
-            font-weight: 300;
-            letter-spacing: 0.12em;
-            color: var(--gold-accent);
-            text-transform: uppercase;
-            margin-bottom: 6px;
-        }
-
-        .modal-subtitle {
-            font-size: 10.5px;
-            color: var(--text-secondary);
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            margin-bottom: 24px;
-            padding-bottom: 16px;
-            border-bottom: 1px solid var(--border-subtle);
-        }
-
-        .meta-field-row {
-            display: flex;
-            flex-direction: column;
-            gap: 4px;
-            margin-bottom: 14px;
-        }
-
-        .meta-field-label {
-            font-size: 9.5px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: var(--text-dim);
-        }
-
-        .meta-field-val {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 11.5px;
-            color: #ffffff;
-            word-break: break-all;
-            background: var(--bg-card-subtle);
-            padding: 8px 12px;
-            border: 1px solid rgba(255, 255, 255, 0.05);
-        }
-
-        .search-bar-wrap {
-            display: flex;
-            gap: 10px;
-            margin-bottom: 22px;
-            max-width: 800px;
-        }
-    </style>
+    <link rel="stylesheet" href="explorer.css">
 </head>
 <body>
 
@@ -642,7 +15,7 @@
     <!-- Cabecera -->
     <header class="app-header">
         <div class="brand-block">
-            <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS" class="brand-logo" onerror="this.style.display='none'">
+            <img src="rots_logo_with_bg_complex_texture.png" alt="ROTS" class="brand-logo">
             <div class="brand-meta">
                 <h1 class="brand-title">ROTS NETWORK</h1>
                 <span class="brand-subtitle">Explorer & Network Monitor</span>
@@ -650,9 +23,9 @@
         </div>
 
         <div class="controls-block">
-            <div class="lang-switch" style="display:flex; border:1px solid var(--border-subtle); overflow:hidden;">
-                <button id="btnLangEs" onclick="applyLanguage('es')" style="background:var(--gold-subtle); color:var(--gold-accent); border:none; padding:6px 10px; font-size:10px; letter-spacing:0.1em; cursor:pointer; font-family:inherit;">ES</button>
-                <button id="btnLangEn" onclick="applyLanguage('en')" style="background:transparent; color:var(--text-secondary); border:none; padding:6px 10px; font-size:10px; letter-spacing:0.1em; cursor:pointer; font-family:inherit;">EN</button>
+            <div class="rots-u-001">
+                <button class="rots-u-002" id="btnLangEs" data-action="applyLanguage" data-arg="es">ES</button>
+                <button class="rots-u-003" id="btnLangEn" data-action="applyLanguage" data-arg="en">EN</button>
             </div>
 
             <a href="paper.html" class="github-link" id="headerPaperLink" title="Whitepaper Técnico">
@@ -668,7 +41,7 @@
 
             <div class="rpc-wrapper">
                 <span class="rpc-prefix">RPC</span>
-                <input type="text" id="rpcEndpointInput" class="rpc-field" value="http://127.0.0.1:8545" onchange="updateRpcUrl(this.value)" spellcheck="false">
+                <input type="text" id="rpcEndpointInput" class="rpc-field" value="http://127.0.0.1:8545" spellcheck="false">
             </div>
 
             <div class="node-pill">
@@ -686,10 +59,10 @@
             <div class="metric-sub">Finalidad BFT Inmutable</div>
         </div>
 
-        <div class="metric-card" onclick="document.querySelectorAll('.nav-item')[4].click()" style="cursor: pointer;" title="Haga clic para ver el gráfico de la curva de emisión y progreso">
-            <div class="metric-name" style="display: flex; justify-content: space-between;">
+        <div class="metric-card rots-u-004" data-action="openMonetaryNav" title="Haga clic para ver el gráfico de la curva de emisión y progreso">
+            <div class="metric-name rots-u-005">
                 <span>Suministro Canónico</span>
-                <span style="color: var(--gold-accent); font-size: 10px; letter-spacing: 0.08em;">VER CURVA ↗</span>
+                <span class="rots-u-006">VER CURVA ↗</span>
             </div>
             <div class="metric-data accent" id="statSupply">— ROTS</div>
             <div class="metric-sub">Límite: 100M ROTS · Ver trayectoria</div>
@@ -716,12 +89,12 @@
 
     <!-- Barra de Navegación -->
     <nav class="nav-bar">
-        <button class="nav-item active" onclick="activateView('explorer', this)" data-i18n="nav_explorer">Explorador de Cadena</button>
-        <button class="nav-item" onclick="activateView('committee', this)" data-i18n="nav_committee">Comité BFT & Seguridad</button>
-        <button class="nav-item" onclick="activateView('balance', this)" data-i18n="nav_balance">Consultar Saldo</button>
-        <button class="nav-item" onclick="activateView('transfer', this)" data-i18n="nav_wallet">Billetera Web & Transferencia</button>
-        <button class="nav-item" onclick="activateView('monetary', this)" data-i18n="nav_monetary">Política Monetaria</button>
-        <button class="nav-item" onclick="activateView('paper', this)" data-i18n="nav_paper">Whitepaper & Specs</button>
+        <button class="nav-item active" data-action="activateView" data-arg="explorer" data-i18n="nav_explorer">Explorador de Cadena</button>
+        <button class="nav-item" data-action="activateView" data-arg="committee" data-i18n="nav_committee">Comité BFT & Seguridad</button>
+        <button class="nav-item" data-action="activateView" data-arg="balance" data-i18n="nav_balance">Consultar Saldo</button>
+        <button class="nav-item" data-action="activateView" data-arg="transfer" data-i18n="nav_wallet">Billetera Web & Transferencia</button>
+        <button class="nav-item" data-action="activateView" data-arg="monetary" data-i18n="nav_monetary">Política Monetaria</button>
+        <button class="nav-item" data-action="activateView" data-arg="paper" data-i18n="nav_paper">Whitepaper & Specs</button>
     </nav>
 
     <!-- Vista 1: Explorador de Cadena (Pantalla Principal Limpia) -->
@@ -732,22 +105,22 @@
         </div>
 
         <div class="search-bar-wrap">
-            <input type="text" id="universalSearchInput" class="field-input" placeholder="Buscar por Altura (#), Hash de Bloque o Dirección Hash512..." onkeydown="if(event.key==='Enter') handleUniversalSearch()" spellcheck="false">
-            <button class="btn-prime" onclick="handleUniversalSearch()">Buscar</button>
+            <input type="text" id="universalSearchInput" class="field-input" placeholder="Buscar por Altura (#), Hash de Bloque o Dirección Hash512..." spellcheck="false">
+            <button class="btn-prime" data-action="handleUniversalSearch">Buscar</button>
         </div>
 
         <table class="data-table">
             <thead>
                 <tr>
-                    <th style="width: 110px;">Altura</th>
+                    <th class="rots-u-007">Altura</th>
                     <th>Hash BLAKE3-512</th>
-                    <th style="width: 120px;">Ronda BFT</th>
-                    <th style="width: 100px;">Carga</th>
-                    <th style="width: 160px;">Certificación</th>
+                    <th class="rots-u-008">Ronda BFT</th>
+                    <th class="rots-u-009">Carga</th>
+                    <th class="rots-u-010">Certificación</th>
                 </tr>
             </thead>
             <tbody id="blocksTableBody">
-                <tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 40px;">Sincronizando con el nodo RPC local...</td></tr>
+                <tr><td class="rots-u-011" colspan="5">Sincronizando con el nodo RPC local...</td></tr>
             </tbody>
         </table>
     </main>
@@ -769,7 +142,7 @@
         </div>
 
         <!-- Descubrimiento Cloudflare -->
-        <div style="margin-top: 40px; border-top: 1px solid var(--border-subtle); padding-top: 28px;">
+        <div class="rots-u-012">
             <div class="panel-header">
                 <h2 class="panel-title">Directorio de Descubrimiento P2P</h2>
                 <span class="panel-desc">Cloudflare Seed para sincronización automática</span>
@@ -780,8 +153,8 @@
                 Publica tu dirección Tor (.onion) o IP para integrarte a la red.
             </p>
 
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px; margin-bottom: 24px;">
-                <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 14px;">
+            <div class="rots-u-013">
+                <div class="rots-u-014">
                     Alistar Nodo Validador
                 </div>
                 <div class="field-group">
@@ -789,21 +162,25 @@
                     <input type="text" id="regOnionInput" class="field-input" placeholder="rotsval2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion:9001" spellcheck="false">
                 </div>
                 <div class="field-group">
-                    <label class="field-label">ID de Validador o Clave Pública (Hash512)</label>
-                    <input type="text" id="regKeyInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
+                    <label class="field-label">Clave Pública PQC Canónica (Opcional — 3586 a 8772 hex, Falcon-1024 / ML-DSA-87)</label>
+                    <input type="text" id="regKeyInput" class="field-input" placeholder="(Opcional) Clave pública PQC completa en hexadecimal..." spellcheck="false">
                 </div>
-                <button class="btn-prime" onclick="registerValidatorNode()">Alistar Nodo en Directorio</button>
-                <div id="regFeedback" style="display: none; margin-top: 12px; font-size: 11.5px; padding: 10px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
+                <div class="field-group">
+                    <label class="field-label" for="reg-auth-token">Token de Registro Autorizado (Requerido solo si incluyes Clave Pública PQC)</label>
+                    <input type="password" id="reg-auth-token" class="field-input" placeholder="(Opcional) Token Bearer autorizado para registrar clave pública..." autocomplete="off" spellcheck="false">
+                </div>
+                <button class="btn-prime" data-action="registerValidatorNode">Alistar Nodo en Directorio</button>
+                <div class="rots-u-015" id="regFeedback"></div>
             </div>
 
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
-                    <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase;">
+            <div class="rots-u-016">
+                <div class="rots-u-017">
+                    <div class="rots-u-018">
                         Nodos Registrados (<span id="totalPeersCount">0</span>)
                     </div>
-                    <button class="btn-ghost" onclick="copyDiscoveryDirective()">Copiar Directiva para rots.conf</button>
+                    <button class="btn-ghost" data-action="copyDiscoveryDirective">Copiar Directiva para rots.conf</button>
                 </div>
-                <div style="overflow-x: auto;">
+                <div class="rots-u-019">
                     <table class="data-table">
                         <thead>
                             <tr>
@@ -814,7 +191,7 @@
                             </tr>
                         </thead>
                         <tbody id="registeredPeersTableBody">
-                            <tr><td colspan="4" style="text-align: center; color: var(--text-dim); padding: 20px;">Cargando directorio de pares...</td></tr>
+                            <tr><td class="rots-u-020" colspan="4">Cargando directorio de pares...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -838,11 +215,11 @@
             <input type="text" id="checkAddressInput" class="field-input" placeholder="77523c8170eae865858f8698c06eca09464c0d052f202c1cc3096e36f0fe8be4..." spellcheck="false">
         </div>
 
-        <button class="btn-prime" onclick="queryBalance()">Auditar Saldo</button>
+        <button class="btn-prime" data-action="queryBalance">Auditar Saldo</button>
 
-        <div id="balanceDisplayCard" style="display: none; margin-top: 26px; border: 1px solid var(--border-subtle); background: var(--bg-deep); padding: 22px 26px;">
-            <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-secondary);">Saldo Total Confirmado</div>
-            <div id="balanceAmountText" style="font-size: 28px; font-weight: 300; color: #ffffff; margin-top: 6px;">0.00 ROTS</div>
+        <div class="rots-u-021" id="balanceDisplayCard">
+            <div class="rots-u-022">Saldo Total Confirmado</div>
+            <div class="rots-u-023" id="balanceAmountText">0.00 ROTS</div>
         </div>
     </section>
 
@@ -858,37 +235,37 @@
         </p>
 
         <!-- Pestañas de modo de Billetera -->
-        <div style="display: flex; gap: 12px; margin-bottom: 24px; flex-wrap: wrap;">
-            <button id="btnTabUnlockWallet" class="btn-prime" onclick="switchWalletTab('unlock')">Desbloquear Billetera</button>
-            <button id="btnTabCreateWallet" class="btn-ghost" onclick="switchWalletTab('create')">Crear Nueva Billetera</button>
+        <div class="rots-u-024">
+            <button id="btnTabUnlockWallet" class="btn-prime" data-action="switchWalletTab" data-arg="unlock">Desbloquear Billetera</button>
+            <button id="btnTabCreateWallet" class="btn-ghost" data-action="switchWalletTab" data-arg="create">Crear Nueva Billetera</button>
         </div>
 
         <!-- Estado de Billetera Desbloqueada (cuando se inicia sesión) -->
-        <div id="walletActiveCard" style="display: none; background: rgba(212, 175, 55, 0.06); border: 1px solid var(--gold-accent); padding: 22px; margin-bottom: 28px;">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <span style="display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #00ff88; box-shadow: 0 0 8px #00ff88;"></span>
-                    <span style="font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; color: #00ff88; font-weight: 500;">Billetera Desbloqueada & Activa</span>
+        <div class="rots-u-025" id="walletActiveCard">
+            <div class="rots-u-026">
+                <div class="rots-u-027">
+                    <span class="rots-u-028"></span>
+                    <span class="rots-u-029">Billetera Desbloqueada & Activa</span>
                 </div>
-                <button class="btn-ghost" onclick="lockWallet()" style="font-size: 11px; padding: 6px 12px;">Bloquear / Cerrar Sesión</button>
+                <button class="btn-ghost rots-u-030" data-action="lockWallet">Bloquear / Cerrar Sesión</button>
             </div>
-            <div style="font-size: 11px; color: var(--text-secondary); margin-bottom: 4px;">Dirección de tu Billetera (Hash512):</div>
-            <div style="display: flex; align-items: center; gap: 10px; background: var(--bg-deep); padding: 10px 14px; border: 1px solid var(--border-subtle); margin-bottom: 14px;">
-                <code id="activeWalletAddress" style="font-size: 12px; color: #ffffff; word-break: break-all; flex: 1;"></code>
-                <button class="btn-ghost" onclick="copyActiveAddress()" style="font-size: 10px; padding: 4px 8px;">Copiar</button>
+            <div class="rots-u-031">Dirección de tu Billetera (Hash512):</div>
+            <div class="rots-u-032">
+                <code class="rots-u-033" id="activeWalletAddress"></code>
+                <button class="btn-ghost rots-u-034" data-action="copyActiveAddress">Copiar</button>
             </div>
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+            <div class="rots-u-035">
                 <div>
-                    <div style="font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-secondary);">Saldo Disponible</div>
-                    <div id="activeWalletBalance" style="font-size: 24px; font-weight: 300; color: #ffffff;">0.00 ROTS</div>
+                    <div class="rots-u-036">Saldo Disponible</div>
+                    <div class="rots-u-037" id="activeWalletBalance">0.00 ROTS</div>
                 </div>
-                <button class="btn-ghost" onclick="refreshActiveWalletBalance()" style="font-size: 11px;">Actualizar Saldo</button>
+                <button class="btn-ghost rots-u-038" data-action="refreshActiveWalletBalance">Actualizar Saldo</button>
             </div>
         </div>
 
         <!-- Modo 1: Desbloquear Billetera Existente -->
-        <div id="walletUnlockBox" style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 28px;">
-            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+        <div class="rots-u-039" id="walletUnlockBox">
+            <div class="rots-u-040">
                 Acceso a Billetera Existente
             </div>
             <div class="field-group">
@@ -901,18 +278,18 @@
             </div>
             <div class="field-group">
                 <label class="field-label">Clave Encriptada (Keystore Cifrado / Texto Base64)</label>
-                <textarea id="unlockKeystoreInput" class="field-input" style="height: 70px; resize: vertical; font-family: monospace; font-size: 11px;" placeholder="Pega aquí la cadena cifrada de tu billetera..."></textarea>
+                <textarea id="unlockKeystoreInput" class="field-input rots-u-041" placeholder="Pega aquí la cadena cifrada de tu billetera..."></textarea>
             </div>
-            <button class="btn-prime" onclick="unlockWallet()">Desbloquear Billetera</button>
-            <div id="unlockFeedback" style="display: none; margin-top: 14px; font-size: 12px; padding: 12px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
+            <button class="btn-prime" data-action="unlockWallet">Desbloquear Billetera</button>
+            <div class="rots-u-042" id="unlockFeedback"></div>
         </div>
 
         <!-- Modo 2: Crear Nueva Billetera -->
-        <div id="walletCreateBox" style="display: none; background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 28px;">
-            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+        <div class="rots-u-043" id="walletCreateBox">
+            <div class="rots-u-040">
                 Generar Nueva Billetera Post-Cuántica
             </div>
-            <p style="font-size: 12.5px; color: var(--text-secondary); margin-bottom: 16px;">
+            <p class="rots-u-044">
                 Se generará un par de claves con criptografía poscuántica. Tu clave privada será cifrada con AES-GCM-256 usando tu contraseña.
             </p>
             <div class="field-group">
@@ -923,32 +300,32 @@
                 <label class="field-label">Confirmar Contraseña</label>
                 <input type="password" id="createPasswordConfirmInput" class="field-input" placeholder="Repite la contraseña">
             </div>
-            <button class="btn-prime" onclick="createNewWebWallet()">Generar Billetera</button>
+            <button class="btn-prime" data-action="createNewWebWallet">Generar Billetera</button>
 
-            <div id="newWalletResultArea" style="display: none; margin-top: 20px; border-top: 1px solid var(--border-subtle); padding-top: 18px;">
-                <div style="font-size: 11px; color: #00ff88; letter-spacing: 0.1em; text-transform: uppercase; margin-bottom: 12px;">¡Billetera Creada Exitosamente!</div>
-                <div style="margin-bottom: 14px;">
+            <div class="rots-u-045" id="newWalletResultArea">
+                <div class="rots-u-046">¡Billetera Creada Exitosamente!</div>
+                <div class="rots-u-047">
                     <label class="field-label">Dirección Pública (Hash512):</label>
-                    <div style="display: flex; gap: 8px;">
+                    <div class="rots-u-048">
                         <input type="text" id="newWalletAddressDisplay" class="field-input" readonly spellcheck="false">
-                        <button class="btn-ghost" onclick="copyNewAddress()">Copiar</button>
+                        <button class="btn-ghost" data-action="copyNewAddress">Copiar</button>
                     </div>
                 </div>
-                <div style="margin-bottom: 14px;">
+                <div class="rots-u-047">
                     <label class="field-label">Clave Encriptada (Guarda esto de forma segura):</label>
-                    <textarea id="newWalletKeystoreDisplay" class="field-input" readonly style="height: 70px; resize: none; font-family: monospace; font-size: 11px;"></textarea>
+                    <textarea id="newWalletKeystoreDisplay" class="field-input rots-u-049" readonly></textarea>
                 </div>
-                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                    <button class="btn-ghost" onclick="copyNewKeystore()">Copiar Clave Encriptada</button>
-                    <button class="btn-ghost" onclick="downloadWalletBackup()">Descargar Respaldo (.json)</button>
-                    <button class="btn-prime" onclick="useNewWalletNow()">Usar Esta Billetera Ahora</button>
+                <div class="rots-u-050">
+                    <button class="btn-ghost" data-action="copyNewKeystore">Copiar Clave Encriptada</button>
+                    <button class="btn-ghost" data-action="downloadWalletBackup">Descargar Respaldo (.json)</button>
+                    <button class="btn-prime" data-action="useNewWalletNow">Usar Esta Billetera Ahora</button>
                 </div>
             </div>
         </div>
 
         <!-- Formulario de Transferencia Directa -->
-        <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px;">
-            <div style="font-size: 11px; color: var(--gold-accent); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 16px;">
+        <div class="rots-u-051">
+            <div class="rots-u-040">
                 Enviar Transferencia a la Red
             </div>
 
@@ -962,9 +339,9 @@
                 <input type="number" id="transferAmountInput" class="field-input" placeholder="0.00000000" step="0.00000001">
             </div>
 
-            <button class="btn-prime" onclick="sendDirectWebTransaction()">Firmar y Enviar Transferencia</button>
+            <button class="btn-prime" data-action="sendDirectWebTransaction">Firmar y Enviar Transferencia</button>
 
-            <div id="txSendingFeedback" style="display: none; margin-top: 18px; font-size: 12px; padding: 14px; border-left: 2px solid var(--gold-accent); background: var(--bg-deep);"></div>
+            <div class="rots-u-052" id="txSendingFeedback"></div>
         </div>
     </section>
 
@@ -976,98 +353,98 @@
         </div>
 
         <!-- Muestra Gráfica Interactiva de la Curva de Emisión y Posición Actual -->
-        <div class="monetary-chart-card" style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 24px; margin-bottom: 24px; position: relative;">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; flex-wrap: wrap; gap: 14px;">
+        <div class="rots-u-053">
+            <div class="rots-u-054">
                 <div>
-                    <div style="font-size: 11px; color: var(--gold-accent); text-transform: uppercase; letter-spacing: 0.15em; margin-bottom: 4px;">Trayectoria Canónica de Emisión (2026 – 2050)</div>
-                    <div style="font-size: 16px; color: #ffffff; font-weight: 300;">Curva de Expansión Suave y Posición Actual en Tiempo Real</div>
+                    <div class="rots-u-055">Trayectoria Canónica de Emisión (2026 – 2050)</div>
+                    <div class="rots-u-056">Curva de Expansión Suave y Posición Actual en Tiempo Real</div>
                 </div>
-                <div style="display: flex; gap: 16px; align-items: center; font-family: 'JetBrains Mono', monospace; font-size: 11.5px;">
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="display: inline-block; width: 10px; height: 10px; background: var(--gold-accent); border-radius: 50%;"></span>
-                        <span style="color: var(--text-secondary);">Curva Teórica S(t)</span>
+                <div class="rots-u-057">
+                    <div class="rots-u-058">
+                        <span class="rots-u-059"></span>
+                        <span class="rots-u-060">Curva Teórica S(t)</span>
                     </div>
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                        <span style="display: inline-block; width: 10px; height: 10px; background: #00e5ff; border-radius: 50%; box-shadow: 0 0 8px #00e5ff;"></span>
-                        <span style="color: #00e5ff; font-weight: 400;">Punto Actual de la Cadena</span>
+                    <div class="rots-u-058">
+                        <span class="rots-u-061"></span>
+                        <span class="rots-u-062">Punto Actual de la Cadena</span>
                     </div>
                 </div>
             </div>
 
             <!-- Contenedor del Gráfico Canvas -->
-            <div style="position: relative; width: 100%; height: 320px; background: #060606; border: 1px solid rgba(255,255,255,0.04); margin-bottom: 16px; border-radius: 2px;">
-                <canvas id="monetaryCurveCanvas" style="width: 100%; height: 100%; display: block;"></canvas>
-                <div id="curveTooltip" style="display: none; position: absolute; pointer-events: none; background: rgba(14, 14, 14, 0.95); border: 1px solid var(--gold-hairline); padding: 8px 12px; font-family: 'JetBrains Mono', monospace; font-size: 11px; color: #fff; z-index: 10; border-radius: 2px; box-shadow: 0 4px 16px rgba(0,0,0,0.8);"></div>
+            <div class="rots-u-063">
+                <canvas class="rots-u-064" id="monetaryCurveCanvas"></canvas>
+                <div class="rots-u-065" id="curveTooltip"></div>
             </div>
 
             <!-- Métricas Dinámicas "Por Dónde Vamos" -->
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; border-top: 1px solid var(--border-subtle); padding-top: 18px;">
-                <div style="border-left: 2px solid #00e5ff; padding-left: 12px;">
-                    <div style="color: #00e5ff; font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Progreso de la Emisión</div>
-                    <div id="curveProgressPct" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">0.0001%</div>
-                    <div id="curveProgressRatio" style="color: var(--text-dim); font-size: 10.5px;">— / 100.000.000 ROTS</div>
+            <div class="rots-u-066">
+                <div class="rots-u-067">
+                    <div class="rots-u-068">Progreso de la Emisión</div>
+                    <div class="rots-u-069" id="curveProgressPct">0.0001%</div>
+                    <div class="rots-u-070" id="curveProgressRatio">— / 100.000.000 ROTS</div>
                 </div>
-                <div style="border-left: 2px solid var(--gold-accent); padding-left: 12px;">
-                    <div style="color: var(--gold-accent); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Recompensa Actual / Bloque</div>
-                    <div id="curveCurrentReward" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">~1.06 ROTS</div>
-                    <div style="color: var(--text-dim); font-size: 10.5px;">Cadencia 4.0s (21.600 blq/día)</div>
+                <div class="rots-u-071">
+                    <div class="rots-u-072">Recompensa Actual / Bloque</div>
+                    <div class="rots-u-069" id="curveCurrentReward">~1.06 ROTS</div>
+                    <div class="rots-u-070">Cadencia 4.0s (21.600 blq/día)</div>
                 </div>
-                <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
-                    <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Tiempo Transcurrido</div>
-                    <div id="curveCurrentTime" style="font-family: 'JetBrains Mono', monospace; font-size: 16px; color: #fff; margin: 2px 0;">Día 1 de 8.700</div>
-                    <div id="curveCurrentYear" style="color: var(--text-dim); font-size: 10.5px;">Año 2026 (Fase Inicial)</div>
+                <div class="rots-u-073">
+                    <div class="rots-u-074">Tiempo Transcurrido</div>
+                    <div class="rots-u-069" id="curveCurrentTime">Día 1 de 8.700</div>
+                    <div class="rots-u-070" id="curveCurrentYear">Año 2026 (Fase Inicial)</div>
                 </div>
-                <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
-                    <div style="color: var(--text-secondary); font-size: 10px; text-transform: uppercase; letter-spacing: 0.1em;">Próximo Hito Clave</div>
-                    <div id="curveNextMilestone" style="font-family: 'JetBrains Mono', monospace; font-size: 14px; color: #fff; margin: 2px 0;">Punto Medio (86.6%)</div>
-                    <div style="color: var(--text-dim); font-size: 10.5px;">Mes 145 / Bloque 93.960.000</div>
+                <div class="rots-u-073">
+                    <div class="rots-u-074">Próximo Hito Clave</div>
+                    <div class="rots-u-075" id="curveNextMilestone">Punto Medio (86.6%)</div>
+                    <div class="rots-u-070">Mes 145 / Bloque 93.960.000</div>
                 </div>
             </div>
         </div>
 
-        <div class="panel-text" style="max-width: 860px;">
-            <div style="border-left: 2px solid var(--gold-accent); padding-left: 18px; margin-bottom: 24px;">
-                <div style="font-size: 12px; color: var(--gold-accent); margin-bottom: 4px; text-transform: uppercase; letter-spacing: 0.1em;">Ecuación de Emisión Suave</div>
-                <div style="font-family: 'JetBrains Mono', monospace; font-size: 12.5px; color: #ffffff;">S(t) = S_max · √(1 - (1 - t / T)²)</div>
+        <div class="panel-text rots-u-076">
+            <div class="rots-u-077">
+                <div class="rots-u-078">Ecuación de Emisión Suave</div>
+                <div class="rots-u-079">S(t) = S_max · √(1 - (1 - t / T)²)</div>
             </div>
 
-            <p style="margin-bottom: 12px;">
+            <p class="rots-u-080">
                 • <strong>Cero Preminado & Cero Asignación Privada:</strong> La totalidad de las 100.000.000 unidades es emitida exclusivamente a través de la producción de bloques válidos por parte de validadores que aportan seguridad matemática.
             </p>
-            <p style="margin-bottom: 12px;">
+            <p class="rots-u-080">
                 • <strong>Cadencia Temporal Canónica:</strong> Bloques fijados cada 4.0 segundos. En 290 meses de emisión programada se generarán exactamente 187.920.000 bloques.
             </p>
-            <p style="margin-bottom: 12px;">
+            <p class="rots-u-080">
                 • <strong>Piscina de Reciclaje Automática:</strong> Cualquier penalización (slashing) aplicada por conducta bizantina se reintegra a la curva de recompensa futura, asegurando que el suministro final sea constante.
             </p>
-            <p style="margin-bottom: 24px;">
+            <p class="rots-u-081">
                 • <strong>Resistencia PQC Universal:</strong> Cada unidad de valor está protegida contra computación cuántica desde el génesis mediante esquemas cristalográficos de retículos basados en estándares NIST FIPS 204 y FIPS 206.
             </p>
 
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 22px;">
-                <div style="font-size: 11px; color: var(--gold-accent); margin-bottom: 14px; letter-spacing: 0.12em; text-transform: uppercase;">
+            <div class="rots-u-016">
+                <div class="rots-u-082">
                     Jerarquía Canónica de Denominaciones (18 Decimales)
                 </div>
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px;">
-                    <div style="border-left: 2px solid var(--gold-accent); padding-left: 12px;">
-                        <div style="color: var(--gold-accent); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">ROTS (Token Macro)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 ROTS</div>
-                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>18</sup> Allianz = 1.000.000 Sudaka</div>
+                <div class="rots-u-083">
+                    <div class="rots-u-071">
+                        <div class="rots-u-084">ROTS (Token Macro)</div>
+                        <div class="rots-u-085">1 ROTS</div>
+                        <div class="rots-u-070">10<sup>18</sup> Allianz = 1.000.000 Sudaka</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
-                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Sudaka (Mili-Unidad)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Sudaka</div>
-                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>12</sup> Allianz = 1.000.000 Kelly</div>
+                    <div class="rots-u-073">
+                        <div class="rots-u-086">Sudaka (Mili-Unidad)</div>
+                        <div class="rots-u-085">1 Sudaka</div>
+                        <div class="rots-u-070">10<sup>12</sup> Allianz = 1.000.000 Kelly</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
-                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Kelly (Micro-Unidad)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Kelly</div>
-                        <div style="color: var(--text-dim); font-size: 10.5px;">10<sup>6</sup> Allianz = 1.000.000 Allianz</div>
+                    <div class="rots-u-073">
+                        <div class="rots-u-086">Kelly (Micro-Unidad)</div>
+                        <div class="rots-u-085">1 Kelly</div>
+                        <div class="rots-u-070">10<sup>6</sup> Allianz = 1.000.000 Allianz</div>
                     </div>
-                    <div style="border-left: 2px solid var(--border-subtle); padding-left: 12px;">
-                        <div style="color: var(--text-secondary); font-size: 10px; letter-spacing: 0.1em; text-transform: uppercase;">Allianz (Unidad Base)</div>
-                        <div style="color: #ffffff; font-family: 'JetBrains Mono', monospace; font-size: 13px; margin: 2px 0;">1 Allianz</div>
-                        <div style="color: var(--text-dim); font-size: 10.5px;">Unidad atómica indivisible (10<sup>-18</sup> ROTS)</div>
+                    <div class="rots-u-073">
+                        <div class="rots-u-086">Allianz (Unidad Base)</div>
+                        <div class="rots-u-085">1 Allianz</div>
+                        <div class="rots-u-070">Unidad atómica indivisible (10<sup>-18</sup> ROTS)</div>
                     </div>
                 </div>
             </div>
@@ -1078,42 +455,44 @@
     <section id="view-paper" class="content-panel">
         <div class="panel-header">
             <h2 class="panel-title" data-i18n="p_paper_title">Whitepaper Técnico & Especificaciones</h2>
-            <a href="paper.html" class="btn-prime" style="text-decoration:none;" data-i18n="btn_open_paper">Abrir Paper Completo (PDF / Impresión) ↗</a>
+            <a href="paper.html" class="btn-prime rots-u-087" data-i18n="btn_open_paper">Abrir Paper Completo (PDF / Impresión) ↗</a>
         </div>
 
-        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 24px;">
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
-                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_1_t">1. Cero Curvas Elípticas</div>
-                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_1_d">100% libre de ECDSA, Ed25519, BLS y Ristretto255. Seguridad basada exclusivamente en retículos NIST Nivel 5 (ML-DSA-87, Falcon-1024, ML-KEM-1024) y hashes BLAKE3-512.</p>
+        <div class="rots-u-088">
+            <div class="rots-u-089">
+                <div class="rots-u-090" data-i18n="spec_1_t">1. Cero Curvas Elípticas</div>
+                <p class="rots-u-091" data-i18n="spec_1_d">100% libre de ECDSA, Ed25519, BLS y Ristretto255. Seguridad basada exclusivamente en retículos NIST Nivel 5 (ML-DSA-87, Falcon-1024, ML-KEM-1024) y hashes BLAKE3-512.</p>
             </div>
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
-                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_2_t">2. Privacidad STARK / FRI</div>
-                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_2_d">Pruebas de rango de 128 bits (hasta 100M ROTS con 18 decimales) y conservación de balance sobre campo Goldilocks (p = 2^64 - 2^32 + 1) con verificación Merkle en cada consulta FRI.</p>
+            <div class="rots-u-089">
+                <div class="rots-u-090" data-i18n="spec_2_t">2. Privacidad STARK / FRI</div>
+                <p class="rots-u-091" data-i18n="spec_2_d">Pruebas de rango de 128 bits (hasta 100M ROTS con 18 decimales) y conservación de balance sobre campo Goldilocks (p = 2^64 - 2^32 + 1) con verificación Merkle en cada consulta FRI.</p>
             </div>
-            <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px;">
-                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 8px;" data-i18n="spec_3_t">3. Consenso BFT & Anti-MEV</div>
-                <p style="font-size: 12.5px; color: var(--text-secondary);" data-i18n="spec_3_d">2-Chain HotStuff BFT (4s/bloque), View-Change con TimeoutCertificate, agregación STARK para comités grandes y mempool cifrada con Shamir Fp + ML-KEM-1024.</p>
-            </div>
-        </div>
-
-        <div style="background: var(--bg-card-subtle); border: 1px solid var(--gold-accent); padding: 20px; margin-bottom: 20px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;">
-            <div style="max-width: 680px;">
-                <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 6px;" data-i18n="dl_title">Descargar Nodo P2P Soberano (Sin Servidor Central)</div>
-                <p style="font-size: 12.5px; color: var(--text-secondary); margin: 0;" data-i18n="dl_desc">La red ROTS opera por P2P puro (PEX + Tor .onion + peers.db) sin depender de servidores centrales. Descarga el binario compilado en Rust para Windows x64 y la configuración inicial.</p>
-            </div>
-            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-                <a href="downloads/rots-node.exe" download class="btn-prime" style="text-decoration:none;" data-i18n="dl_btn_win">Descargar rots-node.exe (Win64) ↓</a>
-                <a href="downloads/rots.conf" download class="btn-ghost" style="text-decoration:none;">rots.conf ↓</a>
+            <div class="rots-u-089">
+                <div class="rots-u-090" data-i18n="spec_3_t">3. Consenso BFT & Anti-MEV</div>
+                <p class="rots-u-091" data-i18n="spec_3_d">2-Chain HotStuff BFT (4s/bloque), View-Change con TimeoutCertificate, agregación STARK para comités grandes y mempool cifrada con Shamir Fp + ML-KEM-1024.</p>
             </div>
         </div>
 
-        <div style="background: var(--bg-card-subtle); border: 1px solid var(--border-subtle); padding: 20px; margin-bottom: 20px;">
-            <div style="color: var(--gold-accent); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; margin-bottom: 12px;" data-i18n="cli_title">Guía Rápida de Nodo & Billetera Soberana (CLI)</div>
-            <pre style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #e2e2e2; overflow-x: auto; line-height: 1.7;"># Crear billetera con frase semilla de 33 palabras (esquemas: mldsa | falcon | hybrid)
-rots-node wallet create ./mi_billetera.rots falcon "TuPassword2026!"
+        <div class="rots-u-092">
+            <div class="rots-u-093">
+                <div class="rots-u-094" data-i18n="dl_title">Descargar Nodo P2P Soberano (Sin Servidor Central)</div>
+                <p class="rots-u-095" data-i18n="dl_desc">La red ROTS opera por P2P puro (PEX + Tor .onion + peers.db) sin depender de servidores centrales. Descarga el binario compilado en Rust para Windows x64 y la configuración inicial.</p>
+            </div>
+            <div class="rots-u-050">
+                <a href="downloads/rots-node.exe" download class="btn-prime rots-u-087" data-i18n="dl_btn_win">Descargar rots-node.exe (Win64) ↓</a>
+                <a href="downloads/rots.conf" download class="btn-ghost rots-u-087">rots.conf ↓</a>
+                <a href="downloads/SHA256SUMS.txt" download class="btn-ghost rots-u-087">SHA256SUMS.txt ↓</a>
+            </div>
+        </div>
+
+        <div class="rots-u-096">
+            <div class="rots-u-097" data-i18n="cli_title">Guía Rápida de Nodo & Billetera Soberana (CLI)</div>
+            <pre class="rots-u-098"># Crear billetera con frase semilla de 33 palabras (esquemas: mldsa | falcon | hybrid)
+# (Omitir contraseña en CLI o usar variable de entorno para no exponerla en historial)
+rots-node wallet create ./mi_billetera.rots falcon
 
 # Restaurar billetera desde frase semilla de 33 palabras
-rots-node wallet restore ./recuperada.rots falcon "TuPassword2026!"
+rots-node wallet restore ./recuperada.rots falcon
 
 # Iniciar nodo validador P2P (con soporte Tor .onion y State Sync)
 rots-node start ./rots.conf</pre>
@@ -1128,10 +507,10 @@ rots-node start ./rots.conf</pre>
                 </tr>
             </thead>
             <tbody>
-                <tr><td>Firmas / Signatures</td><td class="mono">ML-DSA-87 (FIPS 204) + Falcon-1024 (FIPS 206)</td><td style="color:var(--success-color);">NIST Nivel 5</td></tr>
-                <tr><td>Transporte P2P & Stealth</td><td class="mono">ML-KEM-1024 (FIPS 203) + BLAKE3-XOF AEAD</td><td style="color:var(--success-color);">IND-CCA2 PQC</td></tr>
-                <tr><td>Mempool Anti-MEV</td><td class="mono">Shamir F_(2^255-19) + BLAKE3-512 + ML-KEM-1024</td><td style="color:var(--success-color);">Zero-ECC / PQC</td></tr>
-                <tr><td>Zero-Knowledge & QC</td><td class="mono">STARK / FRI (Goldilocks 64-bit) + Merkle BLAKE3-512</td><td style="color:var(--success-color);">Post-Quantum Hash</td></tr>
+                <tr><td>Firmas / Signatures</td><td class="mono-code">ML-DSA-87 (FIPS 204) + Falcon-1024 (FIPS 206)</td><td class="rots-u-099">NIST Nivel 5</td></tr>
+                <tr><td>Transporte P2P & Stealth</td><td class="mono-code">ML-KEM-1024 (FIPS 203) + BLAKE3-XOF AEAD</td><td class="rots-u-099">IND-CCA2 PQC</td></tr>
+                <tr><td>Mempool Anti-MEV</td><td class="mono-code">Shamir F_(2^255-19) + BLAKE3-512 + ML-KEM-1024</td><td class="rots-u-099">Zero-ECC / PQC</td></tr>
+                <tr><td>Zero-Knowledge & QC</td><td class="mono-code">STARK / FRI (Goldilocks 64-bit) + Merkle BLAKE3-512</td><td class="rots-u-099">Post-Quantum Hash</td></tr>
             </tbody>
         </table>
     </section>
@@ -1141,7 +520,7 @@ rots-node start ./rots.conf</pre>
         <div>
             <span class="footer-brand">ROTS Network</span>
         </div>
-        <div style="display: flex; gap: 20px; align-items: center;">
+        <div class="rots-u-100">
             <a href="https://github.com/rotscorporation/Rots" target="_blank" rel="noopener noreferrer" class="footer-link">
                 GitHub ↗
             </a>
@@ -1150,1395 +529,19 @@ rots-node start ./rots.conf</pre>
     </footer>
 
     <!-- Modal de Detalle Criptográfico de Bloque -->
-    <div id="blockModal" class="modal-overlay" onclick="if(event.target===this) closeBlockModal()">
+    <div id="blockModal" class="modal-overlay">
         <div class="modal-box">
-            <button class="modal-close-btn" onclick="closeBlockModal()">&times;</button>
+            <button class="modal-close-btn" data-action="closeBlockModal">&times;</button>
             <div id="modalBlockTitle" class="modal-title">Cargando Bloque...</div>
             <div id="modalBlockSubtitle" class="modal-subtitle">Consenso HotStuff BFT · ML-DSA-87 + Falcon-1024</div>
             <div id="modalBlockBody">
-                <p style="color: var(--text-secondary);">Consultando información criptográfica al nodo RPC...</p>
+                <p class="rots-u-060">Consultando información criptográfica al nodo RPC...</p>
             </div>
         </div>
     </div>
 
 </div>
 
-<script>
-    let RPC_URL = localStorage.getItem("rots_rpc_url") || "http://127.0.0.1:8545";
-    document.getElementById("rpcEndpointInput").value = RPC_URL;
-
-    function updateRpcUrl(val) {
-        RPC_URL = val.trim();
-        localStorage.setItem("rots_rpc_url", RPC_URL);
-        fetchNetworkState();
-    }
-
-    async function rpcQuery(method, params = []) {
-        try {
-            const ctrl = new AbortController();
-            const tid = setTimeout(() => ctrl.abort(), 4000);
-            const response = await fetch(RPC_URL, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    jsonrpc: "2.0",
-                    method: method,
-                    params: params,
-                    id: 1
-                }),
-                signal: ctrl.signal
-            });
-            clearTimeout(tid);
-            const data = await response.json();
-            return data.result;
-        } catch (err) {
-            return null;
-        }
-    }
-
-    function escapeHtml(value) {
-        return String(value ?? "")
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#39;");
-    }
-
-    function parseRotsToAllianzBigInt(amountStr) {
-        const clean = String(amountStr || "").trim();
-        if (!/^\d+(?:\.\d{1,18})?$/.test(clean)) {
-            return null;
-        }
-        const [wholePart, fracPart = ""] = clean.split(".");
-        const paddedFrac = fracPart.padEnd(18, "0");
-        const val = BigInt(wholePart) * 1000000000000000000n + BigInt(paddedFrac);
-        return val > 0n ? val : null;
-    }
-
-    function computeCanonicalSupply(height) {
-        const TOTAL_DAYS = 8700;
-        const BLOCKS_PER_DAY = 21600;
-        const MAX_SUPPLY = 100000000;
-        const totalBlocks = 187920000;
-
-        const h = Number(height);
-        if (h <= 0) return "0.00";
-        if (h >= totalBlocks) return "100,000,000.00";
-
-        function S(day) {
-            if (day <= 0) return 0;
-            if (day >= TOTAL_DAYS) return MAX_SUPPLY;
-            const ratio = day / TOTAL_DAYS;
-            return MAX_SUPPLY * Math.sqrt(1 - Math.pow(1 - ratio, 2));
-        }
-
-        const day = Math.floor((h - 1) / BLOCKS_PER_DAY) + 1;
-        if (day > TOTAL_DAYS) return "100,000,000.00";
-
-        const sPrevDay = S(day - 1);
-        const sCurrDay = S(day);
-        const dayEmission = sCurrDay - sPrevDay;
-        const rewardPerBlock = dayEmission / BLOCKS_PER_DAY;
-        const blocksToday = h - ((day - 1) * BLOCKS_PER_DAY);
-
-        const currentSupply = sPrevDay + (blocksToday * rewardPerBlock);
-        const clamped = Math.min(currentSupply, MAX_SUPPLY);
-
-        return clamped.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-
-    async function fetchNetworkState() {
-        const height = await rpcQuery("rots_blockNumber");
-        const netInfo = await rpcQuery("rots_getNetworkInfo");
-
-        const dot = document.getElementById("statusDot");
-        const statusMsg = document.getElementById("statusMessage");
-
-        if (height !== null) {
-            latestKnownHeight = height;
-            dot.className = "status-dot online";
-            statusMsg.innerText = `Activo · #${height}`;
-            statusMsg.style.color = "var(--gold-accent)";
-            document.getElementById("statHeight").innerText = `#${height}`;
-            document.getElementById("statSupply").innerText = `${computeCanonicalSupply(height)} ROTS`;
-
-            if (document.getElementById("view-monetary") && document.getElementById("view-monetary").classList.contains("active")) {
-                renderMonetaryCurve();
-            }
-
-            if (netInfo) {
-                try {
-                    const parsed = typeof netInfo === "string" ? JSON.parse(netInfo) : netInfo;
-                    document.getElementById("statMempool").innerText = `${parsed.mempool_size || 0} Tx`;
-                    const vCount = parsed.committee_size || 1;
-                    document.getElementById("statValidators").innerText = `${vCount} ${vCount === 1 ? 'Nodo' : 'Nodos'}`;
-                    const qThreshold = Math.floor((vCount * 2) / 3) + 1;
-                    const subEl = document.getElementById("statValidatorsSub");
-                    if (subEl) subEl.innerText = `Quórum BFT: ${qThreshold} de ${vCount} votos`;
-                    updateCommitteeGridCount(vCount);
-                } catch(e) {}
-            }
-
-            const rawBlocks = await rpcQuery("rots_getLatestBlocks", ["8"]);
-            if (rawBlocks) {
-                try {
-                    const list = typeof rawBlocks === "string" ? JSON.parse(rawBlocks) : rawBlocks;
-                    drawBlocksTable(list);
-                } catch(e) {}
-            }
-        } else {
-            // Si el nodo local no responde, consultar el Gateway de Cloudflare (/api/network)
-            try {
-                const netRes = await fetch("/api/network").catch(() => null);
-                if (netRes && netRes.ok) {
-                    const netData = await netRes.json();
-                    dot.className = "status-dot online";
-                    dot.style.background = "#00d2ff";
-                    dot.style.boxShadow = "0 0 8px #00d2ff";
-                    statusMsg.innerText = `Red Global · #${netData.block_height || 1}`;
-                    statusMsg.style.color = "#00d2ff";
-                    const hNow = netData.block_height || 1;
-                    latestKnownHeight = hNow;
-                    document.getElementById("statHeight").innerText = `#${hNow}`;
-                    document.getElementById("statSupply").innerText = `${computeCanonicalSupply(hNow)} ROTS`;
-                    if (document.getElementById("view-monetary") && document.getElementById("view-monetary").classList.contains("active")) {
-                        renderMonetaryCurve();
-                    }
-                    document.getElementById("statMempool").innerText = `${netData.mempool_size || 0} Tx`;
-                    const vCount = netData.active_validators || 1;
-                    document.getElementById("statValidators").innerText = `${vCount} ${vCount === 1 ? 'Nodo' : 'Nodos'}`;
-                    const subEl = document.getElementById("statValidatorsSub");
-                    if (subEl) subEl.innerText = `Quórum BFT: ${Math.floor((vCount * 2) / 3) + 1} de ${vCount} votos`;
-                    return;
-                }
-            } catch (_) {}
-
-            dot.className = "status-dot";
-            dot.style.background = "";
-            dot.style.boxShadow = "";
-            statusMsg.innerText = "Desconectado";
-            statusMsg.style.color = "var(--text-dim)";
-        }
-    }
-
-    function drawBlocksTable(blocks) {
-        const tbody = document.getElementById("blocksTableBody");
-        if (!blocks || blocks.length === 0) return;
-
-        tbody.innerHTML = "";
-        blocks.forEach(b => {
-            const tr = document.createElement("tr");
-            const height = b.header?.height || b.height || 0;
-            const hash = String(b.block_hash || b.hash || b.header?.parent_hash || "");
-            const shortHash = hash.length > 24 ? hash.substring(0, 14) + "..." + hash.substring(hash.length - 14) : hash;
-            tr.style.cursor = "pointer";
-            tr.title = "Haz clic para ver los detalles criptográficos de este bloque";
-            tr.onclick = () => openBlockModal(height);
-            tr.innerHTML = `
-                <td style="color: var(--gold-accent); font-weight: 400;">#${escapeHtml(height)}</td>
-                <td><span class="mono-code" title="${escapeHtml(hash)}">${escapeHtml(shortHash)}</span></td>
-                <td style="color: var(--text-secondary); font-size: 11.5px;">Vista ${escapeHtml(b.header?.view || b.view || 0)}</td>
-                <td style="color: var(--text-main);">${escapeHtml(b.transactions ? b.transactions.length : (b.tx_count || 1))} Tx</td>
-                <td><span class="chip-tag active">Certificado BFT</span></td>
-            `;
-            tbody.appendChild(tr);
-        });
-    }
-
-    async function openBlockModal(heightOrHash) {
-        const modal = document.getElementById("blockModal");
-        const title = document.getElementById("modalBlockTitle");
-        const subtitle = document.getElementById("modalBlockSubtitle");
-        const body = document.getElementById("modalBlockBody");
-
-        modal.classList.add("active");
-        title.innerText = `Cargando Bloque ${heightOrHash}...`;
-        body.innerHTML = `<p style="color: var(--gold-accent);">Consultando estado y transacciones al nodo RPC...</p>`;
-
-        let blockData = null;
-        if (typeof heightOrHash === "number" || (!isNaN(heightOrHash) && String(heightOrHash).length < 20)) {
-            blockData = await rpcQuery("rots_getBlockByNumber", [String(heightOrHash), "true"]);
-        } else {
-            blockData = await rpcQuery("rots_getBlockByHash", [String(heightOrHash), "true"]);
-        }
-
-        if (!blockData) {
-            title.innerText = `Bloque ${heightOrHash}`;
-            body.innerHTML = `<p style="color: var(--danger-color);">No se encontró el bloque solicitado en el nodo RPC.</p>`;
-            return;
-        }
-
-        const b = typeof blockData === "string" ? JSON.parse(blockData) : blockData;
-        const bHeight = b.height ?? b.header?.height ?? 0;
-        const bView = b.view ?? b.header?.view ?? 0;
-        const bHash = b.block_hash || b.hash || "No disponible";
-        const pHash = b.parent_hash || b.header?.parent_hash || "Génesis (0x0)";
-        const prop = b.proposer || b.header?.proposer || "Comité Canónico";
-        const txRoot = b.tx_merkle_root || b.header?.tx_merkle_root || "Merkle Tree 512";
-        const stateRoot = b.state_root || b.header?.state_root || "UTXO Set 512";
-        const ts = b.timestamp || b.header?.timestamp || 0;
-        const tsFormatted = ts > 0 ? new Date(ts * 1000).toLocaleString() : "Octubre 2026";
-        const txs = b.transactions || [];
-
-        title.innerText = `Bloque #${bHeight}`;
-        subtitle.innerText = `Vista ${bView} · Consenso 2-Chain HotStuff BFT · Sellado Definitivo`;
-
-        let txsHtml = "";
-        if (txs.length > 0) {
-            txsHtml = `<div style="margin-top: 18px; border-top: 1px solid var(--border-subtle); padding-top: 14px;">
-                <div style="font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--gold-accent); margin-bottom: 10px;">
-                    Transacciones en Bloque (${txs.length})
-                </div>`;
-            txs.forEach((tx, idx) => {
-                const txId = typeof tx === "string" ? tx : (tx.tx_id || `Tx #${idx + 1}`);
-                const isCb = tx.is_coinbase ? `<span class="chip-tag active" style="margin-left: 8px;">Coinbase (Minado)</span>` : `<span class="chip-tag" style="margin-left: 8px;">Transferencia PQC</span>`;
-                txsHtml += `
-                    <div style="background: var(--bg-card-subtle); border: 1px solid rgba(255,255,255,0.04); padding: 10px 14px; margin-bottom: 8px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                            <span style="font-size: 11px; color: #ffffff;">#${idx + 1} ${isCb}</span>
-                        </div>
-                        <div class="mono-code" style="font-size: 11px; word-break: break-all;">${escapeHtml(txId)}</div>
-                    </div>
-                `;
-            });
-            txsHtml += `</div>`;
-        }
-
-        body.innerHTML = `
-            <div class="meta-field-row">
-                <span class="meta-field-label">Hash Criptográfico (BLAKE3-512)</span>
-                <span class="meta-field-val">${escapeHtml(bHash)}</span>
-            </div>
-            <div class="meta-field-row">
-                <span class="meta-field-label">Hash Bloque Padre</span>
-                <span class="meta-field-val">${escapeHtml(pHash)}</span>
-            </div>
-            <div class="meta-field-row">
-                <span class="meta-field-label">Proponente del Bloque</span>
-                <span class="meta-field-val">${escapeHtml(prop)}</span>
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                <div class="meta-field-row">
-                    <span class="meta-field-label">Merkle Root (CVE-2012-2459 Immune)</span>
-                    <span class="meta-field-val">${escapeHtml(txRoot)}</span>
-                </div>
-                <div class="meta-field-row">
-                    <span class="meta-field-label">State Root UTXO</span>
-                    <span class="meta-field-val">${escapeHtml(stateRoot)}</span>
-                </div>
-            </div>
-            <div class="meta-field-row">
-                <span class="meta-field-label">Marca de Tiempo</span>
-                <span class="meta-field-val">${escapeHtml(tsFormatted)} (${escapeHtml(ts)})</span>
-            </div>
-            ${txsHtml}
-        `;
-    }
-
-    function closeBlockModal() {
-        const modal = document.getElementById("blockModal");
-        if (modal) modal.classList.remove("active");
-    }
-
-    async function handleUniversalSearch() {
-        const query = document.getElementById("universalSearchInput").value.trim();
-        if (!query) return;
-
-        // Si es un número, buscar directamente por altura
-        if (!isNaN(query) && query.length < 15) {
-            openBlockModal(Number(query));
-            return;
-        }
-
-        // Si tiene 128 caracteres hexadecimales, buscar por block hash o dirección de billetera
-        if (query.length === 128 || query.length === 130) {
-            const block = await rpcQuery("rots_getBlockByHash", [query, "true"]);
-            if (block) {
-                openBlockModal(query);
-                return;
-            }
-
-            // Probar como dirección de billetera
-            const bal = await rpcQuery("rots_getBalance", [query]);
-            if (bal) {
-                activateView('balance', document.querySelectorAll('.nav-item')[2]);
-                document.getElementById("checkAddressInput").value = query;
-                queryBalance();
-                return;
-            }
-        }
-
-        alert("No se encontró ningún bloque ni dirección correspondiente al criterio de búsqueda.");
-    }
-
-    window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") closeBlockModal();
-    });
-
-    let currentActiveValidatorsCount = 1;
-
-    function updateCommitteeGridCount(count) {
-        if (count && count !== currentActiveValidatorsCount) {
-            currentActiveValidatorsCount = count;
-            populateCommitteeGrid();
-        }
-    }
-
-    function populateCommitteeGrid() {
-        const grid = document.getElementById("committeeGrid");
-        if (!grid) return;
-        grid.innerHTML = "";
-        const total = currentActiveValidatorsCount || 1;
-        for (let i = 1; i <= total; i++) {
-            const card = document.createElement("div");
-            card.className = "validator-item";
-            card.innerHTML = `
-                <div class="val-top">
-                    <span class="val-id">Validador #${i}</span>
-                    <span class="chip-tag active">En Consenso</span>
-                </div>
-                <div class="val-desc">HotStuff BFT Dual-Chain</div>
-                <div class="val-algo">ML-DSA-87 + Falcon-1024</div>
-            `;
-            grid.appendChild(card);
-        }
-    }
-
-    async function queryBalance() {
-        const addr = document.getElementById("checkAddressInput").value.trim();
-        if (!addr) {
-            alert("Por favor ingresa una dirección Hash512 válida.");
-            return;
-        }
-
-        const res = await rpcQuery("rots_getBalance", [addr]);
-        const card = document.getElementById("balanceDisplayCard");
-        const text = document.getElementById("balanceAmountText");
-
-        if (res !== null) {
-            try {
-                const parsed = typeof res === "string" ? JSON.parse(res) : res;
-                text.innerText = `${parsed.formatted || parsed.atomic || 0} ROTS`;
-            } catch(e) {
-                text.innerText = `${res} ROTS`;
-            }
-            card.style.display = "block";
-        } else {
-            alert("No fue posible establecer conexión con el nodo RPC.");
-        }
-    }
-
-    // ==============================================================================
-    // BILLETERA WEB & TRANSFERENCIAS DIRECTAS
-    // ==============================================================================
-
-    // Bóveda encapsulada en closure privado: jamás expone `secretKeyHex` ni contraseñas en `window`.
-    const _walletVault = (() => {
-        let _active = null;
-        let _pendingBackup = null;
-        return {
-            setActive(data) {
-                _active = {
-                    address: String(data.address),
-                    publicKeyHex: String(data.publicKeyHex),
-                    secretKeyHex: String(data.secretKeyHex),
-                    scheme: String(data.scheme || "ML-DSA-87")
-                };
-            },
-            isUnlocked() {
-                return Boolean(_active && _active.secretKeyHex);
-            },
-            getAddress() {
-                return _active ? _active.address : null;
-            },
-            async signTx(params) {
-                if (!_active || !_active.secretKeyHex) {
-                    throw new Error("La billetera está bloqueada.");
-                }
-                return await wasmSignTransaction({
-                    secret_key: _active.secretKeyHex,
-                    public_key: _active.publicKeyHex,
-                    scheme: _active.scheme || "mldsa87",
-                    recipient: params.recipient,
-                    amount_allianz: params.amount_allianz,
-                    fee_allianz: params.fee_allianz,
-                    utxos: params.utxos
-                });
-            },
-            setPendingBackup(address, keystore) {
-                _pendingBackup = { address: String(address), keystore: String(keystore) };
-            },
-            getPendingBackup() {
-                return _pendingBackup ? { address: _pendingBackup.address, keystore: _pendingBackup.keystore } : null;
-            },
-            clearPendingBackup() {
-                if (_pendingBackup) {
-                    _pendingBackup.address = "";
-                    _pendingBackup.keystore = "";
-                }
-                _pendingBackup = null;
-            },
-            clearAll() {
-                if (_active) {
-                    _active.secretKeyHex = "";
-                    _active.publicKeyHex = "";
-                    _active.address = "";
-                }
-                _active = null;
-                this.clearPendingBackup();
-            }
-        };
-    })();
-
-    window.addEventListener("beforeunload", () => {
-        _walletVault.clearAll();
-    });
-
-    function switchWalletTab(tab) {
-        const btnUnlock = document.getElementById("btnTabUnlockWallet");
-        const btnCreate = document.getElementById("btnTabCreateWallet");
-        const boxUnlock = document.getElementById("walletUnlockBox");
-        const boxCreate = document.getElementById("walletCreateBox");
-
-        if (tab === 'unlock') {
-            btnUnlock.className = "btn-prime";
-            btnCreate.className = "btn-ghost";
-            boxUnlock.style.display = "block";
-            boxCreate.style.display = "none";
-        } else {
-            btnUnlock.className = "btn-ghost";
-            btnCreate.className = "btn-prime";
-            boxUnlock.style.display = "none";
-            boxCreate.style.display = "block";
-        }
-    }
-
-    function bufToHex(buffer) {
-        return Array.from(new Uint8Array(buffer)).map(b => b.toString(16).padStart(2, '0')).join('');
-    }
-
-    function hexToBuf(hex) {
-        const bytes = new Uint8Array(hex.length / 2);
-        for (let i = 0; i < hex.length; i += 2) {
-            bytes[i / 2] = parseInt(hex.substr(i, 2), 16);
-        }
-        return bytes;
-    }
-
-    let rotsWasmInstance = null;
-
-    async function initRotsWasm() {
-        if (rotsWasmInstance) return rotsWasmInstance;
-        const res = await fetch("rots_wasm.wasm");
-        if (!res.ok) throw new Error("No se pudo cargar rots_wasm.wasm (HTTP " + res.status + ")");
-        const bytes = await res.arrayBuffer();
-        let exportedMemory = null;
-        const importObject = {
-            env: {
-                rots_env_getrandom(ptr, len) {
-                    if (!exportedMemory || len < 0) return 1;
-                    try {
-                        const buf = new Uint8Array(exportedMemory.buffer, ptr, len);
-                        const CHUNK = 65536;
-                        for (let offset = 0; offset < buf.length; offset += CHUNK) {
-                            crypto.getRandomValues(buf.subarray(offset, Math.min(offset + CHUNK, buf.length)));
-                        }
-                        return 0;
-                    } catch (_) {
-                        return 2;
-                    }
-                }
-            }
-        };
-        const { instance } = await WebAssembly.instantiate(bytes, importObject);
-        exportedMemory = instance.exports.memory;
-        rotsWasmInstance = instance.exports;
-        console.log("[ROTS WASM] Motor criptográfico poscuántico L1 (ML-DSA-87 / Falcon-1024) cargado con éxito en el navegador.");
-        return rotsWasmInstance;
-    }
-
-    async function wasmGenerateWallet(schemeId = 0) {
-        const wasm = await initRotsWasm();
-        if (!wasm) throw new Error("Módulo WebAssembly no disponible");
-        const resPtr = wasm.rots_c_generate_wallet(schemeId);
-        if (!resPtr) throw new Error("Error de asignación en memoria WebAssembly");
-        const view = new DataView(wasm.memory.buffer);
-        const len = view.getUint32(resPtr, true);
-        const bytes = new Uint8Array(wasm.memory.buffer, resPtr + 4, len);
-        const jsonStr = new TextDecoder().decode(bytes);
-        wasm.rots_wasm_free(resPtr, len + 4);
-        const parsed = JSON.parse(jsonStr);
-        if (parsed.error) throw new Error(parsed.error);
-        return parsed;
-    }
-
-    async function wasmSignTransaction(params) {
-        const wasm = await initRotsWasm();
-        if (!wasm) throw new Error("Módulo WebAssembly no disponible");
-        const jsonStr = JSON.stringify(params);
-        const enc = new TextEncoder().encode(jsonStr);
-        const ptr = wasm.rots_wasm_alloc(enc.length);
-        if (!ptr) throw new Error("Error de asignación en memoria WebAssembly");
-        new Uint8Array(wasm.memory.buffer, ptr, enc.length).set(enc);
-
-        const resPtr = wasm.rots_c_sign_tx(ptr, enc.length);
-        wasm.rots_wasm_free(ptr, enc.length);
-        if (!resPtr) throw new Error("Error al recibir resultado desde WebAssembly");
-
-        const view = new DataView(wasm.memory.buffer);
-        const len = view.getUint32(resPtr, true);
-        const bytes = new Uint8Array(wasm.memory.buffer, resPtr + 4, len);
-        const resJson = new TextDecoder().decode(bytes);
-        wasm.rots_wasm_free(resPtr, len + 4);
-
-        const parsed = JSON.parse(resJson);
-        if (parsed.error) throw new Error(parsed.error);
-        return parsed;
-    }
-
-    async function deriveAesKey(password, saltBytes) {
-        const enc = new TextEncoder();
-        const baseKey = await crypto.subtle.importKey(
-            "raw",
-            enc.encode(password),
-            "PBKDF2",
-            false,
-            ["deriveKey"]
-        );
-        return await crypto.subtle.deriveKey(
-            {
-                name: "PBKDF2",
-                salt: saltBytes,
-                iterations: 100000,
-                hash: "SHA-512"
-            },
-            baseKey,
-            { name: "AES-GCM", length: 256 },
-            false,
-            ["encrypt", "decrypt"]
-        );
-    }
-
-    async function createNewWebWallet() {
-        const p1 = document.getElementById("createPasswordInput").value;
-        const p2 = document.getElementById("createPasswordConfirmInput").value;
-
-        if (!p1 || p1.length < 6) {
-            alert("La contraseña debe tener al menos 6 caracteres.");
-            return;
-        }
-        if (p1 !== p2) {
-            alert("Las contraseñas no coinciden.");
-            return;
-        }
-
-        try {
-            // 1. Generar par de claves post-cuánticas reales (ML-DSA-87) exclusivamente mediante WebAssembly.
-            // Prohibido cualquier fallback JS inseguro: si WASM falla, abortamos explícitamente.
-            const wInfo = await wasmGenerateWallet(0); // 0 = ML-DSA-87 / Dilithium5
-            if (!wInfo || !wInfo.public_key || !wInfo.secret_key || wInfo.public_key === wInfo.secret_key) {
-                throw new Error("Respuesta criptográfica inválida desde el motor WebAssembly.");
-            }
-
-            const addressHex = wInfo.address;
-            const payloadBytes = new TextEncoder().encode(JSON.stringify({
-                secret_key: wInfo.secret_key,
-                public_key: wInfo.public_key,
-                scheme: wInfo.scheme
-            }));
-
-            // 2. Cifrar material criptográfico sensible con AES-GCM 256-bit
-            const salt = crypto.getRandomValues(new Uint8Array(32));
-            const iv = crypto.getRandomValues(new Uint8Array(12));
-
-            const aesKey = await deriveAesKey(p1, salt);
-            const ciphertextBuf = await crypto.subtle.encrypt(
-                { name: "AES-GCM", iv: iv },
-                aesKey,
-                payloadBytes
-            );
-            payloadBytes.fill(0);
-
-            const keystoreObj = {
-                version: 2,
-                scheme: wInfo.scheme,
-                address: addressHex,
-                public_key: wInfo.public_key,
-                salt: bufToHex(salt),
-                iv: bufToHex(iv),
-                ciphertext: bufToHex(ciphertextBuf),
-                created_at: new Date().toISOString()
-            };
-
-            const keystoreStr = btoa(JSON.stringify(keystoreObj));
-
-            document.getElementById("newWalletAddressDisplay").value = addressHex;
-            document.getElementById("newWalletKeystoreDisplay").value = keystoreStr;
-            document.getElementById("newWalletResultArea").style.display = "block";
-            document.getElementById("createPasswordInput").value = "";
-            document.getElementById("createPasswordConfirmInput").value = "";
-
-            // Almacenar únicamente dirección y keystore cifrado en closure privado (jamás la contraseña)
-            _walletVault.setPendingBackup(addressHex, keystoreStr);
-        } catch (err) {
-            alert("Error crítico al generar billetera post-cuántica WASM: " + err.message);
-        }
-    }
-
-    function copyNewAddress() {
-        const addr = document.getElementById("newWalletAddressDisplay").value;
-        navigator.clipboard.writeText(addr).then(() => alert("Dirección copiada."));
-    }
-
-    function copyNewKeystore() {
-        const ks = document.getElementById("newWalletKeystoreDisplay").value;
-        navigator.clipboard.writeText(ks).then(() => alert("Clave encriptada copiada."));
-    }
-
-    function downloadWalletBackup() {
-        const backup = _walletVault.getPendingBackup();
-        if (!backup) return;
-        const blob = new Blob([atob(backup.keystore)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = `rots_wallet_${backup.address.substr(0, 12)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-    }
-
-    function useNewWalletNow() {
-        const backup = _walletVault.getPendingBackup();
-        if (!backup) return;
-        document.getElementById("unlockAddressInput").value = backup.address;
-        document.getElementById("unlockKeystoreInput").value = backup.keystore;
-        document.getElementById("unlockPasswordInput").value = "";
-        _walletVault.clearPendingBackup();
-        switchWalletTab('unlock');
-        document.getElementById("unlockPasswordInput").focus();
-    }
-
-    async function unlockWallet() {
-        const addr = document.getElementById("unlockAddressInput").value.trim();
-        const pass = document.getElementById("unlockPasswordInput").value;
-        const ksInput = document.getElementById("unlockKeystoreInput").value.trim();
-        const feedback = document.getElementById("unlockFeedback");
-
-        feedback.style.display = "none";
-
-        if (!addr || !pass || !ksInput) {
-            feedback.style.display = "block";
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "Debes ingresar tu Dirección, tu Contraseña y la Clave Encriptada.";
-            return;
-        }
-
-        try {
-            let keystoreObj;
-            try {
-                const decoded = atob(ksInput);
-                keystoreObj = JSON.parse(decoded);
-            } catch (e) {
-                keystoreObj = JSON.parse(ksInput);
-            }
-
-            const salt = hexToBuf(keystoreObj.salt);
-            const iv = hexToBuf(keystoreObj.iv);
-            const ciphertext = hexToBuf(keystoreObj.ciphertext);
-
-            const aesKey = await deriveAesKey(pass, salt);
-            const decryptedBuf = await crypto.subtle.decrypt(
-                { name: "AES-GCM", iv: iv },
-                aesKey,
-                ciphertext
-            );
-
-            let skHex = "", pkHex = "", scheme = "ML-DSA-87";
-            try {
-                const decStr = new TextDecoder().decode(decryptedBuf);
-                const decObj = JSON.parse(decStr);
-                if (keystoreObj.address && keystoreObj.address.toLowerCase() !== addr.toLowerCase()) {
-                    throw new Error("La dirección ingresada no coincide con la dirección registrada en el keystore.");
-                }
-                if (!decObj.secret_key || !decObj.public_key || decObj.secret_key === decObj.public_key) {
-                    throw new Error("Keystore inválido o corrupto: material de clave incompatible con PQC.");
-                }
-                skHex = decObj.secret_key;
-                pkHex = decObj.public_key;
-                scheme = decObj.scheme || "ML-DSA-87";
-            } catch (v2Err) {
-                throw v2Err;
-            }
-
-            _walletVault.setActive({
-                address: addr,
-                publicKeyHex: pkHex,
-                secretKeyHex: skHex,
-                scheme: scheme
-            });
-            document.getElementById("unlockPasswordInput").value = "";
-
-            // Guardar solo dirección y keystore cifrado para conveniencia de sesión en este navegador
-            localStorage.setItem("rots_saved_address", addr);
-            localStorage.setItem("rots_saved_keystore", ksInput);
-
-            // Actualizar interfaz
-            document.getElementById("walletUnlockBox").style.display = "none";
-            document.getElementById("walletCreateBox").style.display = "none";
-            document.getElementById("walletActiveCard").style.display = "block";
-            document.getElementById("activeWalletAddress").innerText = addr;
-
-            refreshActiveWalletBalance();
-        } catch (err) {
-            feedback.style.display = "block";
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "Error de autenticación: Contraseña incorrecta o clave encriptada inválida (" + err.message + ")";
-        }
-    }
-
-    function lockWallet() {
-        _walletVault.clearAll();
-        document.getElementById("walletActiveCard").style.display = "none";
-        document.getElementById("walletUnlockBox").style.display = "block";
-        document.getElementById("unlockPasswordInput").value = "";
-    }
-
-    function copyActiveAddress() {
-        const addr = _walletVault.getAddress();
-        if (!addr) return;
-        navigator.clipboard.writeText(addr).then(() => alert("Dirección copiada al portapapeles."));
-    }
-
-    async function refreshActiveWalletBalance() {
-        const addr = _walletVault.getAddress();
-        if (!addr) return;
-        const balElem = document.getElementById("activeWalletBalance");
-        balElem.innerText = "Consultando...";
-
-        try {
-            const res = await rpcQuery("rots_getBalance", [addr]);
-            if (res !== null) {
-                const parsed = typeof res === "string" ? JSON.parse(res) : res;
-                balElem.innerText = `${parsed.formatted || parsed.atomic || 0} ROTS`;
-            } else {
-                balElem.innerText = "0.00 ROTS (Sin transacciones confirmadas)";
-            }
-        } catch (e) {
-            balElem.innerText = "0.00 ROTS";
-        }
-    }
-
-    async function sendDirectWebTransaction() {
-        const dest = document.getElementById("destAddressInput").value.trim();
-        const amt = document.getElementById("transferAmountInput").value.trim();
-        const feedback = document.getElementById("txSendingFeedback");
-
-        feedback.style.display = "none";
-
-        if (!dest || !amt) {
-            feedback.style.display = "block";
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "Por favor ingresa la dirección de destino y el monto a transferir.";
-            return;
-        }
-
-        const amtAllianz = parseRotsToAllianzBigInt(amt);
-        const numAmt = Number(amt);
-        if (amtAllianz === null || isNaN(numAmt) || numAmt <= 0) {
-            feedback.style.display = "block";
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "El monto debe ser un número decimal positivo con hasta 18 decimales.";
-            return;
-        }
-
-        feedback.style.display = "block";
-        feedback.style.color = "var(--gold-accent)";
-        feedback.innerText = "Consultando UTXOs disponibles y firmando con criptografía post-cuántica ML-DSA-87...";
-
-        const fromAddress = _walletVault.getAddress() || "Web Wallet";
-
-        // 1. Consultar UTXOs disponibles para el remitente preservando precisión exacta u128
-        let utxos = [];
-        try {
-            const uRes = await fetch(RPC_URL, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    jsonrpc: "2.0",
-                    method: "rots_getUtxos",
-                    params: [fromAddress],
-                    id: 1
-                })
-            }).catch(() => null);
-
-            if (uRes && uRes.ok) {
-                const rawText = await uRes.text();
-                const rawAmountMap = new Map();
-                const rawRe = /"tx_id"\s*:\s*"([0-9a-fA-F]+)"\s*,\s*"index"\s*:\s*(\d+)\s*,\s*"amount"\s*:\s*(\d+)/g;
-                let m;
-                while ((m = rawRe.exec(rawText)) !== null) {
-                    rawAmountMap.set(`${m[1]}:${m[2]}`, m[3]);
-                }
-                const uData = JSON.parse(rawText);
-                if (uData.result && Array.isArray(uData.result)) {
-                    utxos = uData.result.map(u => {
-                        const txId = u.tx_id || (Array.isArray(u) && u[0] && u[0].tx_id ? u[0].tx_id : "");
-                        const idx = u.index !== undefined ? u.index : (Array.isArray(u) && u[0] && u[0].index !== undefined ? u[0].index : 0);
-                        const exactAmt = u.amount_str !== undefined
-                            ? String(u.amount_str)
-                            : (rawAmountMap.get(`${txId}:${idx}`) || String(u.amount !== undefined ? u.amount : (Array.isArray(u) && u[1] !== undefined ? u[1] : "0")));
-                        return {
-                            tx_id: txId,
-                            index: idx,
-                            amount_allianz: exactAmt
-                        };
-                    }).filter(u => u.tx_id);
-                }
-            }
-        } catch (_) {}
-
-        const feeAllianz = "1000000000000000"; // 0.001 ROTS
-
-        let rawTxHex = null;
-        let realTxId = null;
-
-        // Firmar transacción canónica con firmas PQC (WASM) usando la bóveda encapsulada
-        if (_walletVault.isUnlocked() && utxos.length > 0) {
-            try {
-                feedback.innerText = "Construyendo transacción binaria y firmando con ML-DSA-87 (WebAssembly)...";
-                const signRes = await _walletVault.signTx({
-                    recipient: dest,
-                    amount_allianz: amtAllianz.toString(),
-                    fee_allianz: feeAllianz,
-                    utxos: utxos
-                });
-                rawTxHex = signRes.raw_hex;
-                realTxId = signRes.tx_id;
-            } catch (err) {
-                console.warn("[ROTS WASM Sign Error]", err);
-            }
-        }
-
-        // VULN-21: Abortar si la firma criptográfica o la transacción binaria no fueron generadas.
-        if (!rawTxHex || !realTxId) {
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "Error: No fue posible generar la firma criptográfica post-cuántica ni la transacción binaria. Verifica que tu billetera esté desbloqueada y cuente con UTXOs suficientes.";
-            return;
-        }
-
-        const txHash = realTxId;
-
-        const txPayload = {
-            tx_hash: txHash,
-            raw_tx: rawTxHex
-        };
-
-        // 1. Intentar enviar primero al nodo local RPC con raw_tx hex legítimo
-        let localSuccess = false;
-        if (rawTxHex) {
-            try {
-                const rpcRes = await fetch(RPC_URL, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                        jsonrpc: "2.0",
-                        method: "rots_sendRawTransaction",
-                        params: [rawTxHex],
-                        id: 1
-                    })
-                }).catch(() => null);
-
-                if (rpcRes && rpcRes.ok) {
-                    const rpcData = await rpcRes.json();
-                    if (!rpcData.error) {
-                        localSuccess = true;
-                    }
-                }
-            } catch (_) {}
-        }
-
-        // 2. Transmitir también al Gateway de Cloudflare (/api/tx)
-        let gatewaySuccess = false;
-        try {
-            const gwRes = await fetch("/api/tx", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(txPayload)
-            }).catch(() => null);
-
-            if (gwRes && gwRes.ok) {
-                gatewaySuccess = true;
-            }
-        } catch (_) {}
-
-        if (localSuccess || gatewaySuccess) {
-            feedback.style.color = "#00ff88";
-            feedback.innerHTML = `
-                <div style="font-weight: 500; margin-bottom: 6px;">¡Transacción Difundida a la Red con Éxito!</div>
-                <div style="color: var(--text-secondary); margin-bottom: 4px;">Hash de Transacción:</div>
-                <div style="font-family: monospace; font-size: 11px; word-break: break-all; color: #ffffff; background: var(--bg-deep); padding: 8px;">${escapeHtml(txHash)}</div>
-                <div style="margin-top: 8px; font-size: 11px; color: var(--gold-accent);">
-                    Canal: ${localSuccess ? "Nodo Validador Local (127.0.0.1:8545)" : "Gateway Global Cloudflare Pages"}
-                </div>
-            `;
-            document.getElementById("transferAmountInput").value = "";
-            document.getElementById("destAddressInput").value = "";
-            setTimeout(refreshActiveWalletBalance, 5000);
-        } else {
-            feedback.style.color = "#ff6666";
-            feedback.innerText = "No fue posible conectar con el nodo local ni con el gateway de red. Verifica tu conexión.";
-        }
-    }
-
-    // Auto-completar datos guardados si existen al cargar la página
-    window.addEventListener("DOMContentLoaded", () => {
-        const savedAddr = localStorage.getItem("rots_saved_address");
-        const savedKs = localStorage.getItem("rots_saved_keystore");
-        if (savedAddr && savedKs) {
-            const inputAddr = document.getElementById("unlockAddressInput");
-            const inputKs = document.getElementById("unlockKeystoreInput");
-            if (inputAddr && inputKs) {
-                inputAddr.value = savedAddr;
-                inputKs.value = savedKs;
-            }
-        }
-    });
-
-    function activateView(viewName, el) {
-        document.querySelectorAll(".nav-item").forEach(b => b.classList.remove("active"));
-        document.querySelectorAll(".content-panel").forEach(p => p.classList.remove("active"));
-
-        el.classList.add("active");
-        document.getElementById(`view-${viewName}`).classList.add("active");
-        if (viewName === "committee") {
-            loadRegisteredPeers();
-        }
-        if (viewName === "monetary") {
-            setTimeout(renderMonetaryCurve, 60);
-        }
-    }
-
-    async function loadRegisteredPeers() {
-        try {
-            let res = await fetch("/api/peers").catch(() => null);
-            if (!res || !res.ok) {
-                res = await fetch("peers.json");
-            }
-            if (res && res.ok) {
-                const data = await res.json();
-                const tbody = document.getElementById("registeredPeersTableBody");
-                const countSpan = document.getElementById("totalPeersCount");
-                if (!tbody) return;
-                tbody.innerHTML = "";
-                
-                const list = data.validators || (data.peers ? data.peers.map(p => ({ onion: p, validator_key: "", weight: 1 })) : []);
-                if (countSpan) countSpan.innerText = list.length;
-
-                list.forEach((v, idx) => {
-                    const tr = document.createElement("tr");
-                    const ep = String(v.onion || v.address || v.peer || "");
-                    const key = String(v.validator_key || "No especificada");
-                    const shortKey = key.length > 20 ? key.substring(0, 10) + "..." + key.substring(key.length - 8) : key;
-                    tr.innerHTML = `
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--gold-accent); font-size: 11.5px;">${escapeHtml(ep)}</td>
-                        <td style="font-family: 'JetBrains Mono', monospace; color: var(--text-secondary); font-size: 11px;" title="${escapeHtml(key)}">${escapeHtml(shortKey)}</td>
-                        <td style="color: var(--text-main); font-size: 11.5px;">${escapeHtml(v.weight ?? 1)}</td>
-                        <td><span class="chip-tag active">Disponible</span></td>
-                    `;
-                    tbody.appendChild(tr);
-                });
-            }
-        } catch (err) {
-            console.warn("No se pudo cargar la lista de peers:", err);
-        }
-    }
-
-    async function registerValidatorNode() {
-        const onion = document.getElementById("regOnionInput").value.trim();
-        const validator_key = document.getElementById("regKeyInput").value.trim();
-        const fb = document.getElementById("regFeedback");
-
-        if (!onion) {
-            alert("Por favor ingresa tu dirección .onion o IP del nodo.");
-            return;
-        }
-
-        fb.style.display = "block";
-        fb.style.color = "var(--gold-accent)";
-        fb.innerText = "Registrando nodo validador en el directorio de Cloudflare...";
-
-        try {
-            const res = await fetch("/api/peers", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ onion, validator_key, weight: 1 })
-            });
-
-            if (res.ok) {
-                const data = await res.json();
-                fb.style.color = "var(--success-color)";
-                fb.innerText = "Nodo registrado con éxito. Los validadores se conectarán a tu nodo.";
-                document.getElementById("regOnionInput").value = "";
-                document.getElementById("regKeyInput").value = "";
-                setTimeout(loadRegisteredPeers, 1000);
-            } else {
-                const err = await res.json();
-                fb.style.color = "var(--danger-color)";
-                fb.innerText = "Error al registrar nodo: " + (err.error || "Fallo en el servicio");
-            }
-        } catch (e) {
-            fb.style.color = "var(--danger-color)";
-            fb.innerText = "Nota: Para registrar dinámicamente en vivo, asegúrate de tener Cloudflare Workers/KV activo o actualiza peers.json.";
-        }
-    }
-
-    function copyDiscoveryDirective() {
-        const url = window.location.origin + "/api/peers";
-        const directive = `# URL de descubrimiento automático en Cloudflare\ndiscovery_url = ${url}\ndiscovery_interval_secs = 300\n`;
-        navigator.clipboard.writeText(directive).then(() => {
-            alert("Directiva copiada al portapapeles:\n\n" + directive + "\nPégala en tu archivo rots.conf");
-        });
-    }
-
-    // ==============================================================================
-    // RENDERIZADOR DE LA CURVA MONETARIA CANÓNICA Y POSICIÓN ACTUAL
-    // ==============================================================================
-    let latestKnownHeight = 1;
-
-    function renderMonetaryCurve() {
-        const canvas = document.getElementById("monetaryCurveCanvas");
-        if (!canvas) return;
-
-        const dpr = window.devicePixelRatio || 1;
-        const rect = canvas.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) return;
-
-        canvas.width = rect.width * dpr;
-        canvas.height = rect.height * dpr;
-
-        const ctx = canvas.getContext("2d");
-        ctx.scale(dpr, dpr);
-
-        const width = rect.width;
-        const height = rect.height;
-
-        const padLeft = 65;
-        const padRight = 35;
-        const padTop = 25;
-        const padBottom = 35;
-
-        const chartW = width - padLeft - padRight;
-        const chartH = height - padTop - padBottom;
-
-        ctx.clearRect(0, 0, width, height);
-
-        const TOTAL_BLOCKS = 187920000;
-        const TOTAL_DAYS = 8700;
-        const MAX_SUPPLY = 100000000;
-
-        // Función matemática S(r) normalizada en r ∈ [0, 1]
-        // S(r) = sqrt(1 - (1 - r)^2)
-        function S_norm(r) {
-            if (r <= 0) return 0;
-            if (r >= 1) return 1;
-            return Math.sqrt(1 - Math.pow(1 - r, 2));
-        }
-
-        // 1. Dibujar Cuadrícula y Ejes
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
-        ctx.lineWidth = 1;
-        ctx.font = "10px 'JetBrains Mono', monospace";
-        ctx.fillStyle = "#666666";
-        ctx.textAlign = "right";
-        ctx.textBaseline = "middle";
-
-        // Eje Y: Suministro (0, 25M, 50M, 75M, 100M ROTS)
-        const yTicks = [0, 25000000, 50000000, 75000000, 100000000];
-        yTicks.forEach(val => {
-            const y = padTop + chartH - (val / MAX_SUPPLY) * chartH;
-            ctx.beginPath();
-            ctx.moveTo(padLeft, y);
-            ctx.lineTo(padLeft + chartW, y);
-            ctx.stroke();
-            const label = val === 0 ? "0" : (val / 1000000) + "M";
-            ctx.fillText(label, padLeft - 10, y);
-        });
-
-        // Eje X: Años (2026, 2030, 2035, 2040, 2045, 2050)
-        const years = [
-            { year: 2026, r: 0 },
-            { year: 2030, r: (4 * 365) / TOTAL_DAYS },
-            { year: 2035, r: (9 * 365) / TOTAL_DAYS },
-            { year: 2040, r: (14 * 365) / TOTAL_DAYS },
-            { year: 2045, r: (19 * 365) / TOTAL_DAYS },
-            { year: 2050, r: 1.0 }
-        ];
-
-        ctx.textAlign = "center";
-        ctx.textBaseline = "top";
-        years.forEach(item => {
-            const x = padLeft + item.r * chartW;
-            ctx.beginPath();
-            ctx.moveTo(x, padTop);
-            ctx.lineTo(x, padTop + chartH);
-            ctx.stroke();
-            ctx.fillText(String(item.year), x, padTop + chartH + 10);
-        });
-
-        // 2. Trazar la Curva Teórica con Gradiente Dorado
-        const grad = ctx.createLinearGradient(0, padTop, 0, padTop + chartH);
-        grad.addColorStop(0, "rgba(216, 185, 119, 0.35)");
-        grad.addColorStop(1, "rgba(216, 185, 119, 0.0)");
-
-        ctx.beginPath();
-        const steps = 200;
-        for (let i = 0; i <= steps; i++) {
-            const r = i / steps;
-            const x = padLeft + r * chartW;
-            const y = padTop + chartH - S_norm(r) * chartH;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        }
-
-        // Rellenar área bajo la curva
-        ctx.save();
-        ctx.lineTo(padLeft + chartW, padTop + chartH);
-        ctx.lineTo(padLeft, padTop + chartH);
-        ctx.closePath();
-        ctx.fillStyle = grad;
-        ctx.fill();
-        ctx.restore();
-
-        // Trazar línea de la curva
-        ctx.beginPath();
-        for (let i = 0; i <= steps; i++) {
-            const r = i / steps;
-            const x = padLeft + r * chartW;
-            const y = padTop + chartH - S_norm(r) * chartH;
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-        }
-        ctx.strokeStyle = "#d8b977";
-        ctx.lineWidth = 2.5;
-        ctx.shadowColor = "rgba(216, 185, 119, 0.6)";
-        ctx.shadowBlur = 10;
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-
-        // 3. Hito del Punto Medio (t = T/2, mes 145 -> 86.602.540 ROTS)
-        const midR = 0.5;
-        const midX = padLeft + midR * chartW;
-        const midY = padTop + chartH - S_norm(midR) * chartH;
-        ctx.strokeStyle = "rgba(216, 185, 119, 0.35)";
-        ctx.setLineDash([3, 4]);
-        ctx.beginPath();
-        ctx.moveTo(midX, padTop + chartH);
-        ctx.lineTo(midX, midY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = "#d8b977";
-        ctx.beginPath();
-        ctx.arc(midX, midY, 3, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.font = "9.5px 'JetBrains Mono', monospace";
-        ctx.fillStyle = "rgba(216, 185, 119, 0.85)";
-        ctx.textAlign = "center";
-        ctx.fillText("Hito 86.6% (2038)", midX, midY - 14);
-
-        // 4. Marcador Dinámico de la Posición Actual ("Por Dónde Vamos")
-        const currentH = Number(latestKnownHeight) || 1;
-        const nowR = Math.min(1.0, Math.max(0.0, currentH / TOTAL_BLOCKS));
-        const nowX = padLeft + nowR * chartW;
-        const nowY = padTop + chartH - S_norm(nowR) * chartH;
-
-        // Línea vertical punteada en cian hacia el punto actual
-        ctx.strokeStyle = "rgba(0, 229, 255, 0.6)";
-        ctx.setLineDash([3, 3]);
-        ctx.beginPath();
-        ctx.moveTo(nowX, padTop + chartH);
-        ctx.lineTo(nowX, nowY);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        // Halo pulsante exterior
-        ctx.fillStyle = "rgba(0, 229, 255, 0.25)";
-        ctx.beginPath();
-        ctx.arc(nowX, nowY, 9, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Punto central brillante
-        ctx.fillStyle = "#00e5ff";
-        ctx.shadowColor = "#00e5ff";
-        ctx.shadowBlur = 12;
-        ctx.beginPath();
-        ctx.arc(nowX, nowY, 4.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.shadowBlur = 0;
-
-        // Etiqueta flotante del punto actual
-        ctx.font = "bold 10px 'JetBrains Mono', monospace";
-        ctx.fillStyle = "#00e5ff";
-        ctx.textAlign = nowR > 0.8 ? "right" : "left";
-        const tagX = nowR > 0.8 ? nowX - 12 : nowX + 12;
-        ctx.fillText(`● ESTÁS AQUÍ (#${currentH})`, tagX, nowY - 2);
-
-        // 5. Actualizar tarjetas informativas inferiores
-        const curSupplyNum = MAX_SUPPLY * S_norm(nowR);
-        const curPct = (nowR <= 0 ? 0.0001 : (curSupplyNum / MAX_SUPPLY) * 100);
-        const elPct = document.getElementById("curveProgressPct");
-        const elRatio = document.getElementById("curveProgressRatio");
-        const elReward = document.getElementById("curveCurrentReward");
-        const elTime = document.getElementById("curveCurrentTime");
-        const elYear = document.getElementById("curveCurrentYear");
-
-        if (elPct) elPct.innerText = `${curPct.toFixed(4)}%`;
-        if (elRatio) elRatio.innerText = `${curSupplyNum.toLocaleString("en-US", { maximumFractionDigits: 0 })} / 100.000.000 ROTS`;
-
-        // Cálculo de recompensa instantánea en el punto actual (derivada numérica)
-        const deltaBlocks = 21600; // 1 día de bloques (cadencia 4.0s)
-        const rNext = Math.min(1.0, (currentH + deltaBlocks) / TOTAL_BLOCKS);
-        const dayEmission = (S_norm(rNext) - S_norm(nowR)) * MAX_SUPPLY;
-        const blockReward = Math.max(0, dayEmission / deltaBlocks);
-        if (elReward) elReward.innerText = `~${blockReward.toFixed(3)} ROTS`;
-
-        const curDay = Math.min(TOTAL_DAYS, Math.floor(currentH / 21600) + 1);
-        if (elTime) elTime.innerText = `Día ${curDay.toLocaleString("en-US")} de 8.700`;
-        const estYear = (2026 + (curDay / 365)).toFixed(1);
-        if (elYear) elYear.innerText = `Año ${estYear} (Bloque #${currentH})`;
-    }
-
-    function setupCurveTooltip() {
-        const canvas = document.getElementById("monetaryCurveCanvas");
-        const tooltip = document.getElementById("curveTooltip");
-        if (!canvas || !tooltip) return;
-
-        canvas.addEventListener("mousemove", (e) => {
-            const rect = canvas.getBoundingClientRect();
-            const mouseX = e.clientX - rect.left;
-            const padLeft = 65;
-            const padRight = 35;
-            const chartW = rect.width - padLeft - padRight;
-
-            if (mouseX < padLeft || mouseX > padLeft + chartW) {
-                tooltip.style.display = "none";
-                return;
-            }
-
-            const r = (mouseX - padLeft) / chartW;
-            const blockH = Math.round(r * 187920000);
-            const supply = 100000000 * Math.sqrt(1 - Math.pow(1 - r, 2));
-            const year = (2026 + (r * 24.2)).toFixed(1);
-            const pct = (supply / 1000000).toFixed(2);
-
-            tooltip.style.display = "block";
-            tooltip.style.left = `${Math.min(rect.width - 200, Math.max(10, mouseX + 15))}px`;
-            tooltip.style.top = `${Math.max(10, e.clientY - rect.top - 50)}px`;
-            tooltip.innerHTML = `
-                <div style="color: var(--gold-accent); margin-bottom: 2px;">Año ~${year} · Bloque #${blockH.toLocaleString("en-US")}</div>
-                <div style="color: #fff;">Suministro: ${supply.toLocaleString("en-US", { maximumFractionDigits: 0 })} ROTS (${pct}%)</div>
-            `;
-        });
-
-        canvas.addEventListener("mouseleave", () => {
-            tooltip.style.display = "none";
-        });
-
-        window.addEventListener("resize", () => {
-            renderMonetaryCurve();
-        });
-    }
-
-    const I18N = {
-        es: {
-            m_cadence: "Cadencia de Bloque",
-            m_cadence_sub: "Red Tor v3 & P2P Cifrado ML-KEM",
-            m_mempool: "Mempool Cifrada",
-            m_mempool_sub: "Protección Anti-MEV Shamir Fp",
-            nav_explorer: "Explorador de Cadena",
-            nav_committee: "Comité BFT & Seguridad",
-            nav_balance: "Consultar Saldo",
-            nav_wallet: "Billetera Web & Transferencia",
-            nav_monetary: "Política Monetaria",
-            nav_paper: "Whitepaper & Specs",
-            p_explorer_title: "Registro Canónico de Bloques",
-            p_explorer_desc: "Consenso HotStuff BFT de dos cadenas · Cadencia 4s",
-            p_paper_title: "Whitepaper Técnico & Especificaciones",
-            btn_open_paper: "Abrir Paper Completo (PDF / Impresión) ↗",
-            spec_1_t: "1. Cero Curvas Elípticas",
-            spec_1_d: "100% libre de ECDSA, Ed25519, BLS y Ristretto255. Seguridad basada exclusivamente en retículos NIST Nivel 5 (ML-DSA-87, Falcon-1024, ML-KEM-1024) y hashes BLAKE3-512.",
-            spec_2_t: "2. Privacidad STARK / FRI",
-            spec_2_d: "Pruebas de rango de 128 bits (hasta 100M ROTS con 18 decimales) y conservación de balance sobre Goldilocks (p = 2^64 - 2^32 + 1) con verificación AIR completa Q(x)=C(x)/Z_H(x) y Merkle BLAKE3-512.",
-            spec_3_t: "3. Consenso BFT & Anti-MEV",
-            spec_3_d: "2-Chain HotStuff BFT (4s/bloque), View-Change con TimeoutCertificate, agregación STARK para comités grandes y mempool cifrada con Shamir Fp + ML-KEM-1024.",
-            dl_title: "Descargar Nodo P2P Soberano (Sin Servidor Central)",
-            dl_desc: "La red ROTS opera por P2P puro (PEX + Tor .onion + peers.db) sin depender de servidores centrales. Descarga el binario compilado en Rust para Windows x64 y la configuración inicial.",
-            dl_btn_win: "Descargar rots-node.exe (Win64) ↓",
-            cli_title: "Guía Rápida de Nodo & Billetera Soberana (CLI)",
-            th_comp: "Subsistema",
-            th_algo: "Primitiva Implementada",
-            th_sec: "Seguridad Cuántica"
-        },
-        en: {
-            m_cadence: "Block Cadence",
-            m_cadence_sub: "Tor v3 & ML-KEM Encrypted P2P",
-            m_mempool: "Encrypted Mempool",
-            m_mempool_sub: "Shamir Fp Anti-MEV Protection",
-            nav_explorer: "Chain Explorer",
-            nav_committee: "BFT Committee & Security",
-            nav_balance: "Balance Audit",
-            nav_wallet: "Web Wallet & Transfer",
-            nav_monetary: "Monetary Policy",
-            nav_paper: "Whitepaper & Specs",
-            p_explorer_title: "Canonical Block Ledger",
-            p_explorer_desc: "2-Chain HotStuff BFT Consensus · 4s Cadence",
-            p_paper_title: "Technical Whitepaper & Specifications",
-            btn_open_paper: "Open Full Paper (PDF / Print) ↗",
-            spec_1_t: "1. Zero Elliptic Curves",
-            spec_1_d: "100% free of ECDSA, Ed25519, BLS, and Ristretto255. Security relies strictly on NIST Level-5 lattices (ML-DSA-87, Falcon-1024, ML-KEM-1024) and BLAKE3-512.",
-            spec_2_t: "2. STARK / FRI Privacy",
-            spec_2_d: "128-bit range proofs (up to 100M ROTS with 18 decimals) and balance conservation over Goldilocks (p = 2^64 - 2^32 + 1) with full AIR quotient Q(x)=C(x)/Z_H(x) and BLAKE3-512 Merkle verification.",
-            spec_3_t: "3. BFT Consensus & Anti-MEV",
-            spec_3_d: "2-Chain HotStuff BFT (4s/block), TimeoutCertificate view-change, STARK quorum aggregation for large committees, and Shamir Fp + ML-KEM-1024 encrypted mempool.",
-            dl_title: "Download Sovereign P2P Node (Serverless)",
-            dl_desc: "The ROTS network runs pure P2P (PEX + Tor .onion + peers.db) with zero central-server dependency. Download the compiled Rust Win64 binary and initial config.",
-            dl_btn_win: "Download rots-node.exe (Win64) ↓",
-            cli_title: "Node & Sovereign Wallet Quickstart (CLI)",
-            th_comp: "Subsystem",
-            th_algo: "Implemented Primitive",
-            th_sec: "Quantum Security"
-        }
-    };
-
-    function applyLanguage(lang) {
-        const dict = I18N[lang] || I18N.es;
-        document.documentElement.lang = lang;
-        document.querySelectorAll("[data-i18n]").forEach((el) => {
-            const key = el.getAttribute("data-i18n");
-            if (dict[key]) el.textContent = dict[key];
-        });
-        const btnEs = document.getElementById("btnLangEs");
-        const btnEn = document.getElementById("btnLangEn");
-        if (btnEs && btnEn) {
-            btnEs.style.background = lang === "es" ? "var(--gold-subtle)" : "transparent";
-            btnEs.style.color = lang === "es" ? "var(--gold-accent)" : "var(--text-secondary)";
-            btnEn.style.background = lang === "en" ? "var(--gold-subtle)" : "transparent";
-            btnEn.style.color = lang === "en" ? "var(--gold-accent)" : "var(--text-secondary)";
-        }
-        localStorage.setItem("rots_lang", lang);
-    }
-
-    const savedLang = localStorage.getItem("rots_lang");
-    if (savedLang === "en" || savedLang === "es") applyLanguage(savedLang);
-
-    populateCommitteeGrid();
-    loadRegisteredPeers();
-    setupCurveTooltip();
-    setInterval(fetchNetworkState, 2000);
-    fetchNetworkState();
-    setTimeout(renderMonetaryCurve, 200);
-</script>
+<script src="app.js" defer></script>
 </body>
 </html>

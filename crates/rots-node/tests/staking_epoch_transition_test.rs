@@ -6,7 +6,9 @@ use rots_consensus_types::{Block, BlockHeader, QuorumCertificate, ValidatorInfo,
 use rots_crypto_hash::{hash512, Hash512, MerkleTree512};
 use rots_crypto_pqc::MlDsa87KeyPair;
 use rots_mempool::{Mempool, MempoolConfig};
-use rots_node::cluster::consensus_worker::{compute_global_state_root, ConsensusWorker};
+use rots_node::cluster::consensus_worker::{
+    compute_epoch_entropy_root, compute_global_state_root_with_entropy, ConsensusWorker,
+};
 use rots_node::cluster::genesis::ClusterGenesis;
 use rots_staking::{EpochSchedule, StakingPool, MINIMUM_VALIDATOR_STAKE};
 use rots_storage::Database;
@@ -220,7 +222,8 @@ fn create_certified_block(
     if !justify_qc.is_genesis() {
         epoch_qc_entropy.push(justify_qc.signatures_commitment());
     }
-    if test_pool.schedule().is_epoch_boundary(height) {
+    let is_boundary = test_pool.schedule().is_epoch_boundary(height);
+    if is_boundary {
         let committee_size = test_pool.active_committee().validators().len().max(1);
         let _ = test_pool.try_epoch_transition_with_entropy(
             height,
@@ -229,10 +232,16 @@ fn create_certified_block(
             committee_size,
         );
     }
-    let state_root = compute_global_state_root(
+    let entropy_root = if is_boundary {
+        rots_crypto_hash::Hash512::ZERO
+    } else {
+        compute_epoch_entropy_root(epoch_hashes, epoch_qc_entropy)
+    };
+    let state_root = compute_global_state_root_with_entropy(
         test_utxo.state_root(),
         Some(test_pool.state_root()),
         None,
+        Some(entropy_root),
     );
 
     let mut header = BlockHeader {
@@ -245,6 +254,7 @@ fn create_certified_block(
         proposer,
         justify_qc,
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let prop_digest = header.proposal_sign_digest();
     header.proposer_signature = proposer_kp

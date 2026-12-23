@@ -65,6 +65,16 @@ pub enum MessageType {
     GetStateSnapshot = 0x26,
     /// Respuesta con snapshot de estado UTXO verificado.
     StateSnapshotResponse = 0x27,
+    /// Anuncio GossipSub de identificadores disponibles (`IHAVE`).
+    IHave = 0x28,
+    /// Solicitud GossipSub de mensajes por identificador (`IWANT`).
+    IWant = 0x29,
+    /// Suscripción GossipSub a tópicos de shard (`0` = Beacon/Global, `1..S-1` = shards).
+    SubscribeTopics = 0x2A,
+    /// Envoltorio explícito de tópico de shard (`1..=63`) para aislamiento P2P estricto (ALTA-01 / CRIT-01).
+    TopicEnvelope = 0x2B,
+    /// Fragmento de trama multiplexada anti-HOL (uso interno en `FramedConnection`).
+    ChunkedFrame = 0x2F,
 }
 
 impl TryFrom<u8> for MessageType {
@@ -97,6 +107,11 @@ impl TryFrom<u8> for MessageType {
             0x25 => Ok(Self::BlockTxsResponse),
             0x26 => Ok(Self::GetStateSnapshot),
             0x27 => Ok(Self::StateSnapshotResponse),
+            0x28 => Ok(Self::IHave),
+            0x29 => Ok(Self::IWant),
+            0x2A => Ok(Self::SubscribeTopics),
+            0x2B => Ok(Self::TopicEnvelope),
+            0x2F => Ok(Self::ChunkedFrame),
             other => Err(NetworkError::UnknownMessageType(other)),
         }
     }
@@ -199,13 +214,15 @@ pub enum NetworkMessage {
     },
     /// Petición de snapshot de estado UTXO para State Sync.
     GetStateSnapshot,
-    /// Respuesta con snapshot serializado del estado UTXO autenticado por cabecera + QuorumCertificate BFT.
+    /// Respuesta con snapshot serializado del estado UTXO autenticado por par 2-Chain (cabecera H + QC + cabecera H+1 + child_QC).
     StateSnapshotResponse {
         height: BlockHeight,
         state_root: Hash512,
         snapshot_bytes: Vec<u8>,
         header: Option<Box<BlockHeader>>,
         quorum_cert: Option<QuorumCertificate>,
+        child_header: Option<Box<BlockHeader>>,
+        child_qc: Option<QuorumCertificate>,
     },
     /// Desafío criptográfico enviado durante el handshake para autenticar la identidad del peer.
     HandshakeChallenge {
@@ -221,6 +238,38 @@ pub enum NetworkMessage {
         /// ID del validador (hash BLAKE3-512 de su clave pública).
         validator_id: Vec<u8>,
     },
+    /// Anuncio GossipSub de mensajes disponibles por prefijo de 32 bytes (anti-saturación Tor).
+    /// `topic`: `0` = Beacon/Global, `1..S-1` = shard asignado.
+    IHave {
+        topic: u8,
+        ids: Vec<[u8; 32]>,
+    },
+    /// Solicitud GossipSub de mensajes faltantes por prefijo de 32 bytes en `topic`.
+    IWant {
+        topic: u8,
+        ids: Vec<[u8; 32]>,
+    },
+    /// Declaración de suscripción a tópicos de shard (`0` siempre implícito + shards asignados)
+    /// para aislamiento de ancho de banda sobre Tor/I2P.
+    SubscribeTopics {
+        topics: Vec<u8>,
+    },
+    /// Mensaje de protocolo encapsulado con etiqueta explícita de tópico de shard (`1..=63`).
+    TopicEnvelope {
+        topic: u8,
+        payload: Box<NetworkMessage>,
+    },
+}
+
+/// Prioridad de cola de salida por peer para evitar Head-of-Line blocking y desconexiones en Tor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MessagePriority {
+    /// Mensajes críticos de consenso y control (nunca bloqueados por tráfico bulk).
+    Critical,
+    /// Bloques compactos, peticiones de TXs faltantes, crLists y PEX.
+    Normal,
+    /// Transacciones completas, bloques completos y sincronización histórica/snapshots.
+    Bulk,
 }
 
 impl NetworkMessage {
@@ -252,6 +301,48 @@ impl NetworkMessage {
             Self::StateSnapshotResponse { .. } => MessageType::StateSnapshotResponse,
             Self::HandshakeChallenge { .. } => MessageType::HandshakeChallenge,
             Self::HandshakeChallengeResponse { .. } => MessageType::HandshakeChallengeResponse,
+            Self::IHave { .. } => MessageType::IHave,
+            Self::IWant { .. } => MessageType::IWant,
+            Self::SubscribeTopics { .. } => MessageType::SubscribeTopics,
+            Self::TopicEnvelope { .. } => MessageType::TopicEnvelope,
+        }
+    }
+
+    /// Clasifica el mensaje en la cola de prioridad correspondiente (`Critical`, `Normal` o `Bulk`).
+    pub fn priority(&self) -> MessagePriority {
+        match self {
+            Self::Handshake { .. }
+            | Self::HandshakeAck { .. }
+            | Self::HandshakeChallenge { .. }
+            | Self::HandshakeChallengeResponse { .. }
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::GossipVote { .. }
+            | Self::GossipQc { .. }
+            | Self::GossipTimeoutVote { .. }
+            | Self::GossipTimeoutCert { .. }
+            | Self::SubscribeTopics { .. } => MessagePriority::Critical,
+
+            Self::IHave { .. }
+            | Self::IWant { .. }
+            | Self::GossipCompactBlock { .. }
+            | Self::GetBlockTxs { .. }
+            | Self::GossipCrList { .. }
+            | Self::GossipSignedCrList { .. }
+            | Self::GossipDecryptionShare { .. }
+            | Self::GetPeers
+            | Self::PeersList { .. } => MessagePriority::Normal,
+
+            Self::GossipTx { .. }
+            | Self::GossipEncryptedTx { .. }
+            | Self::GossipBlock { .. }
+            | Self::BlockTxsResponse { .. }
+            | Self::GetBlocks { .. }
+            | Self::BlocksResponse { .. }
+            | Self::GetStateSnapshot
+            | Self::StateSnapshotResponse { .. } => MessagePriority::Bulk,
+
+            Self::TopicEnvelope { payload, .. } => payload.priority(),
         }
     }
 }

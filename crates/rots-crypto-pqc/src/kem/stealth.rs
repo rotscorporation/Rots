@@ -63,9 +63,9 @@ impl PqcKemKeyPair {
         self.encaps_key.clone().into_bytes()
     }
 
-    /// Retorna los bytes serializados de la clave privada (3168 bytes).
-    pub fn secret_key_bytes(&self) -> [u8; ML_KEM_1024_SECRET_KEY_SIZE] {
-        self.decaps_key.clone().into_bytes()
+    /// Retorna los bytes serializados de la clave privada (3168 bytes) protegidos con `Zeroizing` (B-02).
+    pub fn secret_key_bytes(&self) -> zeroize::Zeroizing<[u8; ML_KEM_1024_SECRET_KEY_SIZE]> {
+        zeroize::Zeroizing::new(self.decaps_key.clone().into_bytes())
     }
 
     /// Reconstruye el par de claves a partir de los bytes de la clave privada (3168 bytes).
@@ -149,6 +149,13 @@ impl PqcStealthAddress {
         let kem_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
         offset += 4;
 
+        if kem_len != ML_KEM_1024_PUBLIC_KEY_SIZE {
+            return Err(PqcError::InvalidPublicKeyLength {
+                expected: ML_KEM_1024_PUBLIC_KEY_SIZE,
+                found: kem_len,
+            });
+        }
+
         let kem_end = offset
             .checked_add(kem_len)
             .and_then(|v| v.checked_add(4))
@@ -161,6 +168,12 @@ impl PqcStealthAddress {
 
         let spend_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
         offset += 4;
+
+        if spend_len == 0 || spend_len > 8_192 {
+            return Err(PqcError::DeserializationError(
+                "Longitud de spend_public_key inválida en PqcStealthAddress".into(),
+            ));
+        }
 
         let spend_end = offset
             .checked_add(spend_len)
@@ -220,8 +233,11 @@ pub fn encaps_stealth(recipient_kem_pk: &[u8]) -> Result<PqcEncapsulationResult,
     })
 }
 
-/// Desencapsula el secreto compartido utilizando la clave privada ML-KEM-1024 del receptor.
-pub fn decaps_stealth(recipient_kem_sk: &[u8], ciphertext: &[u8]) -> Result<[u8; SHARED_SECRET_SIZE], PqcError> {
+/// Desencapsula el secreto compartido utilizando la clave privada ML-KEM-1024 del receptor (RAII Zeroizing, AUD9-B01).
+pub fn decaps_stealth(
+    recipient_kem_sk: &[u8],
+    ciphertext: &[u8],
+) -> Result<zeroize::Zeroizing<[u8; SHARED_SECRET_SIZE]>, PqcError> {
     if recipient_kem_sk.len() != ML_KEM_1024_SECRET_KEY_SIZE {
         return Err(PqcError::InvalidSecretKeyLength {
             expected: ML_KEM_1024_SECRET_KEY_SIZE,
@@ -256,7 +272,7 @@ pub fn decaps_stealth(recipient_kem_sk: &[u8], ciphertext: &[u8]) -> Result<[u8;
         .try_decaps(&ct_obj)
         .map_err(|e| PqcError::DecapsulationError(format!("Error decapsulando ML-KEM: {:?}", e)))?;
 
-    Ok(shared_secret.into_bytes())
+    Ok(zeroize::Zeroizing::new(shared_secret.into_bytes()))
 }
 
 /// Deriva la etiqueta de vinculación unidireccional `key_tag` independiente de `cipher_key` y `rho`.
@@ -299,29 +315,32 @@ pub fn derive_stealth_one_time_key(
     out
 }
 
-/// Deriva la clave simétrica para cifrar el monto y factor de cegado con diversificador de salida.
+/// Deriva la clave simétrica para cifrar el monto y factor de cegado con diversificador de salida (RAII Zeroizing, AUD9-B01).
 pub fn derive_stealth_amount_cipher_key(
     shared_secret: &[u8; SHARED_SECRET_SIZE],
     output_index: u32,
-) -> [u8; 32] {
+) -> zeroize::Zeroizing<[u8; 32]> {
     let mut material = [0u8; SHARED_SECRET_SIZE + 4];
     material[0..SHARED_SECRET_SIZE].copy_from_slice(shared_secret);
     material[SHARED_SECRET_SIZE..].copy_from_slice(&output_index.to_le_bytes());
     let key = blake3::derive_key(DOMAIN_PQC_AMOUNT_CIPHER, &material);
     material.zeroize();
-    key
+    zeroize::Zeroizing::new(key)
 }
 
-/// Deriva el factor de cegado / trampa $\rho$ post-cuántico.
-pub fn derive_stealth_rho(shared_secret: &[u8; SHARED_SECRET_SIZE], output_index: u32) -> [u8; 32] {
+/// Deriva el factor de cegado / trampa $\rho$ post-cuántico (RAII Zeroizing, AUD9-B01).
+pub fn derive_stealth_rho(
+    shared_secret: &[u8; SHARED_SECRET_SIZE],
+    output_index: u32,
+) -> zeroize::Zeroizing<[u8; 32]> {
     let mut data = [0u8; SHARED_SECRET_SIZE + 4];
     data[0..SHARED_SECRET_SIZE].copy_from_slice(shared_secret);
     data[SHARED_SECRET_SIZE..].copy_from_slice(&output_index.to_le_bytes());
     let mut hasher = blake3::Hasher::new_derive_key(DOMAIN_PQC_RHO);
     hasher.update(&data);
     data.zeroize();
-    let mut rho = [0u8; 32];
-    hasher.finalize_xof().fill(&mut rho);
+    let mut rho = zeroize::Zeroizing::new([0u8; 32]);
+    hasher.finalize_xof().fill(&mut *rho);
     rho
 }
 
@@ -335,7 +354,9 @@ pub fn compute_pqc_commitment(amount: u128, one_time_key: &Hash512, rho: &[u8; 3
     data.extend_from_slice(&amount.to_le_bytes());
     data.extend_from_slice(one_time_key.as_bytes());
     data.extend_from_slice(rho);
-    hash512_with_domain(DOMAIN_PQC_COMMITMENT, &data)
+    let out = hash512_with_domain(DOMAIN_PQC_COMMITMENT, &data);
+    data.zeroize();
+    out
 }
 
 /// Cifra simétricamente la carga útil confidencial (monto de 16 bytes y $\rho$ de 32 bytes)
@@ -386,7 +407,7 @@ pub fn decrypt_stealth_payload(
     cipher_key: &[u8; 32],
     payload: &[u8],
     output_index: u32,
-) -> Result<(u128, [u8; 32]), PqcError> {
+) -> Result<(u128, zeroize::Zeroizing<[u8; 32]>), PqcError> {
     if payload.len() != ENCRYPTED_PAYLOAD_SIZE {
         return Err(PqcError::PayloadDecryptionError(format!(
             "Longitud de carga útil inválida: se esperaban {} bytes, se encontraron {}",
@@ -425,7 +446,7 @@ pub fn decrypt_stealth_payload(
     }
 
     let amount = u128::from_le_bytes(plaintext[0..16].try_into().unwrap());
-    let mut rho = [0u8; 32];
+    let mut rho = zeroize::Zeroizing::new([0u8; 32]);
     rho.copy_from_slice(&plaintext[16..48]);
 
     plaintext.zeroize();

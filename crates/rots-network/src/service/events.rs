@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 use rots_consensus_types::{
-    Block, BlockHeader, QuorumCertificate, TimeoutCertificate, TimeoutVote, Vote,
+    Block, BlockHeader, QuorumCertificate, ShardId, TimeoutCertificate, TimeoutVote, Vote,
 };
 use rots_crypto_hash::Hash512;
 use rots_crypto_threshold::decryption::DecryptionShare;
@@ -120,14 +120,21 @@ pub enum NetworkEvent {
     StateSnapshotRequested {
         from: SocketAddr,
     },
-    /// Snapshot de estado UTXO recibido de un peer, acompañado opcionalmente por su cabecera y QC BFT.
+    /// Snapshot de estado UTXO recibido de un peer, acompañado de su prueba 2-Chain HotStuff (H + QC + H+1 + child_QC).
     StateSnapshotReceived {
         height: BlockHeight,
         state_root: Hash512,
         snapshot_bytes: Vec<u8>,
         header: Option<Box<BlockHeader>>,
         quorum_cert: Option<QuorumCertificate>,
+        child_header: Option<Box<BlockHeader>>,
+        child_qc: Option<QuorumCertificate>,
         from: SocketAddr,
+    },
+    /// Evento P2P perteneciente explícitamente a un shard secundario (`shard_id >= 1`, CRIT-01 / ALTA-01).
+    ShardEvent {
+        shard_id: ShardId,
+        event: Box<NetworkEvent>,
     },
 }
 
@@ -178,6 +185,11 @@ pub enum NetworkCommand {
     ConnectEndpoint {
         endpoint: String,
     },
+    /// Inicia una conexión de salida hacia un endpoint público no confiable (PEX/discovery),
+    /// rechazando direcciones literales no globales mediante `PeerConnector::connect_public`.
+    ConnectPublicEndpoint {
+        endpoint: String,
+    },
     /// Desconecta a un peer específico.
     DisconnectPeer {
         addr: SocketAddr,
@@ -189,4 +201,11 @@ pub enum NetworkCommand {
     },
     /// Actualiza la altura local máxima conocida para anunciar en handshakes P2P.
     UpdateLocalHeight(BlockHeight),
+    /// Actualiza la suscripción local de tópicos de shard (`0..=63`) y la anuncia a los peers conectados.
+    SubscribeTopics(Vec<u8>),
+    /// Difunde un mensaje aislado exclusivamente a los peers suscritos al tópico de shard `topic` (`0..=63`).
+    BroadcastForTopic {
+        topic: u8,
+        message: Box<NetworkMessage>,
+    },
 }

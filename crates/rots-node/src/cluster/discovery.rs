@@ -9,6 +9,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_DISCOVERY_RESP_BYTES: u64 = 4 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 pub struct DiscoveryValidatorEntry {
     #[serde(alias = "endpoint", alias = "address", alias = "peer")]
@@ -255,9 +257,20 @@ impl PeerDiscovery {
             .call()
             .map_err(|e| format!("Fallo en petición HTTP a {}: {}", url, e))?;
 
+        let mut buf = Vec::new();
         response
-            .into_string()
-            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))
+            .into_reader()
+            .take(MAX_DISCOVERY_RESP_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Error al leer cuerpo de respuesta desde {}: {}", url, e))?;
+        if buf.len() as u64 > MAX_DISCOVERY_RESP_BYTES {
+            return Err(format!(
+                "Respuesta HTTP desde {} excede el límite máximo de {} bytes",
+                url, MAX_DISCOVERY_RESP_BYTES
+            ));
+        }
+        String::from_utf8(buf)
+            .map_err(|e| format!("Respuesta HTTP desde {} no es UTF-8 válido: {}", url, e))
     }
 
     fn http_post_json(url: &str, json_body: &str, tor_only: bool) -> Result<(u16, String), String> {
@@ -283,7 +296,20 @@ impl PeerDiscovery {
             .map_err(|e| format!("Fallo en petición POST de registro a {}: {}", url, e))?;
 
         let status = response.status();
-        let text = response.into_string().unwrap_or_default();
+        let mut buf = Vec::new();
+        response
+            .into_reader()
+            .take(MAX_DISCOVERY_RESP_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("Error al leer respuesta POST desde {}: {}", url, e))?;
+        if buf.len() as u64 > MAX_DISCOVERY_RESP_BYTES {
+            return Err(format!(
+                "Respuesta HTTP POST desde {} excede el límite máximo de {} bytes",
+                url, MAX_DISCOVERY_RESP_BYTES
+            ));
+        }
+        let text = String::from_utf8(buf)
+            .map_err(|e| format!("Respuesta HTTP POST desde {} no es UTF-8 válido: {}", url, e))?;
         if (200..300).contains(&status) {
             Ok((status, text))
         } else {
@@ -291,7 +317,7 @@ impl PeerDiscovery {
         }
     }
 
-    fn parse_http_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    pub fn parse_http_url(url: &str) -> Result<(bool, String, u16, String), String> {
         let trimmed = url.trim();
         let (is_https, rest) = if let Some(r) = trimmed.strip_prefix("https://") {
             (true, r)
@@ -316,6 +342,18 @@ impl PeerDiscovery {
 
         if host.is_empty() {
             return Err(format!("Host vacío en URL '{}'", url));
+        }
+        if host
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+            || path
+                .chars()
+                .any(|c| c.is_ascii_control() || c.is_ascii_whitespace())
+        {
+            return Err(format!(
+                "URL contiene caracteres de control o espacios inválidos: '{}'",
+                url
+            ));
         }
         Ok((is_https, host, port, path.to_string()))
     }
@@ -412,7 +450,6 @@ impl PeerDiscovery {
             )
         };
 
-        const MAX_DISCOVERY_RESP_BYTES: u64 = 4 * 1024 * 1024;
         let mut raw_resp = Vec::new();
         if is_https {
             let root_store = rustls::RootCertStore {
@@ -430,13 +467,28 @@ impl PeerDiscovery {
                 .write_all(req_str.as_bytes())
                 .and_then(|_| tls_stream.flush())
                 .map_err(|e| format!("Error enviando HTTPS vía Tor a {}: {}", url, e))?;
-            let _ = tls_stream.take(MAX_DISCOVERY_RESP_BYTES).read_to_end(&mut raw_resp);
+            if let Err(e) = tls_stream
+                .take(MAX_DISCOVERY_RESP_BYTES.saturating_add(1))
+                .read_to_end(&mut raw_resp)
+            {
+                if !(e.kind() == std::io::ErrorKind::UnexpectedEof && !raw_resp.is_empty()) {
+                    return Err(format!("Error leyendo respuesta HTTPS vía Tor desde {}: {}", url, e));
+                }
+            }
         } else {
             let mut tcp = tcp;
             tcp.write_all(req_str.as_bytes())
                 .and_then(|_| tcp.flush())
                 .map_err(|e| format!("Error enviando HTTP vía Tor a {}: {}", url, e))?;
-            let _ = tcp.take(MAX_DISCOVERY_RESP_BYTES).read_to_end(&mut raw_resp);
+            tcp.take(MAX_DISCOVERY_RESP_BYTES.saturating_add(1))
+                .read_to_end(&mut raw_resp)
+                .map_err(|e| format!("Error leyendo respuesta HTTP vía Tor desde {}: {}", url, e))?;
+        }
+        if raw_resp.len() as u64 > MAX_DISCOVERY_RESP_BYTES {
+            return Err(format!(
+                "Respuesta de descubrimiento excede el límite de {} bytes desde {}",
+                MAX_DISCOVERY_RESP_BYTES, url
+            ));
         }
 
         let sep_pos = raw_resp

@@ -1,6 +1,6 @@
 //! Par de claves Falcon-1024 / FN-DSA-1024 (NIST Nivel 5).
 
-use falcon::prelude::{DomainSeparation, FnDsaKeyPair};
+use falcon::prelude::FnDsaKeyPair;
 
 use crate::error::PqcError;
 use crate::falcon::public_key::Falcon1024PublicKey;
@@ -8,9 +8,8 @@ use crate::falcon::secret_key::Falcon1024SecretKey;
 use crate::falcon::signature::Falcon1024Signature;
 use crate::traits::PqcKeyPair;
 
-/// Par de claves post-cuánticas Falcon-1024.
+/// Par de claves post-cuánticas Falcon-1024 (sin duplicar `FnDsaKeyPair`; delega firma en `secret_key`).
 pub struct Falcon1024KeyPair {
-    inner: FnDsaKeyPair,
     public_key: Falcon1024PublicKey,
     secret_key: Falcon1024SecretKey,
 }
@@ -25,7 +24,6 @@ impl Falcon1024KeyPair {
         let secret_key = Falcon1024SecretKey::from_bytes(inner.private_key().to_vec())?;
 
         Ok(Self {
-            inner,
             public_key,
             secret_key,
         })
@@ -44,7 +42,6 @@ impl Falcon1024KeyPair {
         let secret_key = Falcon1024SecretKey::from_bytes(inner.private_key().to_vec())?;
 
         Ok(Self {
-            inner,
             public_key,
             secret_key,
         })
@@ -73,12 +70,7 @@ impl Falcon1024KeyPair {
         message: &[u8],
         context: &[u8],
     ) -> Result<Falcon1024Signature, PqcError> {
-        let sig = self
-            .inner
-            .sign(message, &DomainSeparation::Context(context))
-            .map_err(|_| PqcError::SigningError("Fallo al firmar con par Falcon-1024".into()))?;
-
-        Falcon1024Signature::from_bytes(sig.to_bytes().to_vec())
+        self.secret_key.sign_message_with_context(message, context)
     }
 }
 

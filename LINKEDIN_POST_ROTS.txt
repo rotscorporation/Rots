@@ -1,0 +1,50 @@
+ROTS Network: por qué construimos una blockchain post-cuántica desde cero en Rust (Arquitectura Zero-Elliptic-Curve)
+
+Hace tiempo decidimos dejar de parchear problemas viejos en blockchains pensadas hace quince años y construir algo propio, desde la primera línea de código hasta el último byte de red, escrito al 100% en Rust a lo largo de 18 crates modulares. Así nació ROTS Network: una cadena de bloques de Capa 1 diseñada desde cero para resistir adversarios con computación cuántica a gran escala, eliminar el abuso del MEV, proteger la privacidad del usuario y ofrecer una economía sana sin sobresaltos.
+
+1. Criptografía Post-Cuántica pura (0% Curvas Elípticas)
+La mayoría de las redes actuales —incluida Bitcoin y Ethereum— dependen de curvas elípticas clásicas (ECDSA, Ed25519 o BLS). Hoy funcionan, pero en cuanto exista un procesador cuántico capaz de ejecutar el algoritmo de Shor, cualquier clave pública expuesta quedará vulnerable. En ROTS eliminamos el 100% de las curvas elípticas de todo el stack:
+- Firmas Digitales NIST Nivel 5: Las billeteras firman con ML-DSA-87 (FIPS 204), Falcon-1024 (FIPS 206) o un esquema Híbrido Dual que exige simultáneamente la validez de ambas familias de retículos.
+- Billeteras Soberanas: Cifradas en disco con Argon2id + BLAKE3-XOF, recuperables mediante una frase semilla de 33 palabras (256 bits de entropía + checksum), y con soporte nativo en navegador mediante WebAssembly (rots-wasm).
+- Hashing e Integridad: Todo se sella con BLAKE3-512 con separación estricta de dominios, direcciones de 128 caracteres hexadecimales (y formato Bech32m rots1...) y árboles de Merkle inmunes a ataques de duplicación.
+- Transporte P2P e Identidad Confidencial: Intercambio de claves efímero mediante ML-KEM-1024 (FIPS 203) y direcciones stealth confidenciales.
+
+2. Consenso 2-Chain HotStuff BFT y Agregación STARK
+En lugar de usar cuentas globales como en la EVM, ROTS opera bajo un modelo UTXO puro, lo que permite validar transacciones en paralelo y mantener el estado limpio.
+El consenso no depende de minería Proof-of-Work ni de esperas eternas: implementamos un motor 2-Chain HotStuff BFT con tolerancia a fallos bizantinos (N = 3f + 1), quórum supermayoritario (> 2/3 del stake) y View-Change sincronizado ante líderes caídos.
+- Cadencia: 1 bloque cada 10 segundos (8.640 bloques diarios) con finalidad determinista inmediata.
+- Agregación STARK / FRI: Para que verificar múltiples firmas post-cuánticas no sea un cuello de botella en comités grandes, los certificados de quórum se comprimen en una prueba STARK/FRI sobre el cuerpo finito Goldilocks (p = 2^64 - 2^32 + 1), verificable en paralelo y en tiempo constante.
+
+3. Mempool Cifrada Anti-MEV y Privacidad Zero-Knowledge
+Para erradicar el front-running, los sándwich attacks y la censura en mempool:
+- Cifrado por Umbral: El usuario cifra su transacción con BLAKE3-XOF AEAD bajo una clave efímera dividida mediante Shamir Secret Sharing sobre F_{2^255-19} y encapsulada con ML-KEM-1024 para los validadores. Solo tras sellar el orden del bloque en BFT se revelan las cuotas y se descifra la transacción.
+- Listas de Inclusión Forzada (crLists): Impiden que un líder censure transacciones válidas envejecidas en mempool.
+- Privacidad ZK sin curvas elípticas: Motor STARK/FRI en Rust puro con pruebas de rango nativas de 128 bits, compromisos ocultantes BLAKE3-512 y nullifiers (PqcNullifier) para prevenir doble gasto sin revelar identidad ni monto.
+
+4. Capacidad y Velocidad frente a Bitcoin
+Mientras Bitcoin produce un bloque cada 10 minutos (600 segundos) con ~2.000 a 3.500 transacciones (3 a 7 TPS y ~60 minutos para 6 confirmaciones), ROTS genera un bloque cada 10 segundos —60 veces más rápido—.
+Sin relleno artificial: si no hay transacciones pendientes, el bloque pesa apenas lo que ocupa su cabecera (~1 a 2 KB). Y bajo carga real, incluso con firmas post-cuánticas pesadas, cada bloque llega a empaquetar hasta 6.000 transacciones, alcanzando 600 TPS sostenidos directamente en L1 (sin sharding) con finalidad en segundos.
+Además, al escalar horizontalmente a 4 shards en paralelo (6.000 TX por bloque cada 10 segundos en cada shard), la red puede alcanzar hasta 24.000 transacciones cada 10 segundos (2.400 TPS teóricos, o entre ~1.920 y ~2.160 TPS efectivos considerando tráfico cross-shard), gracias al modelo UTXO puro y a la agregación de pruebas STARK/FRI.
+
+5. Descentralización Real, Tor Nativo y Almacenamiento Escalable
+- Experiencia 1-Clic: Cualquier persona puede descargar el ejecutable único (rots-node.exe), elegir idioma (español o inglés) en la terminal interactiva, crear su billetera y levantar un nodo sin memorizar comandos complejos.
+- Privacidad de Red: Red P2P nativa sobre Tor v3 (.onion) con aprovisionamiento autónomo de Hidden Services, modo anti-fuga de IP (tor_only) y descubrimiento descentralizado vía Cloudflare.
+- Staking Accesible: Para ser validador activo no hace falta ser una ballena: alcanza con hacer staking de 1 ROTS desde el menú, entrando automáticamente al comité ponderado por época (cada 100 bloques). Además, el protocolo incluye slashing ante equivocación y reciclaje de fondos hacia futuras recompensas.
+- Almacenamiento Sharded y State Sync: BlockStore con sharding en disco, snapshots UTXO atómicos con WAL incremental y poda automática de cuerpos de bloque mayores a 31 días (669.600 bloques), permitiendo que nodos nuevos sincronicen directamente el estado verificado.
+- Ecosistema Web y Puente EVM: Explorador web integrado con billetera WASM y contratos puente (RotsVault / WrappedRots) para interoperabilidad.
+
+6. Política Monetaria Determinista (2026 – 2050)
+En vez de halvings abruptos que recortan de golpe el 50% de los ingresos cada cuatro años, ROTS sigue una curva elíptica determinista continua, calculada con aritmética entera pura de 128 y 256 bits para evitar cualquier error de punto flotante:
+
+S(t) = 100.000.000 * sqrt(1 - (1 - t / 290)^2)
+
+- Suministro Máximo Inmutable: 100.000.000 ROTS.
+- Precisión de 18 Decimales: Estructurados en cuatro niveles de un millón en un millón:
+  * 1 ROTS = 1.000.000 Sudakas
+  * 1 Sudaka = 1.000.000 Kellys
+  * 1 Kelly = 1.000.000 Allianz (unidad atómica indivisible, 10^-18 ROTS, totalizando 10^26 Allianz).
+- Horizonte de Emisión: Comenzó en octubre de 2026 y se extenderá durante 290 meses (8.700 días / 187.920.000 bloques) hasta diciembre de 2050, entregando mayor incentivo al inicio para consolidar la seguridad y desacelerando suavemente hasta llegar a subsidio cero, sosteniéndose luego exclusivamente con comisiones de transacción.
+
+ROTS Network no es un fork ni una promesa en un whitepaper: es software en producción, escrito en Rust de principio a fin, listo para correr en un clic y preparado para las próximas décadas.
+
+#Rust #Blockchain #PostQuantum #Cryptography #PQC #BFT #STARK #ZeroKnowledge #Tor #Web3 #SoftwareEngineering

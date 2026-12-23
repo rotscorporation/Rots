@@ -4,7 +4,8 @@ use std::collections::HashSet;
 use fips203::ml_kem_1024;
 use zeroize::Zeroize;
 use rots_consensus_types::{
-    block::hash_equivocation_pair, Block, BlockHeader, QuorumCertificate, TimeoutCertificate,
+    block::{hash_equivocation_pair, hash_shard_equivocation},
+    Block, BlockHeader, QuorumCertificate, ShardHeaderAnchor, ShardId, TimeoutCertificate,
     TimeoutVote, ValidatorSet, ViewNumber, Vote,
 };
 use rots_crypto_hash::{hash512, Hash512, MerkleTree512};
@@ -30,6 +31,7 @@ pub const PREVIOUS_COMMITTEE_GRACE_VIEWS: u64 = 16;
 /// Es genérico sobre el algoritmo criptográfico post-cuántico `K: PqcKeyPair`,
 /// admitiendo de forma polimórfica ML-DSA-87 (por defecto), Falcon-1024 o esquema Híbrido dual.
 pub struct BftEngine<K: PqcKeyPair = MlDsa87KeyPair> {
+    pub shard_id: ShardId,
     pub validator_set: ValidatorSet,
     pub previous_validator_set: Option<ValidatorSet>,
     pub previous_validator_set_expiry_view: Option<ViewNumber>,
@@ -45,10 +47,16 @@ pub struct BftEngine<K: PqcKeyPair = MlDsa87KeyPair> {
 }
 
 impl<K: PqcKeyPair> BftEngine<K> {
-    /// Inicializa un nuevo motor BFT para el validador especificado en memoria.
+    /// Inicializa un nuevo motor BFT para el validador especificado en memoria (Shard 0 / Monolithic).
     pub fn new(validator_set: ValidatorSet, my_keypair: K) -> Self {
+        Self::new_for_shard(ShardId::BEACON, validator_set, my_keypair)
+    }
+
+    /// Inicializa un nuevo motor BFT parametrizado explícitamente para `shard_id`.
+    pub fn new_for_shard(shard_id: ShardId, validator_set: ValidatorSet, my_keypair: K) -> Self {
         let my_id = hash512(my_keypair.public_key().as_bytes());
         Self {
+            shard_id,
             validator_set,
             previous_validator_set: None,
             previous_validator_set_expiry_view: None,
@@ -70,6 +78,16 @@ impl<K: PqcKeyPair> BftEngine<K> {
         my_keypair: K,
         storage_dir: P,
     ) -> Result<Self, BftError> {
+        Self::new_for_shard_with_storage(ShardId::BEACON, validator_set, my_keypair, storage_dir)
+    }
+
+    /// Inicializa un nuevo motor BFT para `shard_id` persistiendo `SafetyRules` en disco.
+    pub fn new_for_shard_with_storage<P: AsRef<std::path::Path>>(
+        shard_id: ShardId,
+        validator_set: ValidatorSet,
+        my_keypair: K,
+        storage_dir: P,
+    ) -> Result<Self, BftError> {
         let my_id = hash512(my_keypair.public_key().as_bytes());
         let safety = SafetyRules::load_or_create(storage_dir)?;
         let mut pacemaker = Pacemaker::new();
@@ -79,6 +97,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
         }
 
         Ok(Self {
+            shard_id,
             validator_set,
             previous_validator_set: None,
             previous_validator_set_expiry_view: None,
@@ -106,8 +125,12 @@ impl<K: PqcKeyPair> BftEngine<K> {
         if let Some(last_voted) = self.safety.last_voted_view {
             self.pacemaker.advance_to(last_voted.next());
         }
-        self.state
-            .restore_from_committed(highest_qc, recent_blocks, committed_hashes);
+        self.state.restore_from_committed_for_shard(
+            highest_qc,
+            recent_blocks,
+            committed_hashes,
+            self.shard_id,
+        );
     }
 
     /// Permite especificar una dirección de billetera personalizada para recibir las recompensas Coinbase de minado.
@@ -215,14 +238,16 @@ impl<K: PqcKeyPair> BftEngine<K> {
             });
         }
 
-        // 2. Seleccionar transacciones respetando la crList anti-censura y el límite de peso
-        let mut txs = mempool.select_block_transactions(max_block_weight);
+        // 2. Seleccionar transacciones descontando el peso exacto de la Coinbase (MED-01)
+        let coinbase_weight = coinbase.size_bytes();
+        let regular_budget = max_block_weight.saturating_sub(coinbase_weight);
+        let mut txs = mempool.select_block_transactions(regular_budget);
         let mut current_weight: usize = txs.iter().map(|t| t.size_bytes()).sum();
 
         for req_tx in &crlist.required_transactions {
             if !txs.iter().any(|t| t.tx_id() == req_tx.tx_id()) {
                 let req_size = req_tx.size_bytes();
-                if current_weight.saturating_add(req_size) <= max_block_weight {
+                if current_weight.saturating_add(req_size) <= regular_budget {
                     current_weight = current_weight.saturating_add(req_size);
                     txs.push(req_tx.clone());
                 }
@@ -270,6 +295,103 @@ impl<K: PqcKeyPair> BftEngine<K> {
         all_txs: Vec<Transaction>,
         equivocations: Vec<(Vote, Vote)>,
     ) -> Result<Block, BftError> {
+        self.build_block_proposal_full(height, timestamp, state_root, all_txs, equivocations, None)
+    }
+
+    /// Ensambla el bloque propuesto con evidencias de equivocación y `BatchSignatureProof` STARK opcional.
+    pub fn build_block_proposal_full(
+        &mut self,
+        height: BlockHeight,
+        timestamp: u64,
+        state_root: Hash512,
+        all_txs: Vec<Transaction>,
+        equivocations: Vec<(Vote, Vote)>,
+        batch_sig_proof: Option<rots_consensus_types::BatchSignatureProof>,
+    ) -> Result<Block, BftError> {
+        self.build_block_proposal_sharded(
+            height,
+            timestamp,
+            state_root,
+            all_txs,
+            equivocations,
+            batch_sig_proof,
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Ensambla un bloque propuesto incluyendo opcionalmente `shard_anchors` e `incoming_receipts`
+    /// y firmando la cabecera con separación de dominio por `self.shard_id`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_block_proposal_sharded(
+        &mut self,
+        height: BlockHeight,
+        timestamp: u64,
+        state_root: Hash512,
+        all_txs: Vec<Transaction>,
+        equivocations: Vec<(Vote, Vote)>,
+        batch_sig_proof: Option<rots_consensus_types::BatchSignatureProof>,
+        shard_anchors: Vec<ShardHeaderAnchor>,
+        incoming_receipts: Vec<rots_consensus_types::ProvenCrossShardReceipt>,
+    ) -> Result<Block, BftError> {
+        self.build_block_proposal_sharded_full(
+            height,
+            timestamp,
+            state_root,
+            all_txs,
+            equivocations,
+            Vec::new(),
+            batch_sig_proof,
+            shard_anchors,
+            incoming_receipts,
+        )
+    }
+
+    /// Ensambla un bloque propuesto completo incluyendo evidencias de equivocación multi-shard
+    /// (`shard_equivocations`), comprometiéndolas en `tx_merkle_root` y construyendo `Block::new_sharded_full`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_block_proposal_sharded_full(
+        &mut self,
+        height: BlockHeight,
+        timestamp: u64,
+        state_root: Hash512,
+        all_txs: Vec<Transaction>,
+        equivocations: Vec<(Vote, Vote)>,
+        shard_equivocations: Vec<(ShardId, Vote, Vote)>,
+        batch_sig_proof: Option<rots_consensus_types::BatchSignatureProof>,
+        shard_anchors: Vec<ShardHeaderAnchor>,
+        incoming_receipts: Vec<rots_consensus_types::ProvenCrossShardReceipt>,
+    ) -> Result<Block, BftError> {
+        self.build_block_proposal_sharded_full_with_receipts_root(
+            height,
+            timestamp,
+            state_root,
+            Hash512::ZERO,
+            all_txs,
+            equivocations,
+            shard_equivocations,
+            batch_sig_proof,
+            shard_anchors,
+            incoming_receipts,
+        )
+    }
+
+    /// Ensambla un bloque propuesto completo comprometiendo explícitamente `outgoing_receipts_root`
+    /// en `BlockHeader` para anclaje criptográfico multi-validador en Shard 0 (C-01).
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_block_proposal_sharded_full_with_receipts_root(
+        &mut self,
+        height: BlockHeight,
+        timestamp: u64,
+        state_root: Hash512,
+        outgoing_receipts_root: Hash512,
+        all_txs: Vec<Transaction>,
+        equivocations: Vec<(Vote, Vote)>,
+        shard_equivocations: Vec<(ShardId, Vote, Vote)>,
+        batch_sig_proof: Option<rots_consensus_types::BatchSignatureProof>,
+        shard_anchors: Vec<ShardHeaderAnchor>,
+        incoming_receipts: Vec<rots_consensus_types::ProvenCrossShardReceipt>,
+    ) -> Result<Block, BftError> {
         let current_view = self.pacemaker.current_view();
         let expected_leader = self.validator_set.select_leader(current_view);
 
@@ -285,6 +407,18 @@ impl<K: PqcKeyPair> BftEngine<K> {
         let mut leaves: Vec<Hash512> = all_txs.iter().map(|t| t.tx_id()).collect();
         for (v1, v2) in &equivocations {
             leaves.push(hash_equivocation_pair(v1, v2));
+        }
+        for (sid, v1, v2) in &shard_equivocations {
+            leaves.push(hash_shard_equivocation(*sid, v1, v2));
+        }
+        if let Some(ref proof) = batch_sig_proof {
+            leaves.push(rots_consensus_types::hash_batch_sig_proof(proof));
+        }
+        for anchor in &shard_anchors {
+            leaves.push(anchor.anchor_hash());
+        }
+        for proven in &incoming_receipts {
+            leaves.push(proven.receipt.receipt_id());
         }
         let tree = MerkleTree512::from_leaves(&leaves)
             .map_err(|e| BftError::InvalidProposal(e.to_string()))?;
@@ -302,18 +436,27 @@ impl<K: PqcKeyPair> BftEngine<K> {
             proposer: self.my_id,
             justify_qc,
             proposer_signature: Vec::new(),
+            outgoing_receipts_root,
         };
-        let prop_digest = header.proposal_sign_digest();
+        let prop_digest = header.proposal_sign_digest_for_shard(self.shard_id);
         let prop_sig = self
             .my_keypair
             .sign(prop_digest.as_bytes())
             .map_err(|e| BftError::InvalidProposal(format!("Error firmando cabecera de bloque: {e}")))?;
         header.proposer_signature = prop_sig.to_bytes();
 
-        let block = Block::new_with_equivocations(header, all_txs, equivocations)
-            .map_err(|e| BftError::InvalidProposal(e.to_string()))?;
+        let block = Block::new_sharded_full(
+            header,
+            all_txs,
+            equivocations,
+            shard_equivocations,
+            batch_sig_proof,
+            shard_anchors,
+            incoming_receipts,
+        )
+        .map_err(|e| BftError::InvalidProposal(e.to_string()))?;
 
-        self.state.add_block(block.clone());
+        self.state.add_block_for_shard(block.clone(), self.shard_id);
         Ok(block)
     }
 
@@ -329,6 +472,12 @@ impl<K: PqcKeyPair> BftEngine<K> {
         max_block_weight: usize,
         state_root: Hash512,
     ) -> Result<Block, BftError> {
+        if !self.shard_id.is_beacon() {
+            return Err(BftError::InvalidProposal(format!(
+                "propose_block_with_state_root solo es válido para ShardId::BEACON (actual: {})",
+                self.shard_id
+            )));
+        }
         let subsidy = BlockRewardCalculator::block_reward(height, total_blocks)
             .map_err(|e| BftError::UtxoError(e.to_string()))?;
         let coinbase = CoinbaseBuilder::build(height, subsidy, self.reward_address, b"rots_bft_block")
@@ -357,31 +506,63 @@ impl<K: PqcKeyPair> BftEngine<K> {
         max_block_weight: usize,
         utxo_set: Option<&UtxoSet>,
     ) -> Result<Block, BftError> {
+        if !self.shard_id.is_beacon() {
+            return Err(BftError::InvalidProposal(format!(
+                "propose_block_with_utxo solo es válido para ShardId::BEACON (actual: {})",
+                self.shard_id
+            )));
+        }
         if let Some(set) = utxo_set {
             let mut simulated_set = set.clone();
 
-            let mut raw_txs = mempool.select_block_transactions(max_block_weight);
-            let mut current_weight: usize = raw_txs.iter().map(|t| t.size_bytes()).sum();
-            for req_tx in &crlist.required_transactions {
-                if !raw_txs.iter().any(|t| t.tx_id() == req_tx.tx_id()) {
-                    let req_size = req_tx.size_bytes();
-                    if current_weight.saturating_add(req_size) <= max_block_weight {
-                        current_weight = current_weight.saturating_add(req_size);
-                        raw_txs.push(req_tx.clone());
-                    }
-                }
-            }
+            // MED-01 / M-03: Calcular tamaño exacto de Coinbase antes de seleccionar TXs regulares
+            let coinbase_reserve_bytes = CoinbaseBuilder::build(
+                height,
+                Amount::ZERO,
+                self.reward_address,
+                b"ROTS BFT Block",
+            )
+            .map(|cb| cb.size_bytes())
+            .unwrap_or(256);
+            let regular_budget = max_block_weight.saturating_sub(coinbase_reserve_bytes);
+            let raw_txs = mempool.select_block_transactions(regular_budget);
 
-            // Filtrar y aplicar transacciones válidas directamente sobre el estado simulado,
-            // acumulando las comisiones exactas sin clonaciones de memoria redundantes (VULN-22)
-            let mut txs = Vec::with_capacity(raw_txs.len());
+            // AUD7-B04: Aplicar primero las transacciones válidas de la mempool registrando `accepted_weight` real,
+            // y luego rellenar cualquier espacio disponible con transacciones obligatorias de `crlist` para evitar
+            // rechazos espurios `InclusionListViolation` cuando TXs obsoletas de `raw_txs` son descartadas.
+            let mut txs = Vec::with_capacity(raw_txs.len() + crlist.required_transactions.len());
+            let mut accepted_ids = std::collections::HashSet::with_capacity(raw_txs.len());
+            let mut accepted_weight: usize = 0;
             let mut total_fees = Amount::ZERO;
             for tx in raw_txs {
+                let tx_size = tx.size_bytes();
+                if accepted_weight.saturating_add(tx_size) > regular_budget {
+                    continue;
+                }
                 if let Ok(fee) = simulated_set.apply_transaction(&tx, height) {
                     total_fees = total_fees
                         .checked_add(fee)
                         .map_err(|e| BftError::UtxoError(e.to_string()))?;
+                    accepted_weight = accepted_weight.saturating_add(tx_size);
+                    accepted_ids.insert(tx.tx_id());
                     txs.push(tx);
+                }
+            }
+            for req_tx in &crlist.required_transactions {
+                let req_id = req_tx.tx_id();
+                if accepted_ids.contains(&req_id) {
+                    continue;
+                }
+                let req_size = req_tx.size_bytes();
+                if accepted_weight.saturating_add(req_size) <= regular_budget {
+                    if let Ok(fee) = simulated_set.apply_transaction(req_tx, height) {
+                        total_fees = total_fees
+                            .checked_add(fee)
+                            .map_err(|e| BftError::UtxoError(e.to_string()))?;
+                        accepted_weight = accepted_weight.saturating_add(req_size);
+                        accepted_ids.insert(req_id);
+                        txs.push(req_tx.clone());
+                    }
                 }
             }
 
@@ -396,6 +577,12 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 .map_err(|e| BftError::UtxoError(e.to_string()))?;
 
             simulated_set.apply_coinbase(&coinbase, height);
+            rots_utxo::BlockApplicator::update_account_index_for_block(
+                &mut simulated_set,
+                &coinbase,
+                &txs,
+                height,
+            );
 
             let state_root = simulated_set.state_root();
 
@@ -462,7 +649,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 "Vista de QC cercana a u64::MAX rechazada".into(),
             ));
         }
-        match qc.verify(&self.validator_set) {
+        match qc.verify_for_shard(&self.validator_set, self.shard_id) {
             Ok(()) => {
                 if !qc.is_genesis() {
                     self.expire_previous_validator_set();
@@ -471,7 +658,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
             }
             Err(err) => {
                 if let Some(prev_set) = self.active_previous_validator_set(qc.view) {
-                    qc.verify(prev_set).map_err(|_| err.into())
+                    qc.verify_for_shard(prev_set, self.shard_id).map_err(|_| err.into())
                 } else {
                     Err(err.into())
                 }
@@ -486,6 +673,19 @@ impl<K: PqcKeyPair> BftEngine<K> {
         block: &Block,
         crlist: &InclusionList,
         max_block_weight: usize,
+    ) -> Result<(), BftError> {
+        self.prevalidate_proposal_with_utxo(block, crlist, max_block_weight, None)
+    }
+
+    /// Prevalida la propuesta con contexto `UtxoSet` opcional para la validación de `crList` (AUD-A02).
+    /// Permite excusar transacciones de la `crList` que ya sean inválidas o gastadas contra `utxo_set`,
+    /// evitando bloqueos de viveza por carreras entre bloques o `crList` envenenadas.
+    pub fn prevalidate_proposal_with_utxo(
+        &self,
+        block: &Block,
+        crlist: &InclusionList,
+        max_block_weight: usize,
+        utxo_set: Option<&UtxoSet>,
     ) -> Result<(), BftError> {
         let header = &block.header;
 
@@ -539,7 +739,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 actual: Box::new(header.proposer),
             });
         }
-        header.verify_proposer_signature(&expected_leader.public_key)?;
+        header.verify_proposer_signature_for_shard(&expected_leader.public_key, self.shard_id)?;
 
         // 3. Verificación del justify_qc (soporta transición de época solo dentro de ventana acotada)
         if header.justify_qc.view >= header.view {
@@ -548,9 +748,12 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 header.justify_qc.view, header.view
             )));
         }
-        if let Err(err) = header.justify_qc.verify(&self.validator_set) {
+        if let Err(err) = header.justify_qc.verify_for_shard(&self.validator_set, self.shard_id) {
             if let Some(prev_set) = self.active_previous_validator_set(header.justify_qc.view) {
-                header.justify_qc.verify(prev_set).map_err(|_| err)?;
+                header
+                    .justify_qc
+                    .verify_for_shard(prev_set, self.shard_id)
+                    .map_err(|_| err)?;
             } else {
                 return Err(err.into());
             }
@@ -571,19 +774,36 @@ impl<K: PqcKeyPair> BftEngine<K> {
             )));
         }
 
-        // 4. Verificación de peso máximo del bloque (incluyendo coinbase) y cumplimiento de la crList
+        // 4. Verificación de peso máximo del bloque (incluyendo coinbase y metadatos) y cumplimiento de la crList (MED-03)
         let total_weight = block.total_tx_weight_bytes();
         if total_weight > max_block_weight {
             return Err(BftError::InvalidProposal(format!(
                 "Peso total del bloque ({total_weight} B) excede el máximo permitido ({max_block_weight} B)"
             )));
         }
+        let regular_weight = block
+            .regular_transactions()
+            .iter()
+            .fold(0usize, |acc, tx| acc.saturating_add(tx.size_bytes()));
+        let non_regular_overhead = total_weight.saturating_sub(regular_weight);
 
-        InclusionListValidator::validate_block_against_crlist(
-            block.regular_transactions(),
-            crlist,
-            max_block_weight,
-        )?;
+        let regular_budget = max_block_weight.saturating_sub(non_regular_overhead);
+        if let Some(utxo) = utxo_set {
+            InclusionListValidator::validate_block_against_crlist_with_utxo_for_shard(
+                block.regular_transactions(),
+                crlist,
+                regular_budget,
+                utxo,
+                block.header.height,
+                self.shard_id,
+            )?;
+        } else {
+            InclusionListValidator::validate_block_against_crlist(
+                block.regular_transactions(),
+                crlist,
+                regular_budget,
+            )?;
+        }
 
         // 4b. Consistencia estructural entre parent_hash, justify_qc y altura
         if header.parent_hash != header.justify_qc.block_hash {
@@ -592,7 +812,13 @@ impl<K: PqcKeyPair> BftEngine<K> {
             ));
         }
         if let Some(parent) = self.state.get_block(&header.parent_hash) {
-            if header.height.as_u64() != parent.header.height.as_u64().saturating_add(1) {
+            let expected_h = parent
+                .header
+                .height
+                .as_u64()
+                .checked_add(1)
+                .ok_or_else(|| BftError::InvalidProposal("Overflow de altura del bloque padre".into()))?;
+            if header.height.as_u64() != expected_h {
                 return Err(BftError::InvalidProposal(format!(
                     "Altura del bloque ({}) no es consecutiva a la del padre ({})",
                     header.height.as_u64(),
@@ -600,17 +826,26 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 )));
             }
         } else if header.parent_hash.is_zero() {
-            if header.height.as_u64() < 1 {
-                return Err(BftError::InvalidProposal(
-                    "Altura del primer bloque post-génesis debe ser >= 1".into(),
-                ));
+            if header.height.as_u64() != 1 {
+                return Err(BftError::InvalidProposal(format!(
+                    "Altura del primer bloque post-génesis debe ser exactamente 1 (recibida: {})",
+                    header.height.as_u64()
+                )));
             }
-        } else if header.height.as_u64() != header.justify_qc.height.as_u64().saturating_add(1) {
-            return Err(BftError::InvalidProposal(format!(
-                "Altura del bloque ({}) no es consecutiva a justify_qc.height ({})",
-                header.height.as_u64(),
-                header.justify_qc.height.as_u64()
-            )));
+        } else {
+            let expected_h = header
+                .justify_qc
+                .height
+                .as_u64()
+                .checked_add(1)
+                .ok_or_else(|| BftError::InvalidProposal("Overflow de altura en justify_qc".into()))?;
+            if header.height.as_u64() != expected_h {
+                return Err(BftError::InvalidProposal(format!(
+                    "Altura del bloque ({}) no es consecutiva a justify_qc.height ({})",
+                    header.height.as_u64(),
+                    header.justify_qc.height.as_u64()
+                )));
+            }
         }
 
         // 5. Evaluación del predicado SafeNode
@@ -625,16 +860,47 @@ impl<K: PqcKeyPair> BftEngine<K> {
         crlist: &InclusionList,
         max_block_weight: usize,
     ) -> Result<Vote, BftError> {
-        self.prevalidate_proposal(block, crlist, max_block_weight)?;
+        self.handle_proposal_with_utxo(block, crlist, max_block_weight, None)
+    }
+
+    /// Procesa una propuesta de bloque recibida con contexto `UtxoSet` opcional para `crList` (AUD-A02)
+    /// y verificación explícita de membresía en el comité activo (AUD-B01).
+    pub fn handle_proposal_with_utxo(
+        &mut self,
+        block: &Block,
+        crlist: &InclusionList,
+        max_block_weight: usize,
+        utxo_set: Option<&UtxoSet>,
+    ) -> Result<Vote, BftError> {
+        if !self.validator_set.contains(&self.my_id) {
+            return Err(BftError::SafetyRuleViolation(format!(
+                "El nodo {} no pertenece al comité validador activo",
+                self.my_id
+            )));
+        }
+        self.prevalidate_proposal_with_utxo(block, crlist, max_block_weight, utxo_set)?;
         let header = &block.header;
 
-        // Si el justify_qc no génesis fue validado por el comité activo, expirar el comité anterior
-        if !header.justify_qc.is_genesis() && header.justify_qc.verify(&self.validator_set).is_ok() {
+        // AUD9-B05: Solo re-verificar `justify_qc` contra el comité activo si existe un comité anterior
+        // pendiente de expirar (en operación normal `previous_validator_set` es None y ya se verificó en prevalidate).
+        if self.previous_validator_set.is_some()
+            && !header.justify_qc.is_genesis()
+            && header
+                .justify_qc
+                .verify_for_shard(&self.validator_set, self.shard_id)
+                .is_ok()
+        {
             self.expire_previous_validator_set();
         }
 
-        // 6. Firmar el voto post-cuántico
-        let digest = Vote::compute_digest(&block.block_hash(), header.view, header.height);
+        // 6. Firmar el voto post-cuántico en el dominio de `self.shard_id` (AUD-C01: hash canónico de shard)
+        let block_hash = block.header.block_hash_for_shard(self.shard_id);
+        let digest = Vote::compute_digest_for_shard(
+            &block_hash,
+            header.view,
+            header.height,
+            self.shard_id,
+        );
         let signature = self
             .my_keypair
             .sign(digest.as_bytes())
@@ -648,15 +914,17 @@ impl<K: PqcKeyPair> BftEngine<K> {
         if header.justify_qc.view > self.state.highest_qc.view {
             self.state.highest_qc = header.justify_qc.clone();
         }
-        let _ = self.state.process_commit(&header.justify_qc);
+        let _ = self
+            .state
+            .process_commit_at_view(&header.justify_qc, self.pacemaker.current_view().max(header.view));
         // Sincronizar el Pacemaker solo hasta la vista de la propuesta (nunca a view + 1 antes de
         // formar el QC o TC de esta vista, evitando cascadas de propuestas sin quórum).
         self.pacemaker.advance_to(header.justify_qc.view.next());
         self.pacemaker.advance_to(header.view);
-        self.state.add_block(block.clone());
+        self.state.add_block_for_shard(block.clone(), self.shard_id);
 
         Ok(Vote {
-            block_hash: block.block_hash(),
+            block_hash,
             view: header.view,
             height: header.height,
             voter: self.my_id,
@@ -672,15 +940,66 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 "Vista de voto cercana a u64::MAX rechazada".into(),
             ));
         }
+        // AUD9-A02: Acotar vistas de votos entrantes respecto a `pacemaker.current_view()` (anti-OOM).
+        let cur_view = self.pacemaker.current_view().as_u64();
+        let min_view = cur_view.saturating_sub(self.state.window_views);
+        let max_view = cur_view.saturating_add(crate::state::MAX_FUTURE_VIEW_WINDOW);
+        let v_u64 = vote.view.as_u64();
+        if v_u64 < min_view || v_u64 > max_view {
+            return Err(BftError::InvalidProposal(format!(
+                "Vista de voto {} fuera de la ventana aceptada [{}..={}]",
+                v_u64, min_view, max_view
+            )));
+        }
         let mut verified_with_current = false;
-        let qc_opt = match self.state.add_vote(vote.clone(), &self.validator_set) {
-            Ok(opt) => {
+        let qc_opt = match self
+            .state
+            .add_vote_for_shard(vote.clone(), &self.validator_set, self.shard_id)
+        {
+            Ok(Some(qc)) => {
                 verified_with_current = true;
-                opt
+                Some(qc)
+            }
+            Ok(None) => {
+                // AUD12-M01: No acumular en el comité previo si el comité actual ya emitió este QC.
+                let already_emitted = self.state.emitted_qcs.contains(&(
+                    self.validator_set.merkle_root(),
+                    vote.block_hash,
+                    vote.view,
+                    vote.height,
+                ));
+                if !already_emitted {
+                    if let Some(prev_set) = self.active_previous_validator_set(vote.view).cloned() {
+                        if prev_set.contains(&vote.voter) {
+                            self.state
+                                .add_vote_for_shard(vote, &prev_set, self.shard_id)
+                                .ok()
+                                .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             }
             Err(err) => {
+                let already_emitted = self.state.emitted_qcs.contains(&(
+                    self.validator_set.merkle_root(),
+                    vote.block_hash,
+                    vote.view,
+                    vote.height,
+                ));
                 if let Some(prev_set) = self.active_previous_validator_set(vote.view).cloned() {
-                    self.state.add_vote(vote, &prev_set).map_err(|_| err)?
+                    if already_emitted && prev_set.contains(&vote.voter) {
+                        None
+                    } else {
+                        self.state
+                            .add_vote_for_shard(vote, &prev_set, self.shard_id)
+                            .map_err(|_| err)?
+                    }
                 } else {
                     return Err(err);
                 }
@@ -692,7 +1011,9 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 self.expire_previous_validator_set();
             }
             self.pacemaker.advance_to(qc.view.next());
-            let _committed_block = self.state.process_commit(&qc);
+            let _committed_block = self
+                .state
+                .process_commit_at_view(&qc, self.pacemaker.current_view());
             Ok(Some(qc))
         } else {
             Ok(None)
@@ -729,7 +1050,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
         self.safety.record_timeout(view)?;
 
         let high_qc_view = self.state.highest_qc.view;
-        let digest = TimeoutVote::compute_digest(view, high_qc_view);
+        let digest = TimeoutVote::compute_digest_for_shard(view, high_qc_view, self.shard_id);
         let signature = self
             .my_keypair
             .sign(digest.as_bytes())
@@ -753,15 +1074,63 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 "Vista de TimeoutVote cercana a u64::MAX rechazada".into(),
             ));
         }
+        // AUD9-A02: Acotar vistas de TimeoutVote entrantes respecto a `pacemaker.current_view()` (anti-OOM).
+        let cur_view = self.pacemaker.current_view().as_u64();
+        let min_view = cur_view.saturating_sub(self.state.window_views);
+        let max_view = cur_view.saturating_add(crate::state::MAX_FUTURE_VIEW_WINDOW);
+        let v_u64 = tv.view.as_u64();
+        if v_u64 < min_view || v_u64 > max_view {
+            return Err(BftError::InvalidProposal(format!(
+                "Vista de TimeoutVote {} fuera de la ventana aceptada [{}..={}]",
+                v_u64, min_view, max_view
+            )));
+        }
         let mut verified_with_current = false;
-        let tc_opt = match self.state.add_timeout_vote(tv.clone(), &self.validator_set) {
-            Ok(opt) => {
+        let tc_opt = match self.state.add_timeout_vote_for_shard(
+            tv.clone(),
+            &self.validator_set,
+            self.shard_id,
+        ) {
+            Ok(Some(tc)) => {
                 verified_with_current = true;
-                opt
+                Some(tc)
+            }
+            Ok(None) => {
+                // AUD12-M01: No acumular en el comité previo si la vista ya tiene un TimeoutCertificate.
+                let already_certified = self
+                    .state
+                    .certified_timeout_views
+                    .contains(&tv.view.as_u64());
+                if !already_certified {
+                    if let Some(prev_set) = self.active_previous_validator_set(tv.view).cloned() {
+                        if prev_set.contains(&tv.voter_id) {
+                            self.state
+                                .add_timeout_vote_for_shard(tv, &prev_set, self.shard_id)
+                                .ok()
+                                .flatten()
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
             }
             Err(err) => {
+                let already_certified = self
+                    .state
+                    .certified_timeout_views
+                    .contains(&tv.view.as_u64());
                 if let Some(prev_set) = self.active_previous_validator_set(tv.view).cloned() {
-                    self.state.add_timeout_vote(tv, &prev_set).map_err(|_| err)?
+                    if already_certified && prev_set.contains(&tv.voter_id) {
+                        None
+                    } else {
+                        self.state
+                            .add_timeout_vote_for_shard(tv, &prev_set, self.shard_id)
+                            .map_err(|_| err)?
+                    }
                 } else {
                     return Err(err);
                 }
@@ -787,13 +1156,20 @@ impl<K: PqcKeyPair> BftEngine<K> {
                 "Vista de TimeoutCertificate cercana a u64::MAX rechazada".into(),
             ));
         }
-        match tc.verify(&self.validator_set) {
-            Ok(()) => {
-                self.expire_previous_validator_set();
+        let prev_set_opt = self.active_previous_validator_set(tc.view);
+        match tc.verify_for_shard_with_high_qc_fallback(
+            &self.validator_set,
+            prev_set_opt,
+            self.shard_id,
+        ) {
+            Ok(high_qc_verified_with_current) => {
+                if high_qc_verified_with_current {
+                    self.expire_previous_validator_set();
+                }
             }
             Err(err) => {
-                if let Some(prev_set) = self.active_previous_validator_set(tc.view) {
-                    tc.verify(prev_set).map_err(|_| err)?;
+                if let Some(prev_set) = prev_set_opt {
+                    tc.verify_for_shard(prev_set, self.shard_id).map_err(|_| err)?;
                 } else {
                     return Err(err.into());
                 }
@@ -816,7 +1192,7 @@ impl<K: PqcKeyPair> BftEngine<K> {
 
     /// Ejecuta la política de poda y ventana deslizante sobre el estado de consenso en memoria.
     pub fn prune_consensus_state(&mut self) -> (usize, usize, usize) {
-        self.state.prune()
+        self.state.prune_at_view(self.pacemaker.current_view())
     }
 }
 

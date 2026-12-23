@@ -79,7 +79,7 @@ impl Transaction {
         }
 
         for out in &outputs {
-            if !out.is_valid_amount() {
+            if !out.is_valid_amount_with_batched_proof(excess_signature.is_some()) {
                 return Err(TxError::InvalidOutputAmount);
             }
         }
@@ -154,9 +154,12 @@ impl Transaction {
         self.inputs.len() == 1 && self.inputs[0].is_coinbase()
     }
 
-    /// Determina si la transacción utiliza confidencialidad Zero-Knowledge en sus salidas o exceso.
+    /// Determina si la transacción utiliza confidencialidad Zero-Knowledge en sus entradas, salidas o exceso.
     pub fn is_confidential(&self) -> bool {
-        self.outputs.iter().any(|o| o.is_confidential()) || self.excess_signature.is_some() || self.is_pqc_confidential()
+        self.inputs.iter().any(|i| i.is_confidential())
+            || self.outputs.iter().any(|o| o.is_confidential())
+            || self.excess_signature.is_some()
+            || self.is_pqc_confidential()
     }
 
     /// Determina si la transacción es 100% confidencial anónima post-cuántica.
@@ -195,7 +198,7 @@ impl Transaction {
         }
     }
 
-    /// Calcula el sighash determinista para una entrada dada.
+    /// Calcula el sighash determinista para una entrada dada (Shard 0 / Monolithic).
     pub fn sighash(&self, input_index: usize) -> Result<Hash512, TxError> {
         compute_sighash(
             self.version,
@@ -203,6 +206,18 @@ impl Transaction {
             &self.outputs,
             self.lock_time.as_u64(),
             input_index,
+        )
+    }
+
+    /// Calcula el sighash determinista vinculado estrictamente a `shard_id` (anti-replay cross-shard).
+    pub fn sighash_for_shard(&self, input_index: usize, shard_id: u16) -> Result<Hash512, TxError> {
+        crate::sighash::compute_sighash_for_shard(
+            self.version,
+            &self.inputs,
+            &self.outputs,
+            self.lock_time.as_u64(),
+            input_index,
+            shard_id,
         )
     }
 
@@ -534,8 +549,9 @@ impl Transaction {
                     )));
                 }
                 inputs[ref_idx].public_key.clone()
-            } else if pk_raw == 0 && !prev_tx_id.is_zero() && !inputs.is_empty() {
-                // Compatibilidad: clave pública vacía en entrada no-coinbase asume herencia de entrada 0
+            } else if pk_raw == 0 && !inputs.is_empty() && !inputs[0].public_key.is_empty() {
+                // AUD9-A01: Alinear con `Transaction::new_with_excess` sin exceptuar `prev_tx_id.is_zero()`,
+                // contabilizando siempre la clonación heredada en `total_witness_mem` (anti-OOM).
                 inputs[0].public_key.clone()
             } else {
                 let pk_len = pk_raw as usize;

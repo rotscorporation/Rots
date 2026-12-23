@@ -1,8 +1,9 @@
 //! Estado en memoria del consenso BFT, árbol de bloques y acumulador de votos.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use rots_consensus_types::{
-    Block, QuorumCertificate, TimeoutCertificate, TimeoutVote, ValidatorSet, ViewNumber, Vote,
+    Block, QuorumCertificate, ShardId, TimeoutCertificate, TimeoutVote, ValidatorSet, ViewNumber,
+    Vote,
 };
 use rots_crypto_hash::Hash512;
 use rots_types::BlockHeight;
@@ -11,6 +12,9 @@ use crate::error::BftError;
 
 /// Ventana por defecto de vistas para la poda de estado de consenso en memoria (~33 minutos a 2s/vista).
 pub const DEFAULT_PRUNING_WINDOW_VIEWS: u64 = 1_000;
+
+/// Máximo horizonte de vistas futuras aceptado para votos y timeouts (AUD9-A02 anti-OOM).
+pub const MAX_FUTURE_VIEW_WINDOW: u64 = 64;
 
 /// Cantidad máxima de bloques finalizados retenidos en memoria para la ventana de búsqueda O(1).
 pub const DEFAULT_COMMITTED_BLOCKS_WINDOW: usize = 1_000;
@@ -24,8 +28,8 @@ pub struct ConsensusState {
     pub votes: HashMap<(Hash512, Hash512, ViewNumber, BlockHeight), Vec<Vote>>,
     /// Conjunto de QCs ya emitidos para evitar emisiones redundantes tras superar > 2/3.
     pub emitted_qcs: HashSet<(Hash512, Hash512, ViewNumber, BlockHeight)>,
-    /// Registro de votos emitidos por validador y vista para detección de equivocación: `(view, voter) -> (block_hash, height, signature)`.
-    pub voted_in_view: HashMap<(ViewNumber, Hash512), (Hash512, BlockHeight, Vec<u8>)>,
+    /// Registro de votos emitidos por comité, vista y validador para detección de equivocación: `(committee_root, view, voter) -> (block_hash, height, signature)`.
+    pub voted_in_view: BTreeMap<(Hash512, ViewNumber, Hash512), (Hash512, BlockHeight, Vec<u8>)>,
     /// Acumulador de votos de timeout por `(committee_root, view)` para construir TimeoutCertificate sin mezclar comités.
     pub timeout_votes: HashMap<(Hash512, ViewNumber), Vec<TimeoutVote>>,
     /// Vistas certificadas por TimeoutCertificate (habilitan view-change legítimo sin bloqueo).
@@ -54,7 +58,7 @@ impl ConsensusState {
             blocks: HashMap::new(),
             votes: HashMap::new(),
             emitted_qcs: HashSet::new(),
-            voted_in_view: HashMap::new(),
+            voted_in_view: BTreeMap::new(),
             timeout_votes: HashMap::new(),
             certified_timeout_views: HashSet::new(),
             highest_qc: QuorumCertificate::genesis(),
@@ -66,18 +70,35 @@ impl ConsensusState {
     }
 
     /// Restaura el estado de consenso tras un reinicio desde discos/bloques recientes finalizados
-    /// (evita que `highest_qc` quede en Génesis y que `process_commit` se bloquee sin ancestros).
+    /// Restaura el estado del árbol de consenso (`highest_qc`, bloques recientes y commits) tras un reinicio (Shard 0).
     pub fn restore_from_committed(
         &mut self,
         highest_qc: QuorumCertificate,
         recent_blocks: Vec<Block>,
         committed_hashes: Vec<Hash512>,
     ) {
+        self.restore_from_committed_for_shard(
+            highest_qc,
+            recent_blocks,
+            committed_hashes,
+            ShardId::BEACON,
+        );
+    }
+
+    /// Restaura el estado del árbol de consenso indexando bloques por `block_hash_for_shard(shard_id)`.
+    pub fn restore_from_committed_for_shard(
+        &mut self,
+        highest_qc: QuorumCertificate,
+        recent_blocks: Vec<Block>,
+        committed_hashes: Vec<Hash512>,
+        shard_id: ShardId,
+    ) {
         if highest_qc.view > self.highest_qc.view {
             self.highest_qc = highest_qc;
         }
         for block in recent_blocks {
-            self.blocks.insert(block.block_hash(), block);
+            self.blocks
+                .insert(block.header.block_hash_for_shard(shard_id), block);
         }
         for h in committed_hashes {
             if self.committed_blocks.insert(h) {
@@ -101,24 +122,41 @@ impl ConsensusState {
         self.max_committed_blocks = max_committed_blocks;
     }
 
-    /// Almacena un bloque recibido.
+    /// Almacena un bloque recibido (Shard 0 / retrocompatible).
     pub fn add_block(&mut self, block: Block) {
-        self.blocks.insert(block.block_hash(), block);
+        self.add_block_for_shard(block, ShardId::BEACON);
     }
 
-    /// Ingesta un voto de timeout, verifica su firma PQC y, si alcanza quórum (> 2/3), construye un TimeoutCertificate
-    /// incluyendo `highest_qc` local válido (>= max(high_qc_view)) para garantizar viveza y seguridad en el cambio de vista.
+    /// Almacena un bloque recibido indexándolo por su hash canónico de shard (`block_hash_for_shard`).
+    pub fn add_block_for_shard(&mut self, block: Block, shard_id: ShardId) {
+        self.blocks
+            .insert(block.header.block_hash_for_shard(shard_id), block);
+    }
+
+    /// Ingesta un voto de timeout (Shard 0 / Monolithic), verifica su firma PQC y, si alcanza quórum (> 2/3),
+    /// construye un TimeoutCertificate incluyendo `highest_qc` local válido.
     pub fn add_timeout_vote(
         &mut self,
         tv: TimeoutVote,
         validator_set: &ValidatorSet,
+    ) -> Result<Option<TimeoutCertificate>, BftError> {
+        self.add_timeout_vote_for_shard(tv, validator_set, ShardId::BEACON)
+    }
+
+    /// Ingesta un voto de timeout vinculado al dominio de `shard_id`, verifica su firma PQC y, si alcanza quórum (> 2/3),
+    /// construye un TimeoutCertificate incluyendo `highest_qc` local válido.
+    pub fn add_timeout_vote_for_shard(
+        &mut self,
+        tv: TimeoutVote,
+        validator_set: &ValidatorSet,
+        shard_id: ShardId,
     ) -> Result<Option<TimeoutCertificate>, BftError> {
         if tv.view.as_u64() >= u64::MAX - 1 {
             return Err(BftError::InvalidProposal(
                 "Vista de TimeoutVote cercana a u64::MAX rechazada".into(),
             ));
         }
-        tv.verify(validator_set)?;
+        tv.verify_for_shard(validator_set, shard_id)?;
         if self.certified_timeout_views.contains(&tv.view.as_u64()) {
             return Ok(None);
         }
@@ -129,32 +167,28 @@ impl ConsensusState {
         }
         list.push(tv.clone());
 
-        let mut weight: u64 = 0;
-        let mut max_high_qc_view = ViewNumber::GENESIS;
-        let mut sigs = Vec::with_capacity(list.len());
+        // C-05: Filtrar únicamente votos cuyo `high_qc_view <= local_hqc_view` para que un único
+        // validador bizantino no pueda envenenar `max_high_qc_view` y causar un Liveness Halt permanente.
+        let local_hqc_view = if !self.highest_qc.is_genesis() && self.highest_qc.view < tv.view {
+            self.highest_qc.view
+        } else {
+            ViewNumber::GENESIS
+        };
+
+        let mut eligible_weight: u64 = 0;
+        let mut eligible_sigs = Vec::with_capacity(list.len());
         for item in list.iter() {
-            if let Some(val) = validator_set.get(&item.voter_id) {
-                weight = weight.checked_add(val.weight).ok_or_else(|| {
-                    BftError::InvalidProposal("Overflow en peso acumulado de timeout_votes".into())
-                })?;
-                if item.high_qc_view > max_high_qc_view {
-                    max_high_qc_view = item.high_qc_view;
+            if item.high_qc_view <= local_hqc_view {
+                if let Some(val) = validator_set.get(&item.voter_id) {
+                    eligible_weight = eligible_weight.checked_add(val.weight).ok_or_else(|| {
+                        BftError::InvalidProposal("Overflow en peso acumulado de timeout_votes".into())
+                    })?;
+                    eligible_sigs.push((item.voter_id, item.high_qc_view, item.signature.clone()));
                 }
-                sigs.push((item.voter_id, item.high_qc_view, item.signature.clone()));
             }
         }
-        if validator_set.has_quorum(weight) {
-            let high_qc = if max_high_qc_view > ViewNumber::GENESIS {
-                if !self.highest_qc.is_genesis()
-                    && self.highest_qc.view >= max_high_qc_view
-                    && self.highest_qc.view < tv.view
-                {
-                    Some(self.highest_qc.clone())
-                } else {
-                    // Aún no poseemos un QC con vista >= max_high_qc_view; no emitir un TC inválido.
-                    return Ok(None);
-                }
-            } else if !self.highest_qc.is_genesis() && self.highest_qc.view < tv.view {
+        if validator_set.has_quorum(eligible_weight) {
+            let high_qc = if local_hqc_view > ViewNumber::GENESIS {
                 Some(self.highest_qc.clone())
             } else {
                 None
@@ -162,11 +196,44 @@ impl ConsensusState {
             self.certified_timeout_views.insert(tv.view.as_u64());
             return Ok(Some(TimeoutCertificate {
                 view: tv.view,
-                signatures: sigs,
+                signatures: eligible_sigs,
                 high_qc,
             }));
         }
         Ok(None)
+    }
+
+    /// R2-M03: Detecta si existe quórum (o peso > f) de `TimeoutVote` en `view` que declaran un
+    /// `high_qc_view` superior al `highest_qc` local, indicando que este nodo está rezagado y
+    /// debe solicitar catch-up de QC para recuperar viveza.
+    pub fn lag_high_qc_view_for_timeout(
+        &self,
+        view: ViewNumber,
+        validator_set: &ValidatorSet,
+    ) -> Option<ViewNumber> {
+        let local_hqc_view = if !self.highest_qc.is_genesis() && self.highest_qc.view < view {
+            self.highest_qc.view
+        } else {
+            ViewNumber::GENESIS
+        };
+        let list = self.timeout_votes.get(&(validator_set.merkle_root(), view))?;
+        let mut higher_weight: u64 = 0;
+        let mut max_higher = ViewNumber::GENESIS;
+        for item in list {
+            if item.high_qc_view > local_hqc_view && item.high_qc_view < view {
+                if let Some(val) = validator_set.get(&item.voter_id) {
+                    higher_weight = higher_weight.saturating_add(val.weight);
+                    if item.high_qc_view > max_higher {
+                        max_higher = item.high_qc_view;
+                    }
+                }
+            }
+        }
+        if higher_weight > validator_set.total_weight() / 3 {
+            Some(max_higher)
+        } else {
+            None
+        }
     }
 
     /// Consulta un bloque por su hash.
@@ -174,19 +241,29 @@ impl ConsensusState {
         self.blocks.get(hash)
     }
 
-    /// Ingesta un voto individual, valida su autenticidad criptográfica y, si alcanza quórum por primera vez, genera un QC.
+    /// Ingesta un voto individual (Shard 0 / Monolithic), valida su autenticidad criptográfica y, si alcanza quórum por primera vez, genera un QC.
     pub fn add_vote(
         &mut self,
         vote: Vote,
         validator_set: &ValidatorSet,
+    ) -> Result<Option<QuorumCertificate>, BftError> {
+        self.add_vote_for_shard(vote, validator_set, rots_consensus_types::ShardId::BEACON)
+    }
+
+    /// Ingesta un voto individual verificándolo estrictamente en el dominio de `shard_id`.
+    pub fn add_vote_for_shard(
+        &mut self,
+        vote: Vote,
+        validator_set: &ValidatorSet,
+        shard_id: rots_consensus_types::ShardId,
     ) -> Result<Option<QuorumCertificate>, BftError> {
         if vote.view.as_u64() >= u64::MAX - 1 {
             return Err(BftError::InvalidProposal(
                 "Vista de voto cercana a u64::MAX rechazada".into(),
             ));
         }
-        // 1. Verificamos la firma post-cuántica y pertenencia al comité
-        vote.verify(validator_set)?;
+        // 1. Verificamos la firma post-cuántica y pertenencia al comité en el dominio del shard
+        vote.verify_for_shard(validator_set, shard_id)?;
 
         // SEC-BFT-01: Verificar coincidencia exacta de altura y vista si el bloque ya fue recibido
         if let Some(block) = self.blocks.get(&vote.block_hash) {
@@ -204,9 +281,10 @@ impl ConsensusState {
             }
         }
 
-        // SEC-BFT-02: Seguimiento de votos por validador y vista para detección de equivocación / doble voto
+        // SEC-BFT-02: Seguimiento de votos por comité, validador y vista para detección de equivocación / doble voto
+        let committee_root = validator_set.merkle_root();
         if let Some((prev_hash, _prev_height, _prev_sig)) =
-            self.voted_in_view.get(&(vote.view, vote.voter))
+            self.voted_in_view.get(&(committee_root, vote.view, vote.voter))
         {
             if prev_hash != &vote.block_hash {
                 return Err(BftError::DuplicateVote(vote.voter));
@@ -214,7 +292,6 @@ impl ConsensusState {
             return Err(BftError::DuplicateVote(vote.voter));
         }
 
-        let committee_root = validator_set.merkle_root();
         let key = (committee_root, vote.block_hash, vote.view, vote.height);
         let votes_list = self.votes.entry(key).or_default();
 
@@ -223,7 +300,7 @@ impl ConsensusState {
         }
 
         self.voted_in_view.insert(
-            (vote.view, vote.voter),
+            (committee_root, vote.view, vote.voter),
             (vote.block_hash, vote.height, vote.signature.clone()),
         );
 
@@ -268,6 +345,15 @@ impl ConsensusState {
 
     /// Evalúa la regla de finalidad (2-Chain HotStuff Commit Rule).
     pub fn process_commit(&mut self, new_qc: &QuorumCertificate) -> Option<Hash512> {
+        self.process_commit_at_view(new_qc, self.highest_qc.view)
+    }
+
+    /// Evalúa la regla de finalidad (2-Chain HotStuff Commit Rule) podando respecto a `max(highest_qc.view, reference_view)` (AUD11-A02).
+    pub fn process_commit_at_view(
+        &mut self,
+        new_qc: &QuorumCertificate,
+        reference_view: ViewNumber,
+    ) -> Option<Hash512> {
         let block = self.blocks.get(&new_qc.block_hash)?;
         let parent_hash = block.header.parent_hash;
 
@@ -275,10 +361,18 @@ impl ConsensusState {
             return None;
         }
 
+        // AUD6-B04: Validación defensiva de coherencia de view/height entre QC y cabeceras
+        if new_qc.view != block.header.view || new_qc.height != block.header.height {
+            return None;
+        }
+
         let parent_block = self.blocks.get(&parent_hash)?;
 
         if block.header.justify_qc.block_hash == parent_hash
+            && block.header.justify_qc.view == parent_block.header.view
+            && block.header.justify_qc.height == parent_block.header.height
             && block.header.view == parent_block.header.view.next()
+            && parent_block.header.height.as_u64().checked_add(1) == Some(block.header.height.as_u64())
         {
             let mut to_commit = Vec::new();
             let mut curr = parent_hash;
@@ -308,7 +402,7 @@ impl ConsensusState {
                 self.highest_qc = new_qc.clone();
             }
 
-            self.prune();
+            self.prune_at_view(reference_view);
             Some(parent_hash)
         } else {
             None
@@ -317,24 +411,57 @@ impl ConsensusState {
 
     /// Ejecuta la poda por ventana deslizante sobre votos, timeouts, QCs emitidos, bloques y commits.
     pub fn prune(&mut self) -> (usize, usize, usize) {
-        let current_view = self.highest_qc.view.as_u64();
+        self.prune_at_view(self.highest_qc.view)
+    }
+
+    /// Ejecuta la poda por ventana deslizante usando `max(highest_qc.view, reference_view)` como vista de referencia (AUD10-A02).
+    pub fn prune_at_view(&mut self, reference_view: ViewNumber) -> (usize, usize, usize) {
+        let current_view = self.highest_qc.view.as_u64().max(reference_view.as_u64());
         let cutoff_view = current_view.saturating_sub(self.window_views);
+        let max_future_view = current_view.saturating_add(MAX_FUTURE_VIEW_WINDOW);
         let orphan_cutoff = current_view.saturating_sub(self.window_views.saturating_mul(2));
 
-        // 1. Poda de votos, timeouts y QCs emitidos anteriores al horizonte
+        // 1. Poda de votos, timeouts y QCs emitidos fuera de [cutoff_view..=max_future_view] (AUD9-A02)
         let initial_votes = self.votes.len();
-        self.votes.retain(|(_committee, _hash, view, _height), _| view.as_u64() >= cutoff_view);
-        self.voted_in_view.retain(|(view, _voter), _| view.as_u64() >= cutoff_view);
-        self.timeout_votes.retain(|(_committee, view), _| view.as_u64() >= cutoff_view);
-        self.certified_timeout_views.retain(|&v| v >= cutoff_view);
-        self.emitted_qcs.retain(|(_, _, view, _)| view.as_u64() >= cutoff_view);
+        self.votes.retain(|(_committee, _hash, view, _height), _| {
+            let v = view.as_u64();
+            v >= cutoff_view && v <= max_future_view
+        });
+        self.voted_in_view.retain(|(_committee, view, _voter), _| {
+            let v = view.as_u64();
+            v >= cutoff_view && v <= max_future_view
+        });
+        self.timeout_votes.retain(|(_committee, view), _| {
+            let v = view.as_u64();
+            v >= cutoff_view && v <= max_future_view
+        });
+        self.certified_timeout_views
+            .retain(|&v| v >= cutoff_view && v <= max_future_view);
+        self.emitted_qcs.retain(|(_, _, view, _)| {
+            let v = view.as_u64();
+            v >= cutoff_view && v <= max_future_view
+        });
         let pruned_votes = initial_votes.saturating_sub(self.votes.len());
 
-        // 2. Poda de bloques antiguos (retiene no comprometidos recientes dentro de 2x ventana; evita OOM por huérfanos eternos)
-        let highest_hash = self.highest_qc.block_hash;
+        // 2. AUD9-A07: Recolectar TODA la cadena de ancestros no comprometidos desde `highest_qc.block_hash`
+        // hasta el primer bloque ya comprometido (o génesis) para impedir Liveness Halt en `process_commit()`.
+        let mut protected_ancestors = HashSet::new();
+        let mut cursor = self.highest_qc.block_hash;
+        while !cursor.is_zero()
+            && !self.committed_blocks.contains(&cursor)
+            && protected_ancestors.insert(cursor)
+        {
+            if let Some(b) = self.blocks.get(&cursor) {
+                cursor = b.header.parent_hash;
+            } else {
+                break;
+            }
+        }
+
+        // Poda de bloques antiguos preservando la rama activa no comprometida
         let initial_blocks = self.blocks.len();
         self.blocks.retain(|hash, block| {
-            if *hash == highest_hash {
+            if protected_ancestors.contains(hash) {
                 return true;
             }
             if self.committed_blocks.contains(hash) {

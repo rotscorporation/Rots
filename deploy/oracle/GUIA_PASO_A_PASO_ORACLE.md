@@ -21,25 +21,22 @@ Esta guía explica paso a paso cómo desplegar tu nodo de **ROTS Network** en un
 
 ---
 
-## 2. Abrir los Puertos en el Firewall de Oracle Cloud (Crucial)
+## 2. Abrir el Puerto 9001 (P2P) en el Firewall de Oracle Cloud (Crucial)
 
-Oracle Cloud tiene un cortafuegos externo que bloquea todo el tráfico salvo SSH. Debemos abrir los puertos `9001` (P2P de consenso) y `8545` (RPC JSON):
+Oracle Cloud tiene un cortafuegos externo que bloquea todo el tráfico salvo SSH. Debemos abrir únicamente el puerto `9001/tcp` (P2P de consenso):
 
 1. En la página de detalles de tu instancia, haz clic en tu **Subnet** (debajo de *Primary VNIC*).
 2. Haz clic en la **Default Security List**.
 3. Haz clic en el botón azul **Add Ingress Rules**.
-4. Agrega las dos reglas siguientes:
+4. Agrega la siguiente regla:
    * **Regla 1 (Consenso P2P):**
      * **Source CIDR:** `0.0.0.0/0`
      * **IP Protocol:** `TCP`
      * **Destination Port Range:** `9001`
      * **Description:** `ROTS P2P Consensus Port`
-   * **Regla 2 (JSON-RPC para Billeteras y Explorador Web):**
-     * **Source CIDR:** `0.0.0.0/0`
-     * **IP Protocol:** `TCP`
-     * **Destination Port Range:** `8545`
-     * **Description:** `ROTS RPC JSON API`
 5. Haz clic en **Add Ingress Rules**.
+
+> **Seguridad (`INFRA-01`):** El puerto JSON-RPC `8545` escucha únicamente en `127.0.0.1` y **nunca debe exponerse a Internet sin TLS** ni abrirse en reglas de firewall públicas (`0.0.0.0/0`).
 
 ---
 
@@ -83,11 +80,14 @@ Hemos dejado preparado un script que sube todo automáticamente desde Windows:
   ```bash
   sudo journalctl -u rots-node -f
   ```
-* **Conectar la aplicación visual desde cualquier computadora del mundo:**
-  1. En tu computadora (o la de tu amigo), abre [`app_billetera.html`](file:///c:/Users/faust/Downloads/R/distribuible-rots/app_billetera.html).
-  2. En el código de la app, o ingresando la URL del nodo, apunta a:
-     `http://TU_IP_ORACLE:8545`
-  3. Verás la altura de bloque avanzando en vivo, el quórum y podrás consultar saldos y transferir fondos en cualquier parte del planeta.
+* **Conectar la aplicación visual de forma segura mediante túnel SSH:**
+  1. En tu computadora, abre un túnel SSH local hacia el puerto `8545` de loopback del servidor:
+     ```bash
+     ssh -L 8545:127.0.0.1:8545 <usuario>@<IP>
+     ```
+  2. Abre [`app_billetera.html`](file:///c:/Users/faust/Downloads/R/distribuible-rots/app_billetera.html) y mantén la URL del nodo en:
+     `http://127.0.0.1:8545`
+  3. Verás la altura de bloque avanzando en vivo, el quórum y podrás consultar saldos y transferir fondos sin exponer el RPC a Internet.
 
 ---
 

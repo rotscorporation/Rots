@@ -1,7 +1,7 @@
 //! Almacén en disco de bloques por hash y altura.
 
 use std::path::{Path, PathBuf};
-use rots_consensus_types::{Block, BlockHeader};
+use rots_consensus_types::{Block, BlockHeader, ShardId};
 use rots_crypto_hash::Hash512;
 use rots_types::BlockHeight;
 
@@ -10,22 +10,43 @@ use crate::codec::StorageCodec;
 use crate::error::StorageError;
 use crate::pruner::PruneReport;
 
-/// Gestor de persistencia de bloques históricos y poda rodante.
+/// Gestor de persistencia de bloques históricos y poda rodante (prefijado por `shard_id: u16`).
 pub struct BlockStore {
     base_dir: PathBuf,
+    shard_id: u16,
 }
 
 impl BlockStore {
-    /// Inicializa el almacén de bloques en el directorio especificado.
+    /// Inicializa el almacén de bloques en el directorio especificado para Shard 0 (retrocompatible).
     pub fn new<P: AsRef<Path>>(base_dir: P) -> Self {
+        Self::new_for_shard(base_dir, 0)
+    }
+
+    /// Inicializa el almacén de bloques prefijado por `shard_id: u16` (`0` = prefijo por defecto).
+    pub fn new_for_shard<P: AsRef<Path>>(base_dir: P, shard_id: u16) -> Self {
         Self {
             base_dir: base_dir.as_ref().to_path_buf(),
+            shard_id,
+        }
+    }
+
+    #[inline]
+    pub fn shard_id(&self) -> u16 {
+        self.shard_id
+    }
+
+    #[inline]
+    fn shard_root(&self) -> PathBuf {
+        if self.shard_id == 0 {
+            self.base_dir.clone()
+        } else {
+            self.base_dir.join(format!("shard_{:04}", self.shard_id))
         }
     }
 
     fn block_path(&self, hash: &Hash512) -> PathBuf {
         let hex = hash.to_hex();
-        self.base_dir
+        self.shard_root()
             .join("blocks")
             .join(&hex[0..2])
             .join(&hex[2..4])
@@ -33,7 +54,7 @@ impl BlockStore {
     }
 
     fn legacy_block_path(&self, hash: &Hash512) -> PathBuf {
-        self.base_dir.join("blocks").join(format!("{}.dat", hash.to_hex()))
+        self.shard_root().join("blocks").join(format!("{}.dat", hash.to_hex()))
     }
 
     fn resolve_block_path(&self, hash: &Hash512) -> Option<PathBuf> {
@@ -50,14 +71,14 @@ impl BlockStore {
 
     fn height_index_path(&self, height: BlockHeight) -> PathBuf {
         let bucket = height.as_u64() / 1_000;
-        self.base_dir
+        self.shard_root()
             .join("heights")
             .join(format!("{:09}", bucket))
             .join(format!("{:012}.idx", height.as_u64()))
     }
 
     fn legacy_height_index_path(&self, height: BlockHeight) -> PathBuf {
-        self.base_dir
+        self.shard_root()
             .join("heights")
             .join(format!("{:012}.idx", height.as_u64()))
     }
@@ -76,14 +97,14 @@ impl BlockStore {
 
     fn header_path(&self, height: BlockHeight) -> PathBuf {
         let bucket = height.as_u64() / 1_000;
-        self.base_dir
+        self.shard_root()
             .join("headers")
             .join(format!("{:09}", bucket))
             .join(format!("{:012}.hdr", height.as_u64()))
     }
 
     fn legacy_header_path(&self, height: BlockHeight) -> PathBuf {
-        self.base_dir
+        self.shard_root()
             .join("headers")
             .join(format!("{:012}.hdr", height.as_u64()))
     }
@@ -101,12 +122,12 @@ impl BlockStore {
     }
 
     fn prune_meta_path(&self) -> PathBuf {
-        self.base_dir.join("meta").join("last_pruned.meta")
+        self.shard_root().join("meta").join("last_pruned.meta")
     }
 
     /// Almacena un bloque completo con integridad BLAKE3-512 y actualiza su índice por altura.
     pub fn put_block(&self, block: &Block) -> Result<(), StorageError> {
-        let block_hash = block.block_hash();
+        let block_hash = block.header.block_hash_for_shard(ShardId::new(self.shard_id));
         let height = block.header.height;
 
         let encoded = StorageCodec::encode_block(block);
@@ -126,17 +147,24 @@ impl BlockStore {
     /// Almacena un bloque certificado pero aún no comprometido únicamente por su Hash512
     /// (sin modificar el índice canónico de alturas comprometidas ni cabeceras finalizadas).
     pub fn put_block_by_hash_only(&self, block: &Block) -> Result<(), StorageError> {
-        let block_hash = block.block_hash();
+        let block_hash = block.header.block_hash_for_shard(ShardId::new(self.shard_id));
         let encoded = StorageCodec::encode_block(block);
         AtomicFile::write_with_checksum(self.block_path(&block_hash), &encoded)?;
         Ok(())
     }
 
+    /// Persiste únicamente la cabecera (`BlockHeader`) indexada por altura con checksum (A-13 State Sync).
+    pub fn put_block_header(&self, header: &BlockHeader) -> Result<(), StorageError> {
+        let encoded = StorageCodec::encode_header(header);
+        AtomicFile::write_with_checksum(self.header_path(header.height), &encoded)?;
+        let hash_hex = header.block_hash_for_shard(ShardId::new(self.shard_id)).to_hex();
+        AtomicFile::write_with_checksum(self.height_index_path(header.height), hash_hex.as_bytes())?;
+        Ok(())
+    }
+
     fn read_height_index_hash(&self, idx_path: &Path) -> Result<Hash512, StorageError> {
-        let hash_hex_bytes = match AtomicFile::read_with_checksum(idx_path) {
-            Ok(b) => b,
-            Err(_) => std::fs::read(idx_path)?,
-        };
+        // AUD5-B06: Exigir siempre integridad verificada con checksum BLAKE3-512 (sin rama legacy muerta).
+        let hash_hex_bytes = AtomicFile::read_with_checksum(idx_path)?;
         let hash_hex = String::from_utf8(hash_hex_bytes)
             .map_err(|e| StorageError::SerializationError(e.to_string()))?;
         hash_hex
@@ -179,7 +207,12 @@ impl BlockStore {
     pub fn get_block_header_by_height(&self, height: BlockHeight) -> Result<BlockHeader, StorageError> {
         if let Some(hdr_path) = self.resolve_header_path(height) {
             let raw = AtomicFile::read_with_checksum(hdr_path)?;
-            let (header, _) = StorageCodec::decode_header(&raw)?;
+            let (header, consumed) = StorageCodec::decode_header(&raw)?;
+            if consumed != raw.len() {
+                return Err(StorageError::SerializationError(
+                    "Bytes excedentes inesperados al final de la cabecera de bloque".into(),
+                ));
+            }
             return Ok(header);
         }
 
@@ -207,10 +240,8 @@ impl BlockStore {
         if !path.exists() {
             return Ok(None);
         }
-        let bytes = match AtomicFile::read_with_checksum(&path) {
-            Ok(b) => b,
-            Err(_) => std::fs::read(&path)?,
-        };
+        // AUD6-M04: Exigir siempre checksum BLAKE3-512 válido sin fallback sin integridad
+        let bytes = AtomicFile::read_with_checksum(&path)?;
         if bytes.len() != 8 {
             return Err(StorageError::SerializationError(
                 "Archivo last_pruned.meta corrupto o truncado".into(),
@@ -230,7 +261,7 @@ impl BlockStore {
     pub fn prune_blocks_before(&self, threshold_height: BlockHeight) -> Result<PruneReport, StorageError> {
         let start_height = self
             .get_last_pruned_height()?
-            .map(|h| h.as_u64() + 1)
+            .map(|h| h.as_u64().saturating_add(1))
             .unwrap_or(0);
 
         let target_height = threshold_height.as_u64();
@@ -292,5 +323,39 @@ impl BlockStore {
             pruned_before_height: threshold_height,
             oldest_retained_height: threshold_height,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_aud6_m04_last_pruned_meta_requires_checksum_and_no_overflow() {
+        let dir = std::env::temp_dir().join(format!(
+            "rots_prune_meta_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = BlockStore::new(&dir);
+
+        // Escribir 8 bytes crudos sin checksum BLAKE3-512 -> debe rechazarse
+        let meta_path = store.prune_meta_path();
+        if let Some(parent) = meta_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&meta_path, &42u64.to_le_bytes()).unwrap();
+        assert!(store.get_last_pruned_height().is_err());
+
+        // Guardar con checksum válido u64::MAX -> prune_blocks_before no debe hacer overflow
+        store.set_last_pruned_height(BlockHeight::new(u64::MAX)).unwrap();
+        assert_eq!(store.get_last_pruned_height().unwrap(), Some(BlockHeight::new(u64::MAX)));
+        let report = store.prune_blocks_before(BlockHeight::new(100)).unwrap();
+        assert_eq!(report.pruned_count, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

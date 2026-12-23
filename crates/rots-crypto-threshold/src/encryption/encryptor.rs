@@ -35,11 +35,11 @@ impl ThresholdEncryptor {
             });
         }
 
-        // 1. Clave efímera K en F_p y polinomio Shamir de grado (t - 1) con f(0) = K
-        let mut master_key = FieldElement::random(rng);
-        let mut master_key_bytes = master_key.to_bytes();
-        let poly = Polynomial::random_with_secret(master_key, key_set.threshold, rng)?;
-        master_key.zeroize();
+        // 1. Clave efímera K en F_p y polinomio Shamir de grado (t - 1) con f(0) = K (AUD-M02: RAII Zeroizing)
+        let master_key = zeroize::Zeroizing::new(FieldElement::random(rng));
+        let master_key_bytes = zeroize::Zeroizing::new(master_key.to_bytes());
+        let poly = Polynomial::random_with_secret(*master_key, key_set.threshold, rng)?;
+        drop(master_key);
 
         let mut share_commitments = Vec::with_capacity(key_set.pqc_encaps_keys.len());
         let mut encapsulated_shares = Vec::with_capacity(key_set.pqc_encaps_keys.len());
@@ -47,36 +47,29 @@ impl ThresholdEncryptor {
         // 2. Generar cuotas Shamir encapsuladas por ML-KEM-1024
         for (participant_id, ek_bytes) in &key_set.pqc_encaps_keys {
             let x = FieldElement::from_u64(*participant_id as u64);
-            let mut share_val = poly.evaluate(x);
-            let mut salt = [0u8; 32];
-            rng.fill_bytes(&mut salt);
+            let share_val = zeroize::Zeroizing::new(poly.evaluate(x));
+            let mut salt = zeroize::Zeroizing::new([0u8; 32]);
+            rng.fill_bytes(&mut *salt);
 
             let commitment = FeldmanVss::commit_share(*participant_id, &share_val, &salt);
             share_commitments.push((*participant_id, commitment));
 
-            let ek_arr: [u8; 1568] = ek_bytes.as_slice().try_into().map_err(|_| {
-                master_key_bytes.zeroize();
-                ThresholdError::Serialization("Longitud inválida de clave ML-KEM-1024".into())
-            })?;
-            let ek = ml_kem_1024::EncapsKey::try_from_bytes(ek_arr).map_err(|e| {
-                master_key_bytes.zeroize();
-                ThresholdError::Serialization(format!("Clave ML-KEM-1024 inválida: {e:?}"))
-            })?;
-            let (ss, ct) = ek.try_encaps_with_rng(rng).map_err(|e| {
-                master_key_bytes.zeroize();
-                ThresholdError::Serialization(format!("Fallo encapsulando ML-KEM-1024: {e:?}"))
-            })?;
+            let ek_arr: [u8; 1568] = ek_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| ThresholdError::Serialization("Longitud inválida de clave ML-KEM-1024".into()))?;
+            let ek = ml_kem_1024::EncapsKey::try_from_bytes(ek_arr)
+                .map_err(|e| ThresholdError::Serialization(format!("Clave ML-KEM-1024 inválida: {e:?}")))?;
+            let (ss, ct) = ek
+                .try_encaps_with_rng(rng)
+                .map_err(|e| ThresholdError::Serialization(format!("Fallo encapsulando ML-KEM-1024: {e:?}")))?;
 
-            let mut share_payload = [0u8; 64];
+            let mut share_payload = zeroize::Zeroizing::new([0u8; 64]);
             share_payload[0..32].copy_from_slice(&share_val.to_bytes());
-            share_payload[32..64].copy_from_slice(&salt);
-            share_val.zeroize();
-            salt.zeroize();
+            share_payload[32..64].copy_from_slice(&*salt);
 
-            let mut ss_bytes = ss.into_bytes();
+            let ss_bytes = zeroize::Zeroizing::new(ss.into_bytes());
             let encrypted_share = wrap_share_bytes(&ss_bytes, *participant_id, &share_payload);
-            ss_bytes.zeroize();
-            share_payload.zeroize();
 
             encapsulated_shares.push(EncapsulatedThresholdShare {
                 participant_id: *participant_id,
@@ -92,7 +85,7 @@ impl ThresholdEncryptor {
             &encapsulated_shares,
         );
         let (ciphertext, auth_tag) = aead_seal(&master_key_bytes, &aad, plaintext);
-        master_key_bytes.zeroize();
+        drop(master_key_bytes);
 
         Ok(ThresholdCiphertext {
             ciphertext,
@@ -169,11 +162,8 @@ pub(crate) fn aead_open(
     let expected = mac_h.finalize();
     mac_key.zeroize();
 
-    let mut diff = 0u8;
-    for (a, b) in tag.iter().zip(expected.as_bytes()[..AUTH_TAG_SIZE].iter()) {
-        diff |= a ^ b;
-    }
-    if diff != 0 {
+    use subtle::ConstantTimeEq;
+    if tag.ct_eq(&expected.as_bytes()[..AUTH_TAG_SIZE]).unwrap_u8() != 1 {
         return Err(ThresholdError::AuthenticationTagMismatch);
     }
 
@@ -257,11 +247,8 @@ pub(crate) fn unwrap_share_bytes(
     let expected = mac.finalize();
     mac_key.zeroize();
 
-    let mut diff = 0u8;
-    for (a, b) in tag.iter().zip(expected.as_bytes()[..AUTH_TAG_SIZE].iter()) {
-        diff |= a ^ b;
-    }
-    if diff != 0 {
+    use subtle::ConstantTimeEq;
+    if tag.ct_eq(&expected.as_bytes()[..AUTH_TAG_SIZE]).unwrap_u8() != 1 {
         return Err(ThresholdError::AuthenticationTagMismatch);
     }
 
@@ -279,6 +266,97 @@ pub(crate) fn unwrap_share_bytes(
 
     let mut plain = [0u8; 64];
     for i in 0..64 {
+        plain[i] = ct[i] ^ ks[i];
+    }
+    ks.zeroize();
+    Ok(plain)
+}
+
+/// Envuelve un payload DKG de 128 bytes `(share || salt || blinding_share || blinding_salt)`
+/// usando un contexto inyectivo `context = session_id || from_id || to_id` y MAC BLAKE3 en tiempo constante.
+pub(crate) fn wrap_dkg_payload128(
+    ss: &[u8; 32],
+    context: &[u8],
+    payload128: &[u8; 128],
+) -> Vec<u8> {
+    let mut enc_key = [0u8; 32];
+    let mut h_enc = Hasher::new_derive_key("ROTS-DKG-WRAP128-ENC-V2");
+    h_enc.update(ss);
+    h_enc.update(context);
+    enc_key.copy_from_slice(h_enc.finalize().as_bytes());
+
+    let mut mac_key = [0u8; 32];
+    let mut h_mac = Hasher::new_derive_key("ROTS-DKG-WRAP128-MAC-V2");
+    h_mac.update(ss);
+    h_mac.update(context);
+    mac_key.copy_from_slice(h_mac.finalize().as_bytes());
+
+    let mut ks = [0u8; 128];
+    let mut xof = Hasher::new_keyed(&enc_key);
+    xof.update(b"DKG_SHARE_KS_V2");
+    xof.finalize_xof().fill(&mut ks);
+    enc_key.zeroize();
+
+    let mut out = Vec::with_capacity(128 + AUTH_TAG_SIZE);
+    for i in 0..128 {
+        out.push(payload128[i] ^ ks[i]);
+    }
+    ks.zeroize();
+
+    let mut mac = Hasher::new_keyed(&mac_key);
+    mac.update(b"DKG_SHARE_MAC_V2");
+    mac.update(context);
+    mac.update(&out);
+    out.extend_from_slice(&mac.finalize().as_bytes()[..AUTH_TAG_SIZE]);
+    mac_key.zeroize();
+    out
+}
+
+/// Desenvuelve y autentica en tiempo constante un payload DKG de 128 bytes.
+pub(crate) fn unwrap_dkg_payload128(
+    ss: &[u8; 32],
+    context: &[u8],
+    wrapped: &[u8],
+) -> Result<[u8; 128], ThresholdError> {
+    if wrapped.len() != 128 + AUTH_TAG_SIZE {
+        return Err(ThresholdError::Serialization(
+            "Longitud de cuota DKG cifrada inválida".into(),
+        ));
+    }
+    let (ct, tag) = wrapped.split_at(128);
+
+    let mut mac_key = [0u8; 32];
+    let mut h_mac = Hasher::new_derive_key("ROTS-DKG-WRAP128-MAC-V2");
+    h_mac.update(ss);
+    h_mac.update(context);
+    mac_key.copy_from_slice(h_mac.finalize().as_bytes());
+
+    let mut mac = Hasher::new_keyed(&mac_key);
+    mac.update(b"DKG_SHARE_MAC_V2");
+    mac.update(context);
+    mac.update(ct);
+    let expected = mac.finalize();
+    mac_key.zeroize();
+
+    use subtle::ConstantTimeEq;
+    if tag.ct_eq(&expected.as_bytes()[..AUTH_TAG_SIZE]).unwrap_u8() != 1 {
+        return Err(ThresholdError::AuthenticationTagMismatch);
+    }
+
+    let mut enc_key = [0u8; 32];
+    let mut h_enc = Hasher::new_derive_key("ROTS-DKG-WRAP128-ENC-V2");
+    h_enc.update(ss);
+    h_enc.update(context);
+    enc_key.copy_from_slice(h_enc.finalize().as_bytes());
+
+    let mut ks = [0u8; 128];
+    let mut xof = Hasher::new_keyed(&enc_key);
+    xof.update(b"DKG_SHARE_KS_V2");
+    xof.finalize_xof().fill(&mut ks);
+    enc_key.zeroize();
+
+    let mut plain = [0u8; 128];
+    for i in 0..128 {
         plain[i] = ct[i] ^ ks[i];
     }
     ks.zeroize();

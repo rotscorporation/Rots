@@ -6,7 +6,7 @@ use crate::error::PqcError;
 /// Firma digital generada por ML-DSA-87.
 /// Tamaño estándar NIST FIPS 204: 4.627 bytes.
 #[derive(Clone, PartialEq, Eq)]
-pub struct MlDsa87Signature(pub Vec<u8>);
+pub struct MlDsa87Signature(Vec<u8>);
 
 impl MlDsa87Signature {
     /// Tamaño exacto en bytes de una firma ML-DSA-87 según FIPS 204.

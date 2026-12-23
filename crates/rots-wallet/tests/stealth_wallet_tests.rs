@@ -41,7 +41,7 @@ fn test_pqc_stealth_wallet_lifecycle_and_output_scanning() {
 
     let scanned_data = bob_scanned.unwrap();
     assert_eq!(scanned_data.amount, Amount::from_allianz(amount_atomic));
-    assert_eq!(scanned_data.rho, rho);
+    assert_eq!(scanned_data.rho, *rho);
     assert_eq!(scanned_data.one_time_key, one_time_key);
     assert_eq!(scanned_data.commitment, commitment);
 
@@ -85,7 +85,7 @@ fn test_anonymous_consolidated_ledger_balance_and_nullifier_reconciliation() {
 
         let out = TxOutput::new_pqc_confidential(enc.ciphertext.to_vec(), comm, payload, one_time_key);
         let scanned = wallet.scan_output(&out, idx as u32).expect("Debe detectar salida");
-        ledger.add_scanned_output(scanned.clone());
+        ledger.add_scanned_output_verified(scanned.clone(), &wallet);
         scanned_outputs.push(scanned);
     }
 
@@ -138,7 +138,7 @@ fn test_create_anonymous_consolidation_transaction() {
 
         let out = TxOutput::new_pqc_confidential(enc.ciphertext.to_vec(), comm, payload, one_time_key);
         let scanned = wallet.scan_output(&out, idx as u32).expect("Debe detectar salida");
-        ledger.add_scanned_output(scanned);
+        ledger.add_scanned_output_verified(scanned, &wallet);
     }
 
     assert_eq!(ledger.unspent_count(), 2);
@@ -216,7 +216,7 @@ fn test_pqc_stealth_wallet_encrypted_persistence_and_non_mutating_build() {
     let leaf_idx = tree.append(comm).unwrap();
     let out = TxOutput::new_pqc_confidential(enc.ciphertext.to_vec(), comm, payload, one_time_key);
     let scanned = restored.scan_output(&out, 0).expect("Restored wallet debe escanear");
-    ledger.add_scanned_output(scanned);
+    ledger.add_scanned_output_verified(scanned, &restored);
 
     let fee = Amount::from_allianz(1_000_000_000_000);
     let (_tx, spent, new_out) = restored
@@ -226,10 +226,23 @@ fn test_pqc_stealth_wallet_encrypted_persistence_and_non_mutating_build() {
     assert_eq!(ledger.consolidated_balance(), Amount::from_allianz(amt));
     assert_eq!(ledger.unspent_count(), 1);
 
-    // Al confirmar on-chain, se aplica la transición
-    ledger.apply_confirmed_consolidation(&spent, new_out);
+    // Al confirmar on-chain, se aplica la transición preservando salidas no incluidas (AUD7-M03)
+    let amt_extra: u128 = 25_000_000_000_000;
+    let enc2 = encaps_stealth(&orig_addr.kem_public_key).unwrap();
+    let otk2 = derive_stealth_one_time_key(&enc2.shared_secret, &orig_addr.spend_public_key, 1);
+    let rho2 = derive_stealth_rho(&enc2.shared_secret, 1);
+    let comm2 = compute_pqc_commitment(amt_extra, &otk2, &rho2);
+    let ck2 = derive_stealth_amount_cipher_key(&enc2.shared_secret, 1);
+    let pl2 = encrypt_stealth_payload(&ck2, amt_extra, &rho2, 1);
+    let out2 = TxOutput::new_pqc_confidential(enc2.ciphertext.to_vec(), comm2, pl2, otk2);
+    let scanned_extra = restored.scan_output(&out2, 1).unwrap();
+    ledger.add_scanned_output_verified(scanned_extra, &restored);
+
+    ledger.apply_confirmed_consolidation(&restored, &spent, new_out);
     assert_eq!(
         ledger.consolidated_balance(),
-        Amount::from_allianz(amt - fee.as_atomic())
+        Amount::from_allianz((amt - fee.as_atomic()) + amt_extra),
+        "AUD7-M03: Salida recién escaneada debe preservarse tras apply_confirmed_consolidation"
     );
+    assert_eq!(ledger.unspent_count(), 2);
 }

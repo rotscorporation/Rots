@@ -65,7 +65,7 @@ fn test_consensus_worker_state_transition_and_mempool_cleanup_on_commit() {
         .load_utxo_snapshot()
         .expect("Fallo al cargar snapshot UTXO");
     utxo_set.insert(funding_outpoint, funding_entry);
-    db.save_utxo_snapshot(&utxo_set).unwrap();
+    db.save_utxo_snapshot_at_height(&utxo_set, 0).unwrap();
 
     let db_arc = Arc::new(Mutex::new(db));
     let utxo_arc = Arc::new(Mutex::new(utxo_set));
@@ -316,17 +316,14 @@ fn test_concurrent_rpc_and_consensus_commit_no_deadlock() {
         BlockHeight::new(100_000),
     )));
 
-    let rpc_ctx = RpcContext {
-        chain_id: "rots-testnet".into(),
-        db: Arc::clone(&db_arc),
-        utxo_set: Arc::clone(&utxo_arc),
-        mempool: Arc::clone(&mempool_arc),
-        staking_pool: Arc::clone(&staking_pool),
-        tx_broadcaster: None,
-        account_state: None,
-        pruning_policy: None,
-        nullifier_set: None,
-    };
+    let rpc_ctx = RpcContext::new(
+        "rots-testnet".into(),
+        Arc::clone(&db_arc),
+        Arc::clone(&utxo_arc),
+        Arc::clone(&mempool_arc),
+        Arc::clone(&staking_pool),
+        None,
+    );
 
     // Hilo 1: Realiza consultas RPC y envíos continuos compitiendo por locks
     let rpc_handle = {
@@ -808,6 +805,7 @@ fn test_audit_worker_rejects_forged_gossip_qc_and_forged_genesis_qc_at_height_2(
         proposer: v1.validator_id,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let h1_digest = header1.proposal_sign_digest();
     header1.proposer_signature = kp1.sign(h1_digest.as_bytes()).unwrap().as_bytes().to_vec();
@@ -843,6 +841,7 @@ fn test_audit_worker_rejects_forged_gossip_qc_and_forged_genesis_qc_at_height_2(
         proposer: v0.validator_id,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let h2_digest = header2.proposal_sign_digest();
     header2.proposer_signature = kp0.sign(h2_digest.as_bytes()).unwrap().as_bytes().to_vec();
@@ -862,6 +861,110 @@ fn test_audit_worker_rejects_forged_gossip_qc_and_forged_genesis_qc_at_height_2(
 
     // 3. handle_proposal_observer debe rechazar propuesta con proponente o QC inválido
     assert!(worker.handle_proposal_observer(&b2_forged).is_err());
+
+    let _ = std::fs::remove_dir_all(temp_dir);
+}
+
+#[test]
+fn test_bloque1_shard_equivocation_proposal_and_control_state_persistence() {
+    use rots_consensus_types::{ShardControlState, ShardId, ShardPhase, ViewNumber, Vote};
+    use rots_staking::{EpochSchedule, StakingPool};
+    use rots_utxo::UtxoSet;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "rots_bloque1_shard_eq_persist_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    let db = Database::open(&temp_dir).unwrap();
+
+    // 1. Verificar persistencia atómica de ShardControlState en Database (CRIT-02)
+    let mut ctrl = ShardControlState::new(4);
+    ctrl.phase = ShardPhase::Sharded;
+    ctrl.active_shards = 4;
+    ctrl.target_shards = 4;
+    ctrl.ema_occupancy_bps = 8_500;
+    ctrl.split_started_height = None;
+    db.save_shard_control_state(&ctrl).unwrap();
+    let loaded = db
+        .load_shard_control_state()
+        .unwrap()
+        .expect("Debe recuperar ShardControlState persistido");
+    assert_eq!(loaded, ctrl);
+
+    // 2. Verificar que `propose_and_vote` incluye `pending_shard_equivocations` y ejecuta slashing (CRIT-03)
+    let kp0 = MlDsa87KeyPair::generate().unwrap();
+    let kp1 = MlDsa87KeyPair::generate().unwrap();
+    let v0 = ValidatorInfo::from_public_key(kp0.public_key().as_bytes().to_vec(), 100);
+    let v1 = ValidatorInfo::from_public_key(kp1.public_key().as_bytes().to_vec(), 100);
+    let val_set = ValidatorSet::new(vec![v0.clone(), v1.clone()]).unwrap();
+    let staking_pool = Arc::new(Mutex::new(StakingPool::new(
+        val_set.clone(),
+        EpochSchedule::default(),
+    )));
+
+    let db_arc = Arc::new(Mutex::new(db));
+    let utxo_arc = Arc::new(Mutex::new(UtxoSet::new()));
+    let mempool_arc = Arc::new(Mutex::new(Mempool::new(MempoolConfig::default())));
+
+    let mut engine = BftEngine::new(val_set.clone(), kp0.clone());
+    // Seleccionar vista donde kp0 es líder
+    let leader_view = if val_set.select_leader(ViewNumber::new(1)).validator_id == v0.validator_id {
+        ViewNumber::new(1)
+    } else {
+        ViewNumber::new(2)
+    };
+    engine.pacemaker.advance_to(leader_view);
+
+    let mut worker = ConsensusWorker::new(
+        engine,
+        Arc::clone(&db_arc),
+        Arc::clone(&utxo_arc),
+        Arc::clone(&mempool_arc),
+        BlockHeight::new(TOTAL_BLOCKS_CANONICAL),
+    );
+    worker.set_staking_pool(Arc::clone(&staking_pool));
+
+    // Construir doble firma real de v1 sobre ShardId(1)
+    let sid1 = ShardId::new(1);
+    let bh_a = hash512(b"shard1_block_a");
+    let bh_b = hash512(b"shard1_block_b");
+    let d_a = Vote::compute_digest_for_shard(&bh_a, ViewNumber::new(5), BlockHeight::new(3), sid1);
+    let d_b = Vote::compute_digest_for_shard(&bh_b, ViewNumber::new(5), BlockHeight::new(3), sid1);
+    let vote_a = Vote {
+        block_hash: bh_a,
+        view: ViewNumber::new(5),
+        height: BlockHeight::new(3),
+        voter: v1.validator_id,
+        signature: kp1.sign(d_a.as_bytes()).unwrap().as_bytes().to_vec(),
+    };
+    let vote_b = Vote {
+        block_hash: bh_b,
+        view: ViewNumber::new(5),
+        height: BlockHeight::new(3),
+        voter: v1.validator_id,
+        signature: kp1.sign(d_b.as_bytes()).unwrap().as_bytes().to_vec(),
+    };
+    worker
+        .pending_shard_equivocations
+        .push((sid1, vote_a, vote_b));
+
+    let (proposed_block, _vote) = worker
+        .propose_and_vote(1_700_000_010)
+        .expect("propose_and_vote debe incluir shard_equivocations válidas");
+    assert_eq!(
+        proposed_block.shard_equivocations.len(),
+        1,
+        "El bloque propuesto en Shard 0 debe incluir la evidencia multi-shard"
+    );
+    assert!(
+        proposed_block.verify_merkle_root(),
+        "tx_merkle_root debe comprometer la evidencia shard_equivocations"
+    );
 
     let _ = std::fs::remove_dir_all(temp_dir);
 }

@@ -15,9 +15,7 @@ SOCKSPort 127.0.0.1:9050
 HiddenServiceDir /var/lib/tor/rots_service/
 HiddenServiceVersion 3
 
-# Enrutamiento de la API JSON-RPC (Puerto 80 y 8545 apuntando al nodo local)
-HiddenServicePort 80 127.0.0.1:8545
-HiddenServicePort 8545 127.0.0.1:8545
-
-# Enrutamiento opcional de Consenso P2P HotStuff BFT sobre Tor (Puerto 9001)
+# Seguridad (AUD4-A11): La API JSON-RPC (8545) DEBE permanecer confinada exclusivamente
+# a 127.0.0.1 y NUNCA exponerse mediante HiddenServicePort sobre Tor.
+# Enrutamiento exclusivo de Consenso P2P HotStuff BFT sobre Tor (Puerto 9001)
 HiddenServicePort 9001 127.0.0.1:9001

@@ -67,13 +67,27 @@ impl MlDsa87PublicKey {
         &self.bytes
     }
 
-    /// Verifica una firma ML-DSA-87 contra un mensaje con contexto opcional.
+    /// Verifica una firma ML-DSA-87 contra un mensaje con el contexto por defecto.
     pub fn verify_signature(&self, message: &[u8], signature: &MlDsa87Signature) -> Result<(), PqcError> {
-        let mut sig_arr = [0u8; MlDsa87Signature::BYTE_SIZE];
-        sig_arr.copy_from_slice(signature.as_bytes());
+        self.verify_signature_with_context(message, signature, crate::mldsa::MLDSA_DEFAULT_CONTEXT)
+    }
 
-        // Verificamos directamente el arreglo [u8; 4627]
-        if self.inner.verify(message, &sig_arr, b"") {
+    /// Verifica una firma ML-DSA-87 contra un mensaje con separación de dominio explícita (AUD7-A01 / AUD7-B01).
+    pub fn verify_signature_with_context(
+        &self,
+        message: &[u8],
+        signature: &MlDsa87Signature,
+        context: &[u8],
+    ) -> Result<(), PqcError> {
+        let sig_arr: [u8; MlDsa87Signature::BYTE_SIZE] = signature
+            .as_bytes()
+            .try_into()
+            .map_err(|_| PqcError::InvalidSignatureLength {
+                expected: MlDsa87Signature::BYTE_SIZE,
+                found: signature.as_bytes().len(),
+            })?;
+
+        if self.inner.verify(message, &sig_arr, context) {
             Ok(())
         } else {
             Err(PqcError::VerificationFailed)

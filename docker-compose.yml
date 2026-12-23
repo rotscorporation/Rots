@@ -24,6 +24,8 @@ services:
       dockerfile: Dockerfile
     container_name: rots-validator-1
     restart: unless-stopped
+    environment:
+      - ROTS_RPC_AUTH_TOKEN=${ROTS_RPC_AUTH_TOKEN:?Define ROTS_RPC_AUTH_TOKEN antes de iniciar el cluster}
     volumes:
       - ./cluster/node1:/rots/config:ro
       - rots-data-node1:/rots/data
@@ -34,8 +36,15 @@ services:
     ports:
       - "9001:9001"
       - "127.0.0.1:8545:8545"
-    environment:
-      - RUST_BACKTRACE=1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    mem_limit: 4g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
 
   rots-validator-2:
     build:
@@ -43,6 +52,8 @@ services:
       dockerfile: Dockerfile
     container_name: rots-validator-2
     restart: unless-stopped
+    environment:
+      - ROTS_RPC_AUTH_TOKEN=${ROTS_RPC_AUTH_TOKEN:?Define ROTS_RPC_AUTH_TOKEN antes de iniciar el cluster}
     volumes:
       - ./cluster/node2:/rots/config:ro
       - rots-data-node2:/rots/data
@@ -53,8 +64,15 @@ services:
     ports:
       - "9002:9002"
       - "127.0.0.1:8546:8546"
-    environment:
-      - RUST_BACKTRACE=1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    mem_limit: 4g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
 
   rots-validator-3:
     build:
@@ -62,6 +80,8 @@ services:
       dockerfile: Dockerfile
     container_name: rots-validator-3
     restart: unless-stopped
+    environment:
+      - ROTS_RPC_AUTH_TOKEN=${ROTS_RPC_AUTH_TOKEN:?Define ROTS_RPC_AUTH_TOKEN antes de iniciar el cluster}
     volumes:
       - ./cluster/node3:/rots/config:ro
       - rots-data-node3:/rots/data
@@ -72,8 +92,15 @@ services:
     ports:
       - "9003:9003"
       - "127.0.0.1:8547:8547"
-    environment:
-      - RUST_BACKTRACE=1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    mem_limit: 4g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
 
   rots-validator-4:
     build:
@@ -81,6 +108,8 @@ services:
       dockerfile: Dockerfile
     container_name: rots-validator-4
     restart: unless-stopped
+    environment:
+      - ROTS_RPC_AUTH_TOKEN=${ROTS_RPC_AUTH_TOKEN:?Define ROTS_RPC_AUTH_TOKEN antes de iniciar el cluster}
     volumes:
       - ./cluster/node4:/rots/config:ro
       - rots-data-node4:/rots/data
@@ -91,5 +120,12 @@ services:
     ports:
       - "9004:9004"
       - "127.0.0.1:8548:8548"
-    environment:
-      - RUST_BACKTRACE=1
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    mem_limit: 4g
+    pids_limit: 256
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m

@@ -3,100 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'">
     <title>ROTS Network — Technical Whitepaper</title>
     <link rel="icon" type="image/png" href="rots_logo_with_bg_complex_texture.png">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400&family=Montserrat:wght@300;400;500&display=swap" rel="stylesheet">
-    <style>
-        :root {
-            --bg-deep: #000000;
-            --bg-card: #0e0e0e;
-            --gold: #d8b977;
-            --gold-line: rgba(216, 185, 119, 0.28);
-            --border: rgba(255, 255, 255, 0.08);
-            --text: #f2f2f2;
-            --muted: #9a9a9a;
-        }
-        * { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            background: var(--bg-deep);
-            color: var(--text);
-            font-family: 'Montserrat', sans-serif;
-            font-weight: 300;
-            line-height: 1.75;
-            padding: 36px 24px 80px;
-        }
-        .wrap { max-width: 920px; margin: 0 auto; }
-        header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-bottom: 1px solid var(--border);
-            padding-bottom: 20px;
-            margin-bottom: 36px;
-            flex-wrap: wrap;
-            gap: 16px;
-        }
-        .brand { display: flex; align-items: center; gap: 14px; }
-        .brand img { width: 42px; height: 42px; border: 1px solid var(--gold-line); padding: 2px; }
-        .brand h1 { font-size: 17px; letter-spacing: 0.16em; text-transform: uppercase; font-weight: 400; }
-        .brand span { font-size: 11px; color: var(--gold); letter-spacing: 0.14em; text-transform: uppercase; }
-        .actions { display: flex; gap: 10px; align-items: center; }
-        .btn {
-            background: transparent;
-            color: var(--text);
-            border: 1px solid var(--border);
-            padding: 8px 14px;
-            font-family: inherit;
-            font-size: 11px;
-            letter-spacing: 0.12em;
-            text-transform: uppercase;
-            cursor: pointer;
-            text-decoration: none;
-        }
-        .btn.active, .btn:hover { border-color: var(--gold); color: var(--gold); }
-        article { background: var(--bg-card); border: 1px solid var(--border); padding: 36px; }
-        h2 {
-            color: var(--gold);
-            font-size: 15px;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            margin: 28px 0 12px;
-            padding-bottom: 6px;
-            border-bottom: 1px solid var(--border);
-            font-weight: 400;
-        }
-        h2:first-child { margin-top: 0; }
-        h3 { font-size: 13.5px; color: #fff; margin: 16px 0 8px; font-weight: 500; }
-        p { color: #d6d6d6; margin-bottom: 12px; font-size: 13.5px; }
-        ul { margin: 8px 0 16px 20px; color: #d6d6d6; font-size: 13.5px; }
-        li { margin-bottom: 6px; }
-        code {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 12px;
-            color: var(--gold);
-            background: rgba(216, 185, 119, 0.08);
-            padding: 2px 6px;
-        }
-        .formula {
-            font-family: 'JetBrains Mono', monospace;
-            background: #070707;
-            border: 1px solid var(--gold-line);
-            padding: 14px 18px;
-            margin: 14px 0;
-            color: var(--gold);
-            font-size: 13px;
-            text-align: center;
-        }
-        @media print {
-            body { background: #fff; color: #111; padding: 0; }
-            header .actions { display: none; }
-            article { border: none; background: #fff; padding: 0; }
-            h2, code, .formula { color: #111; }
-            p, ul { color: #222; }
-        }
-    </style>
+    <link rel="stylesheet" href="paper.css">
 </head>
 <body>
 <div class="wrap">
@@ -110,9 +20,9 @@
         </div>
         <div class="actions">
             <a class="btn" href="index.html" id="backBtn">← Explorer</a>
-            <button class="btn active" id="langEs" onclick="setLang('es')">ES</button>
-            <button class="btn" id="langEn" onclick="setLang('en')">EN</button>
-            <button class="btn" onclick="window.print()" id="printBtn">PDF / Print</button>
+            <button class="btn active" id="langEs" data-lang="es">ES</button>
+            <button class="btn" id="langEn" data-lang="en">EN</button>
+            <button class="btn" id="printBtn">PDF / Print</button>
         </div>
     </header>
 
@@ -164,7 +74,7 @@
         </ul>
     </article>
 
-    <article id="paperEn" style="display:none;">
+    <article class="paper-u-001" id="paperEn">
         <h2>1. Executive Summary</h2>
         <p><strong>ROTS Network</strong> is a sovereign Layer-1 blockchain implemented 100% in <strong>Rust</strong>, engineered to resist large-scale quantum adversaries. Unlike networks relying on ECDSA, Ed25519, or BLS (all vulnerable to Shor's algorithm), ROTS eliminates <strong>100% of elliptic curves</strong> across its entire cryptographic stack: digital signatures, key encapsulation, threshold-encrypted mempool, Zero-Knowledge proofs (STARK/FRI), BFT consensus, and P2P transport.</p>
 
@@ -212,21 +122,6 @@
         </ul>
     </article>
 </div>
-<script>
-function setLang(lang) {
-    document.getElementById('paperEs').style.display = lang === 'es' ? 'block' : 'none';
-    document.getElementById('paperEn').style.display = lang === 'en' ? 'block' : 'none';
-    document.getElementById('langEs').classList.toggle('active', lang === 'es');
-    document.getElementById('langEn').classList.toggle('active', lang === 'en');
-    document.getElementById('backBtn').textContent = lang === 'es' ? '← Explorador' : '← Explorer';
-    document.getElementById('printBtn').textContent = lang === 'es' ? 'Imprimir / PDF' : 'Print / PDF';
-    document.getElementById('subTitle').textContent = lang === 'es'
-        ? 'Whitepaper Técnico v2.0 — Cero Curvas Elípticas'
-        : 'Technical Whitepaper v2.0 — Zero Elliptic Curves';
-    localStorage.setItem('rots_lang', lang);
-}
-const saved = localStorage.getItem('rots_lang');
-if (saved === 'en' || saved === 'es') setLang(saved);
-</script>
+<script src="paper.js" defer></script>
 </body>
 </html>

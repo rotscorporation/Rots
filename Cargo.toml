@@ -20,3 +20,16 @@ members = [
     "crates/rots-node",
     "crates/rots-wasm",
 ]
+
+# Perfil SIMD optimizado para prover STARK local (usado con target-cpu=native en .cargo/config.toml)
+[profile.prover-native]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# Perfil portable para binarios de `distribuible/` (compilar con RUSTFLAGS portable)
+[profile.portable]
+inherits = "release"
+opt-level = 3
+lto = "thin"

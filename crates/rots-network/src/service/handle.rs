@@ -42,7 +42,18 @@ impl NetworkHandle {
     }
 
     /// Difunde un bloque en formato compacto (cabecera + coinbase + short_tx_ids de 16 bytes).
+    /// Si el bloque porta campos extendidos (`equivocations`, `shard_equivocations`, `batch_sig_proof`,
+    /// `shard_anchors` o `incoming_receipts`), hace fallback automático a `broadcast_block` completo
+    /// para evitar descartarlos silenciosamente y romper `verify_merkle_root()` (AUD4-C06 / MED-07).
     pub async fn broadcast_compact_block(&self, block: &Block) -> Result<(), NetworkError> {
+        if !block.equivocations.is_empty()
+            || !block.shard_equivocations.is_empty()
+            || block.batch_sig_proof.is_some()
+            || !block.shard_anchors.is_empty()
+            || !block.incoming_receipts.is_empty()
+        {
+            return self.broadcast_block(block.clone()).await;
+        }
         let short_tx_ids = block
             .regular_transactions()
             .iter()
@@ -169,6 +180,15 @@ impl NetworkHandle {
             .map_err(|_| NetworkError::ChannelClosed)
     }
 
+    /// Solicita conectar a un endpoint público descubierto vía PEX/discovery,
+    /// aplicando validación estricta anti-SSRF con `PeerConnector::connect_public`.
+    pub async fn connect_public_endpoint(&self, endpoint: String) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::ConnectPublicEndpoint { endpoint })
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
     /// Solicita desconectar a un peer remoto.
     pub async fn disconnect_peer(&self, addr: SocketAddr) -> Result<(), NetworkError> {
         self.command_tx
@@ -191,5 +211,161 @@ impl NetworkHandle {
             .send(NetworkCommand::UpdateLocalHeight(height))
             .await
             .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Actualiza la suscripción local a tópicos de shard (`0..=63`) y la notifica a los peers.
+    pub async fn subscribe_topics(&self, topics: Vec<u8>) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::SubscribeTopics(topics))
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde un mensaje únicamente a los peers suscritos al tópico de shard `topic` (`0..=63`).
+    pub async fn broadcast_for_topic(
+        &self,
+        topic: u8,
+        message: NetworkMessage,
+    ) -> Result<(), NetworkError> {
+        self.command_tx
+            .send(NetworkCommand::BroadcastForTopic {
+                topic,
+                message: Box::new(message),
+            })
+            .await
+            .map_err(|_| NetworkError::ChannelClosed)
+    }
+
+    /// Difunde una transacción aislada exclusivamente a los peers suscritos al shard `topic`.
+    pub async fn broadcast_tx_for_topic(
+        &self,
+        topic: u8,
+        tx: Transaction,
+    ) -> Result<(), NetworkError> {
+        self.broadcast_for_topic(topic, NetworkMessage::GossipTx { tx })
+            .await
+    }
+
+    /// Difunde un bloque aislado exclusivamente a los peers suscritos al shard `topic`.
+    pub async fn broadcast_block_for_topic(
+        &self,
+        topic: u8,
+        block: Block,
+    ) -> Result<(), NetworkError> {
+        self.broadcast_for_topic(topic, NetworkMessage::GossipBlock { block: Box::new(block) })
+            .await
+    }
+
+    /// Difunde un bloque compacto (con fallback automático a bloque completo si porta campos extendidos)
+    /// aislado al tópico de shard `topic` (`0` = Beacon, `1..=63` = shards secundarios).
+    pub async fn broadcast_compact_block_for_topic(
+        &self,
+        topic: u8,
+        block: &Block,
+    ) -> Result<(), NetworkError> {
+        if topic == 0 {
+            return self.broadcast_compact_block(block).await;
+        }
+        if !block.equivocations.is_empty()
+            || !block.shard_equivocations.is_empty()
+            || block.batch_sig_proof.is_some()
+            || !block.shard_anchors.is_empty()
+            || !block.incoming_receipts.is_empty()
+        {
+            return self.broadcast_block_for_topic(topic, block.clone()).await;
+        }
+        let short_tx_ids = block
+            .regular_transactions()
+            .iter()
+            .map(|tx| {
+                let id = tx.tx_id();
+                let mut short = [0u8; 16];
+                short.copy_from_slice(&id.as_bytes()[..16]);
+                short
+            })
+            .collect();
+        self.broadcast_for_topic(
+            topic,
+            NetworkMessage::GossipCompactBlock {
+                header: Box::new(block.header.clone()),
+                coinbase: Box::new(block.coinbase().clone()),
+                short_tx_ids,
+            },
+        )
+        .await
+    }
+
+    /// Difunde un voto BFT aislado al tópico de shard `topic`.
+    pub async fn broadcast_vote_for_topic(
+        &self,
+        topic: u8,
+        vote: Vote,
+    ) -> Result<(), NetworkError> {
+        if topic == 0 {
+            self.broadcast_vote(vote).await
+        } else {
+            self.broadcast_for_topic(topic, NetworkMessage::GossipVote { vote })
+                .await
+        }
+    }
+
+    /// Difunde un QC BFT aislado al tópico de shard `topic`.
+    pub async fn broadcast_qc_for_topic(
+        &self,
+        topic: u8,
+        qc: QuorumCertificate,
+    ) -> Result<(), NetworkError> {
+        if topic == 0 {
+            self.broadcast_qc(qc).await
+        } else {
+            self.broadcast_for_topic(topic, NetworkMessage::GossipQc { qc })
+                .await
+        }
+    }
+
+    /// Difunde un `TimeoutVote` aislado al tópico de shard `topic`.
+    pub async fn broadcast_timeout_vote_for_topic(
+        &self,
+        topic: u8,
+        timeout_vote: TimeoutVote,
+    ) -> Result<(), NetworkError> {
+        if topic == 0 {
+            self.broadcast_timeout_vote(timeout_vote).await
+        } else {
+            self.broadcast_for_topic(topic, NetworkMessage::GossipTimeoutVote { timeout_vote })
+                .await
+        }
+    }
+
+    /// Difunde un `TimeoutCertificate` aislado al tópico de shard `topic`.
+    pub async fn broadcast_timeout_cert_for_topic(
+        &self,
+        topic: u8,
+        timeout_cert: TimeoutCertificate,
+    ) -> Result<(), NetworkError> {
+        if topic == 0 {
+            self.broadcast_timeout_cert(timeout_cert).await
+        } else {
+            self.broadcast_for_topic(topic, NetworkMessage::GossipTimeoutCert { timeout_cert })
+                .await
+        }
+    }
+
+    /// Envía un mensaje directo encapsulado en `TopicEnvelope` si `topic > 0`.
+    pub async fn send_direct_for_topic(
+        &self,
+        to: SocketAddr,
+        topic: u8,
+        message: NetworkMessage,
+    ) -> Result<(), NetworkError> {
+        let wire_msg = if topic == 0 {
+            message
+        } else {
+            NetworkMessage::TopicEnvelope {
+                topic,
+                payload: Box::new(message),
+            }
+        };
+        self.send_direct(to, wire_msg).await
     }
 }

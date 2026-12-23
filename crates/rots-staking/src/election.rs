@@ -1,6 +1,8 @@
 //! Elección determinista de comités de validadores ponderada por stake con resistencia anti-Sybil.
 
-use rots_consensus_types::{ValidatorInfo, ValidatorSet};
+use std::collections::BTreeMap;
+
+use rots_consensus_types::{ShardId, ValidatorInfo, ValidatorSet, ViewNumber};
 use rots_crypto_hash::{Blake3XofHasher, Hash512};
 use rots_types::{Amount, U256};
 
@@ -156,5 +158,210 @@ impl StakeWeightedElection {
 
         ValidatorSet::new(validator_infos)
             .map_err(|e| StakingError::InvalidCommittee(e.to_string()))
+    }
+
+    /// Sortition criptográfico PQC por vista (inspirado en Algorand PPoS):
+    /// Cuando el comité de época supera `subcommittee_size` (ej. `K = 21..32`), sortea
+    /// determinísticamente un subcomité ponderado por stake para la vista actual usando
+    /// `BLAKE3-512("ROTS-VIEW-SORTITION-V1", beacon_seed || view)` y A-Res en punto fijo Q60.
+    pub fn select_view_subcommittee(
+        committee: &ValidatorSet,
+        beacon_seed: &Hash512,
+        view: ViewNumber,
+        subcommittee_size: usize,
+    ) -> Result<ValidatorSet, StakingError> {
+        let k = subcommittee_size.max(4);
+        if committee.len() <= k {
+            return Ok(committee.clone());
+        }
+
+        let mut view_hasher = Blake3XofHasher::new_with_domain(b"ROTS-VIEW-SORTITION-V1");
+        view_hasher.update(beacon_seed.as_bytes());
+        view_hasher.update(&view.as_u64().to_le_bytes());
+        let view_seed = view_hasher.finalize_512();
+
+        let mut scored: Vec<(U256, Hash512, ValidatorInfo)> = committee
+            .validators()
+            .iter()
+            .map(|v| {
+                let stake_amt = Amount::from_allianz((v.weight.max(1) as u128) * Amount::ATOMIC_UNITS_PER_TOKEN);
+                let score = Self::compute_stake_weighted_score(&view_seed, &v.validator_id, stake_amt);
+                let mut tie_h = Blake3XofHasher::new_with_domain(b"ROTS-VIEW-SORTITION-TIE-V1");
+                tie_h.update(view_seed.as_bytes());
+                tie_h.update(v.validator_id.as_bytes());
+                (score, tie_h.finalize_512(), v.clone())
+            })
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.validator_id.cmp(&a.2.validator_id))
+        });
+
+        let selected: Vec<ValidatorInfo> = scored.into_iter().take(k).map(|(_, _, v)| v).collect();
+        ValidatorSet::new(selected).map_err(|e| StakingError::InvalidCommittee(e.to_string()))
+    }
+
+    /// Asigna determinísticamente subcomités aleatorios por época para `active_shards` shards
+    /// utilizando el sorteo ponderado por stake **A-Res Q60** y balanceo de peso entre shards
+    /// (prevención anti-Single-Shard Takeover).
+    ///
+    /// Reglas de seguridad:
+    /// - Guardrail duro: exige `eligible.len() >= (active_shards as usize) * min_per_shard`
+    ///   (con `min_per_shard >= 4` para seguridad BFT 3f+1).
+    /// - En `Monolithic` (`active_shards == 1`), retorna un único `ValidatorSet` para `ShardId(0)`.
+    /// - En `Sharded` (`active_shards >= 2`), ordena todos los candidatos elegibles con A-Res Q60
+    ///   derivado de `epoch_seed` y distribuye cada validador al shard con menor peso acumulado
+    ///   (desempatando por menor cantidad de miembros y luego `shard_id`), garantizando comités
+    ///   disjuntos, impredecibles y balanceados en stake.
+    pub fn assign_shard_committees(
+        candidates: &[ValidatorCandidate],
+        epoch_seed: &Hash512,
+        active_shards: u16,
+        min_per_shard: usize,
+    ) -> Result<BTreeMap<ShardId, ValidatorSet>, StakingError> {
+        let s = active_shards.max(1) as usize;
+        let min_shard_sz = min_per_shard.max(4);
+        let required_total = s.saturating_mul(min_shard_sz);
+
+        let eligible: Vec<&ValidatorCandidate> = candidates
+            .iter()
+            .filter(|c| c.is_eligible())
+            .collect();
+
+        if eligible.len() < required_total {
+            return Err(StakingError::InsufficientActiveValidators {
+                active: eligible.len(),
+                minimum_required: required_total,
+            });
+        }
+
+        // Derivar semilla específica para asignación multi-shard
+        let mut domain_h = Blake3XofHasher::new_with_domain(b"ROTS-SHARD-COMMITTEES-V1");
+        domain_h.update(epoch_seed.as_bytes());
+        domain_h.update(&active_shards.to_le_bytes());
+        let shard_seed = domain_h.finalize_512();
+
+        // 1. Ordenar candidatos con sorteo A-Res Q60 determinista
+        let mut scored: Vec<(U256, Hash512, ValidatorInfo)> = eligible
+            .into_iter()
+            .map(|c| {
+                let eff = c.total_effective_stake();
+                let score = Self::compute_stake_weighted_score(&shard_seed, &c.validator_id, eff);
+                let mut tie_h = Blake3XofHasher::new_with_domain(b"ROTS-SHARD-COMMITTEES-TIE-V1");
+                tie_h.update(shard_seed.as_bytes());
+                tie_h.update(c.validator_id.as_bytes());
+
+                let weight_u128 = (eff.as_allianz() / Amount::ATOMIC_UNITS_PER_TOKEN).max(1);
+                let weight = u64::try_from(weight_u128).unwrap_or(u64::MAX);
+                let info = ValidatorInfo {
+                    validator_id: c.validator_id,
+                    public_key: c.public_key.clone(),
+                    weight,
+                };
+                (score, tie_h.finalize_512(), info)
+            })
+            .collect();
+
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.validator_id.cmp(&a.2.validator_id))
+        });
+
+        if s == 1 {
+            let all_vals: Vec<ValidatorInfo> = scored.into_iter().map(|(_, _, v)| v).collect();
+            let set = ValidatorSet::new(all_vals)
+                .map_err(|e| StakingError::InvalidCommittee(e.to_string()))?;
+            let mut map = BTreeMap::new();
+            map.insert(ShardId::BEACON, set);
+            return Ok(map);
+        }
+
+        // 2. Asignación balanceada en peso y tamaño entre los S shards:
+        //    primero garantizamos al menos `min_shard_sz` validadores por shard con balanceo de peso,
+        //    y luego asignamos los restantes al shard con menor peso acumulado.
+        let mut buckets: Vec<Vec<ValidatorInfo>> = vec![Vec::new(); s];
+        let mut weights: Vec<u128> = vec![0u128; s];
+
+        for (_, _, info) in scored {
+            // Priorizar shards que aún no alcanzan `min_shard_sz`
+            let need_min = buckets.iter().any(|b| b.len() < min_shard_sz);
+            let target_idx = (0..s)
+                .filter(|&i| !need_min || buckets[i].len() < min_shard_sz)
+                .min_by(|&a, &b| {
+                    weights[a]
+                        .cmp(&weights[b])
+                        .then_with(|| buckets[a].len().cmp(&buckets[b].len()))
+                        .then_with(|| a.cmp(&b))
+                })
+                .unwrap_or(0);
+
+            weights[target_idx] = weights[target_idx].saturating_add(info.weight as u128);
+            buckets[target_idx].push(info);
+        }
+
+        let mut committees = BTreeMap::new();
+        for (idx, members) in buckets.into_iter().enumerate() {
+            let set = ValidatorSet::new(members)
+                .map_err(|e| StakingError::InvalidCommittee(e.to_string()))?;
+            committees.insert(ShardId::new(idx as u16), set);
+        }
+
+        Ok(committees)
+    }
+}
+
+#[cfg(test)]
+mod shard_election_tests {
+    use super::*;
+    use rots_crypto_hash::hash512;
+
+    fn make_candidate(i: u8, tokens: u128) -> ValidatorCandidate {
+        let pk = vec![i; 64];
+        let id = hash512(&pk);
+        ValidatorCandidate::new(
+            id,
+            pk,
+            Amount::from_allianz(tokens * Amount::ATOMIC_UNITS_PER_TOKEN),
+            0,
+        )
+    }
+
+    #[test]
+    fn test_assign_shard_committees_balanced_disjoint_and_guardrail() {
+        let candidates: Vec<_> = (0..12u8)
+            .map(|i| make_candidate(i, 100 + (i as u128) * 25))
+            .collect();
+        let seed = Hash512::from_bytes([0x42; 64]);
+
+        // Guardrail: 2 shards con min_per_shard = 8 requiere 16 validadores -> debe fallar con 12
+        assert!(StakeWeightedElection::assign_shard_committees(&candidates, &seed, 2, 8).is_err());
+
+        // 2 shards con min_per_shard = 4 -> éxito, disjuntos y deterministas
+        let c1 = StakeWeightedElection::assign_shard_committees(&candidates, &seed, 2, 4)
+            .expect("asignación 2 shards");
+        let c2 = StakeWeightedElection::assign_shard_committees(&candidates, &seed, 2, 4)
+            .expect("determinismo");
+        assert_eq!(c1.len(), 2);
+        assert_eq!(c1[&ShardId(0)].merkle_root(), c2[&ShardId(0)].merkle_root());
+        assert_eq!(c1[&ShardId(1)].merkle_root(), c2[&ShardId(1)].merkle_root());
+
+        // Verificar que son estrictamente disjuntos y cubren los 12 validadores
+        let mut seen = std::collections::HashSet::new();
+        for set in c1.values() {
+            assert!(set.len() >= 4);
+            for v in set.validators() {
+                assert!(seen.insert(v.validator_id));
+            }
+        }
+        assert_eq!(seen.len(), 12);
+
+        // Balanceo de peso: diferencia relativa moderada entre shards
+        let w0 = c1[&ShardId(0)].total_weight();
+        let w1 = c1[&ShardId(1)].total_weight();
+        let diff = w0.abs_diff(w1);
+        assert!(diff < (w0 + w1) / 3);
     }
 }

@@ -8,8 +8,8 @@ use crate::mldsa::MlDsa87Signature;
 /// Firma compuesta que combina dos algoritmos post-cuánticos sobre retículos matemáticos distintos.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HybridPqcSignature {
-    pub mldsa_signature: MlDsa87Signature,
-    pub falcon_signature: Falcon1024Signature,
+    mldsa_signature: MlDsa87Signature,
+    falcon_signature: Falcon1024Signature,
     cached_bytes: Vec<u8>,
 }
 
@@ -30,6 +30,18 @@ impl HybridPqcSignature {
             falcon_signature,
             cached_bytes,
         }
+    }
+
+    /// Acceso inmutable al componente de firma ML-DSA-87 preservando `cached_bytes` (AUD9-B02).
+    #[inline]
+    pub fn mldsa_signature(&self) -> &MlDsa87Signature {
+        &self.mldsa_signature
+    }
+
+    /// Acceso inmutable al componente de firma Falcon-1024 preservando `cached_bytes` (AUD9-B02).
+    #[inline]
+    pub fn falcon_signature(&self) -> &Falcon1024Signature {
+        &self.falcon_signature
     }
 
     /// Serializa la firma compuesta a formato canónico con prefijos de longitud de 4 bytes en little-endian.

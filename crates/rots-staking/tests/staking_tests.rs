@@ -78,12 +78,19 @@ fn test_unbonding_cycle_and_cooling_period() {
     let v2 = create_test_validator(2);
     let v3 = create_test_validator(3);
     let v4 = create_test_validator(4);
+    let v5_init = create_test_validator(15);
 
-    let val_set = ValidatorSet::new(vec![v1.clone(), v2.clone(), v3, v4]).unwrap();
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2.clone(), v3, v4, v5_init]).unwrap();
     let mut pool = StakingPool::new(val_set, EpochSchedule::default());
 
-    // Iniciar retiro de v1 en bloque 100
+    // Iniciar retiro de v1 en bloque 100 (quedan 4 activos >= mínimo BFT)
     pool.start_unbonding(&v1.validator_id, 100).unwrap();
+
+    // Intentar retirar un 2do validador cuando quedarían 3 (< 4) debe ser rechazado (AUD4-A10)
+    assert!(matches!(
+        pool.start_unbonding(&v2.validator_id, 101),
+        Err(StakingError::InsufficientActiveValidators { active: 3, minimum_required: 4 })
+    ));
 
     // Intentar retirar antes de maduración (bloque 500 < 100 + 3600 = 3700)
     let withdraw_fail = pool.withdraw_unbonded(&v1.validator_id, 500);
@@ -371,7 +378,13 @@ fn test_staking_rejects_forged_equivocation_proof_and_mismatched_validator_id() 
         public_key: kp0.public_key().as_bytes().to_vec(),
         weight: 1,
     };
-    let val_set = ValidatorSet::new(vec![v0]).unwrap();
+    let kp1 = MlDsa87KeyPair::generate().unwrap();
+    let v1 = ValidatorInfo {
+        validator_id: hash512(kp1.public_key().as_bytes()),
+        public_key: kp1.public_key().as_bytes().to_vec(),
+        weight: 1,
+    };
+    let val_set = ValidatorSet::new(vec![v0, v1]).unwrap();
     let mut pool = StakingPool::new(val_set, EpochSchedule::default());
 
     // 1. register_candidate debe rechazar public_key vacía o inconsistente con validator_id
@@ -387,6 +400,7 @@ fn test_staking_rejects_forged_equivocation_proof_and_mismatched_validator_id() 
     let h2 = hash512(b"block_b");
     let forged_proof = EquivocationProof {
         validator_id: v0_id,
+        shard_id: rots_consensus_types::ShardId::BEACON,
         vote1: Vote {
             block_hash: h1,
             view: ViewNumber::new(1),
@@ -411,6 +425,7 @@ fn test_staking_rejects_forged_equivocation_proof_and_mismatched_validator_id() 
     let d2 = Vote::compute_digest(&h2, ViewNumber::new(1), BlockHeight::new(1));
     let valid_proof = EquivocationProof {
         validator_id: v0_id,
+        shard_id: rots_consensus_types::ShardId::BEACON,
         vote1: Vote {
             block_hash: h1,
             view: ViewNumber::new(1),
@@ -529,4 +544,126 @@ fn test_slashing_immediate_eviction_and_delegation_rewards_lifecycle() {
         pool.try_epoch_transition(BlockHeight::new(50), &[], 4),
         Err(StakingError::InvalidBeaconEntropy(_))
     ));
+}
+
+
+#[test]
+fn test_aud4_c02_unbonded_reregistration_preserves_delegations_without_inflation() {
+    let v1 = create_test_validator(101);
+    let v2 = create_test_validator(102);
+    let v3 = create_test_validator(103);
+    let v4 = create_test_validator(104);
+    let v5 = create_test_validator(105);
+
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2, v3, v4, v5]).unwrap();
+    let mut pool = StakingPool::new(val_set, EpochSchedule::default());
+
+    let delegator1 = hash512(b"delegator_alpha");
+    let delegator2 = hash512(b"delegator_beta");
+    let del1_amt = Amount::from_allianz(100_000_000_000_000_000_000); // 100 ROTS
+    pool.delegate(delegator1, &v1.validator_id, del1_amt).unwrap();
+
+    // v1 hace unbonding completo y pasa a Unbonded
+    pool.start_unbonding(&v1.validator_id, 100).unwrap();
+    pool.withdraw_unbonded(&v1.validator_id, 4000).unwrap();
+
+    // No se puede eliminar candidato Unbonded mientras tenga delegaciones activas
+    assert!(pool.remove_candidate(&v1.validator_id).is_err());
+
+    // Al re-registrarse v1, debe preservar `delegated_amount == del1_amt`
+    pool.process_stake_deposit(v1.public_key.clone(), MINIMUM_VALIDATOR_STAKE, 4001)
+        .unwrap();
+    assert_eq!(
+        pool.get_candidate(&v1.validator_id).unwrap().delegated_amount,
+        del1_amt
+    );
+
+    // Nuevo delegador añade 1 ROTS y se distribuye recompensa: suma exacta sin inflación
+    pool.delegate(delegator2, &v1.validator_id, Amount::from_allianz(1_000_000_000_000_000_000))
+        .unwrap();
+    let reward = Amount::from_allianz(10_000_000_000_000_000_000); // 10 ROTS
+    let (v_rew, d_rew) = pool.distribute_block_reward(&v1.validator_id, reward).unwrap();
+    assert_eq!(v_rew.checked_add(d_rew).unwrap(), reward);
+
+    // Delegador 1 puede retirar su delegación intacta sin ArithmeticOverflow
+    pool.undelegate(delegator1, &v1.validator_id, del1_amt, 4002)
+        .unwrap();
+}
+
+#[test]
+fn test_aud9_m13_undelegate_and_slash_atomicity() {
+    let v1 = create_test_validator(201);
+    let v2 = create_test_validator(202);
+    let v3 = create_test_validator(203);
+    let v4 = create_test_validator(204);
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2, v3, v4]).unwrap();
+    let mut pool = StakingPool::new(val_set, EpochSchedule::default());
+
+    let delegator = hash512(b"delegator_aud9_m13");
+    let unit = Amount::from_allianz(1_000_000_000_000_000_000); // 1 ROTS
+    let total_del = Amount::from_allianz(20_000_000_000_000_000_000); // 20 ROTS
+    pool.delegate(delegator, &v1.validator_id, total_del).unwrap();
+
+    // Llenar las 8 entradas máximas de unbonding en bloques distintos
+    for b in 1..=8u64 {
+        pool.undelegate(delegator, &v1.validator_id, unit, b).unwrap();
+    }
+    let get_del_amt = |p: &StakingPool| {
+        p.all_delegations()
+            .into_iter()
+            .find(|d| d.delegator == delegator && d.validator_id == v1.validator_id)
+            .unwrap()
+            .amount
+    };
+    let before_delegated = pool.get_candidate(&v1.validator_id).unwrap().delegated_amount;
+    let before_entry = get_del_amt(&pool);
+
+    // 9na entrada en bloque distinto debe fallar SIN mutar ni `delegated_amount` ni la delegación
+    assert!(pool.undelegate(delegator, &v1.validator_id, unit, 9).is_err());
+    assert_eq!(
+        pool.get_candidate(&v1.validator_id).unwrap().delegated_amount,
+        before_delegated
+    );
+    assert_eq!(get_del_amt(&pool), before_entry);
+
+    // Misma altura (consolidación sobre entrada existente) sí debe funcionar de forma atómica
+    pool.undelegate(delegator, &v1.validator_id, unit, 8).unwrap();
+    assert_eq!(
+        get_del_amt(&pool),
+        before_entry.checked_sub(unit).unwrap()
+    );
+}
+
+#[test]
+fn test_aud10_b03_distribute_block_reward_atomicity_without_delegators() {
+    let v1 = create_test_validator(211);
+    let v2 = create_test_validator(212);
+    let v3 = create_test_validator(213);
+    let v4 = create_test_validator(214);
+    let val_set = ValidatorSet::new(vec![v1.clone(), v2, v3, v4]).unwrap();
+    let base_pool = StakingPool::new(val_set.clone(), EpochSchedule::default());
+
+    let mut pool = StakingPool::from_full_state(
+        base_pool.all_candidates(),
+        base_pool.all_delegations(),
+        base_pool.all_unbonding_delegations(),
+        EpochSchedule::default(),
+        EpochNumber::new(0),
+        val_set,
+        Amount::ZERO,
+        Amount::from_allianz(u128::MAX),
+    );
+
+    let before_pending = pool.get_candidate(&v1.validator_id).unwrap().pending_rewards;
+    let before_total = pool.total_rewards_distributed();
+
+    let err = pool
+        .distribute_block_reward(&v1.validator_id, Amount::from_allianz(1))
+        .expect_err("Debe fallar con ArithmeticOverflow al desbordar total_rewards_distributed");
+    assert_eq!(err, StakingError::ArithmeticOverflow);
+    assert_eq!(
+        pool.get_candidate(&v1.validator_id).unwrap().pending_rewards,
+        before_pending
+    );
+    assert_eq!(pool.total_rewards_distributed(), before_total);
 }

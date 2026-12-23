@@ -109,6 +109,90 @@ impl SignedInclusionList {
         })
     }
 
+    /// Serializa una `SignedInclusionList` en formato compacto por `tx_id` (64B por tx en vez de
+    /// testigos completos PQC/STARK) para reducir drásticamente el consumo de ancho de banda sobre Tor/I2P.
+    pub fn to_compact_bytes(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(
+            4 + 64 + 8 + 4 + self.list.required_transactions.len() * 64 + 4 + self.signature.len(),
+        );
+        buf.extend_from_slice(b"CRL2");
+        buf.extend_from_slice(self.validator_id.as_bytes());
+        buf.extend_from_slice(&self.view.to_le_bytes());
+        buf.extend_from_slice(&(self.list.required_transactions.len() as u32).to_le_bytes());
+        for tx in &self.list.required_transactions {
+            buf.extend_from_slice(tx.tx_id().as_bytes());
+        }
+        buf.extend_from_slice(&(self.signature.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&self.signature);
+        buf
+    }
+
+    /// Decodifica una `SignedInclusionList` compacta (`CRL2`) resolviendo cada `tx_id` contra un
+    /// resolvedor local (ej. `Mempool::get`). Retorna `(lista_reconstruida, missing_tx_ids)`.
+    pub fn from_compact_bytes_with_resolver<F>(
+        bytes: &[u8],
+        mut resolver: F,
+    ) -> Result<(Self, Vec<Hash512>), MempoolError>
+    where
+        F: FnMut(&Hash512) -> Option<Transaction>,
+    {
+        if bytes.len() < 4 + 64 + 8 + 4 || &bytes[0..4] != b"CRL2" {
+            return Err(MempoolError::ThresholdError(
+                "Cabecera CRL2 compacta inválida o truncada".into(),
+            ));
+        }
+        let mut offset = 4usize;
+        let validator_id = Hash512::try_from_slice(&bytes[offset..offset + 64])
+            .map_err(|e| MempoolError::ThresholdError(e.to_string()))?;
+        offset += 64;
+        let view = u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
+        offset += 8;
+        let tx_count = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+        if tx_count > MAX_CRLIST_TXS {
+            return Err(MempoolError::ThresholdError(
+                "SignedInclusionList compacta excede máximo de transacciones".into(),
+            ));
+        }
+        let ids_end = offset
+            .checked_add(tx_count * 64)
+            .ok_or_else(|| MempoolError::ThresholdError("Overflow en tx_ids de CRL2".into()))?;
+        if bytes.len() < ids_end + 4 {
+            return Err(MempoolError::ThresholdError(
+                "SignedInclusionList compacta truncada en tx_ids".into(),
+            ));
+        }
+        let mut txs = Vec::with_capacity(tx_count);
+        let mut missing = Vec::new();
+        for _ in 0..tx_count {
+            let tx_id = Hash512::try_from_slice(&bytes[offset..offset + 64])
+                .map_err(|e| MempoolError::ThresholdError(e.to_string()))?;
+            offset += 64;
+            if let Some(tx) = resolver(&tx_id) {
+                txs.push(tx);
+            } else {
+                missing.push(tx_id);
+            }
+        }
+        let sig_len = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        offset += 4;
+        if sig_len > 16_384 || bytes.len() != offset + sig_len {
+            return Err(MempoolError::ThresholdError(
+                "Firma inválida o truncada en SignedInclusionList compacta".into(),
+            ));
+        }
+        let signature = bytes[offset..offset + sig_len].to_vec();
+        Ok((
+            Self {
+                validator_id,
+                view,
+                list: InclusionList::new(txs),
+                signature,
+            },
+            missing,
+        ))
+    }
+
     /// Serializa una `SignedInclusionList` para propagación P2P.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -125,11 +209,20 @@ impl SignedInclusionList {
         buf
     }
 
-    /// Deserializa de forma segura una `SignedInclusionList`.
+    /// Deserializa de forma segura una `SignedInclusionList` con techo de bytes y presupuesto
+    /// acumulado de memoria de testigos anti-amplificación (AUD7-M04).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, MempoolError> {
+        const MAX_SIGNED_CRLIST_BYTES: usize = 4 * 1024 * 1024;
+        const MAX_CRLIST_TOTAL_WITNESS_MEM: usize = 16 * 1024 * 1024;
+
         if bytes.len() < 64 + 8 + 4 {
             return Err(MempoolError::ThresholdError(
                 "SignedInclusionList truncada".into(),
+            ));
+        }
+        if bytes.len() > MAX_SIGNED_CRLIST_BYTES {
+            return Err(MempoolError::ThresholdError(
+                "SignedInclusionList excede el límite máximo de 4 MiB".into(),
             ));
         }
         let mut offset = 0usize;
@@ -146,6 +239,7 @@ impl SignedInclusionList {
             ));
         }
         let mut txs = Vec::with_capacity(tx_count.min(256));
+        let mut total_witness_mem: usize = 0;
         for _ in 0..tx_count {
             let hdr_end = offset.checked_add(4).ok_or_else(|| {
                 MempoolError::ThresholdError("Overflow en longitud tx crList".into())
@@ -174,6 +268,20 @@ impl SignedInclusionList {
             if consumed != tx_len {
                 return Err(MempoolError::ThresholdError(
                     "Bytes residuales en tx de SignedInclusionList".into(),
+                ));
+            }
+            let tx_witness_mem: usize = tx
+                .inputs
+                .iter()
+                .fold(0usize, |acc, inp| {
+                    acc.saturating_add(inp.signature.len())
+                        .saturating_add(inp.public_key.len())
+                });
+            total_witness_mem = total_witness_mem.saturating_add(tx_witness_mem);
+            if total_witness_mem > MAX_CRLIST_TOTAL_WITNESS_MEM {
+                return Err(MempoolError::ThresholdError(
+                    "SignedInclusionList excede presupuesto acumulado de memoria de testigos (16 MiB)"
+                        .into(),
                 ));
             }
             offset = tx_end;

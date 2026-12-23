@@ -7,6 +7,9 @@ use rots_crypto_hash::{hash512, Hash512};
 use rots_crypto_pqc::{
     Falcon1024KeyPair, HybridKeyPair, MlDsa87KeyPair,
 };
+use rots_crypto_zk::{
+    GoldilocksField, XmssKeyPair, XmssSecretState, XMSS_DEFAULT_HEIGHT,
+};
 
 use super::cipher::{
     decrypt_secret_key, decrypt_secret_key_v2, encrypt_secret_key_v2, KeystoreMacAad,
@@ -53,6 +56,15 @@ impl KeystoreFile {
                 sk.extend_from_slice(kp.falcon_keypair().secret_key().as_bytes());
                 (kp.public_key().to_bytes(), sk)
             }
+            PqcScheme::Xmss => {
+                let kp = XmssKeyPair::generate(XMSS_DEFAULT_HEIGHT, rng)
+                    .map_err(|e| WalletError::PqcError(e.to_string()))?;
+                let raw_state = zeroize::Zeroizing::new(kp.export_secret_state().to_bytes());
+                (
+                    kp.public_key().to_bytes().to_vec(),
+                    raw_state.to_vec(),
+                )
+            }
         };
 
         let address = hash512(&pk_bytes);
@@ -67,28 +79,36 @@ impl KeystoreFile {
         password: &str,
         rng: &mut R,
     ) -> Result<(Self, UnlockedWallet), WalletError> {
-        let mut seed = mnemonic.to_seed(passphrase);
+        // AUD5-M06: Derivación endurecida obligatoria con Argon2id (64 MiB, 3 iteraciones)
+        let seed = zeroize::Zeroizing::new(mnemonic.to_seed_hardened(passphrase)?);
         let res = match scheme {
             PqcScheme::MlDsa87 => {
-                let kp = MlDsa87KeyPair::generate_from_seed(&seed)
+                let kp = MlDsa87KeyPair::generate_from_seed(&*seed)
                     .map_err(|e| WalletError::PqcError(e.to_string()))?;
                 (kp.public_key().as_bytes().to_vec(), kp.secret_key().as_bytes().to_vec())
             }
             PqcScheme::Falcon1024 => {
-                let kp = Falcon1024KeyPair::generate_from_seed(&seed)
+                let kp = Falcon1024KeyPair::generate_from_seed(&*seed)
                     .map_err(|e| WalletError::PqcError(e.to_string()))?;
                 (kp.public_key().as_bytes().to_vec(), kp.secret_key().as_bytes().to_vec())
             }
             PqcScheme::Hybrid => {
-                let kp = HybridKeyPair::generate_from_seed(&seed)
+                let kp = HybridKeyPair::generate_from_seed(&*seed)
                     .map_err(|e| WalletError::PqcError(e.to_string()))?;
                 let mut sk = Vec::with_capacity(4896 + kp.falcon_keypair().secret_key().as_bytes().len());
                 sk.extend_from_slice(kp.mldsa_keypair().secret_key().as_bytes());
                 sk.extend_from_slice(kp.falcon_keypair().secret_key().as_bytes());
                 (kp.public_key().to_bytes(), sk)
             }
+            PqcScheme::Xmss => {
+                // C-10: Restaurar XMSS con next_index = 0 puede reutilizar hojas WOTS+ y comprometer la clave.
+                // Exigir uso explícito de `restore_xmss_from_mnemonic(..., start_index)`.
+                return Err(WalletError::PqcError(
+                    "Por seguridad anti-reutilización WOTS+, restaurar una billetera Poseidon2-XMSS desde mnemónico requiere `restore_xmss_from_mnemonic` con `start_index` explícito".into(),
+                ));
+            }
         };
-        seed.zeroize();
+        drop(seed);
         let (pk_bytes, sk_bytes) = res;
         let address = hash512(&pk_bytes);
         Self::seal_keypair(scheme, address, pk_bytes, sk_bytes, password, rng)
@@ -102,6 +122,7 @@ impl KeystoreFile {
         password: &str,
         rng: &mut R,
     ) -> Result<(Self, UnlockedWallet), WalletError> {
+        let sk_guard = zeroize::Zeroizing::new(sk_bytes);
         let mut salt = [0u8; KDF_SALT_SIZE];
         rng.fill_bytes(&mut salt);
 
@@ -119,6 +140,8 @@ impl KeystoreFile {
             argon_t_cost,
             argon_p_cost,
         )?;
+        let sk_bytes = sk_guard.to_vec();
+        drop(sk_guard);
 
         let created_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -214,6 +237,164 @@ impl KeystoreFile {
             self.data.public_key.clone(),
             sk_bytes,
         ))
+    }
+
+    /// Re-cifra la clave privada (p. ej. tras reservar un nuevo `next_index` en `Poseidon2-XMSS`)
+    /// con un nonce aleatorio fresco y actualiza los campos autenticados del keystore en memoria.
+    pub fn update_secret_key<R: RngCore + CryptoRng>(
+        &mut self,
+        new_sk_bytes: &[u8],
+        password: &str,
+        rng: &mut R,
+    ) -> Result<(), WalletError> {
+        let (cipher_key, mac_key) = ArgonKdf::derive_keys_with_params(
+            password,
+            &self.data.salt,
+            self.data.argon_m_cost,
+            self.data.argon_t_cost,
+            self.data.argon_p_cost,
+        )?;
+        let cipher_key = zeroize::Zeroizing::new(cipher_key);
+        let mac_key = zeroize::Zeroizing::new(mac_key);
+
+        // AUD5-M05: Verificar obligatoriamente que `password` autentica el keystore actual antes de recifrar,
+        // impidiendo que una contraseña errónea corrompa silenciosamente el archivo en disco.
+        let verify_res = if self.data.version == KEYSTORE_VERSION_V1 {
+            decrypt_secret_key(
+                &self.data.encrypted_secret_key,
+                &self.data.auth_tag,
+                &cipher_key,
+                &mac_key,
+                &self.data.nonce,
+                self.data.scheme,
+                &self.data.public_key,
+            )
+        } else {
+            let current_aad = KeystoreMacAad {
+                version: self.data.version,
+                scheme: self.data.scheme,
+                created_at: self.data.created_at,
+                argon_m_cost: self.data.argon_m_cost,
+                argon_t_cost: self.data.argon_t_cost,
+                argon_p_cost: self.data.argon_p_cost,
+                salt: &self.data.salt,
+                nonce: &self.data.nonce,
+                address: self.data.address.as_bytes(),
+                public_key: &self.data.public_key,
+            };
+            decrypt_secret_key_v2(
+                &self.data.encrypted_secret_key,
+                &self.data.auth_tag,
+                &cipher_key,
+                &mac_key,
+                &current_aad,
+            )
+        };
+        let verified_old_sk = zeroize::Zeroizing::new(verify_res?);
+
+        // AUD7-B03: Para keystores Poseidon2-XMSS, exigir preservación de identidad criptográfica
+        // (master_seed, pub_seed, height) y monotonicidad estricta de `next_index` (impide rollback de hojas WOTS+).
+        if self.data.scheme == PqcScheme::Xmss {
+            let old_state = rots_crypto_zk::xmss::XmssSecretState::from_bytes(&verified_old_sk)
+                .map_err(|e| WalletError::CorruptedKeystore(format!("Estado XMSS previo inválido: {e}")))?;
+            let new_state = rots_crypto_zk::xmss::XmssSecretState::from_bytes(new_sk_bytes)
+                .map_err(|e| WalletError::CorruptedKeystore(format!("Nuevo estado XMSS inválido: {e}")))?;
+            if new_state.master_seed != old_state.master_seed
+                || new_state.pub_seed != old_state.pub_seed
+                || new_state.height != old_state.height
+            {
+                return Err(WalletError::CorruptedKeystore(
+                    "Actualización XMSS rechazada: master_seed, pub_seed o height no coinciden con el keystore".into(),
+                ));
+            }
+            if new_state.next_index < old_state.next_index {
+                return Err(WalletError::CorruptedKeystore(format!(
+                    "Rollback de índice XMSS prohibido: new_next_index={} < old_next_index={}",
+                    new_state.next_index, old_state.next_index
+                )));
+            }
+        }
+
+        let mut new_nonce = [0u8; KEYSTORE_NONCE_SIZE];
+        rng.fill_bytes(&mut new_nonce);
+
+        let aad = KeystoreMacAad {
+            version: KEYSTORE_VERSION_CURRENT,
+            scheme: self.data.scheme,
+            created_at: self.data.created_at,
+            argon_m_cost: self.data.argon_m_cost,
+            argon_t_cost: self.data.argon_t_cost,
+            argon_p_cost: self.data.argon_p_cost,
+            salt: &self.data.salt,
+            nonce: &new_nonce,
+            address: self.data.address.as_bytes(),
+            public_key: &self.data.public_key,
+        };
+
+        let (encrypted_sk, auth_tag) =
+            encrypt_secret_key_v2(new_sk_bytes, &cipher_key, &mac_key, &aad);
+
+        self.data.version = KEYSTORE_VERSION_CURRENT;
+        self.data.nonce = new_nonce;
+        self.data.auth_tag = auth_tag;
+        self.data.encrypted_secret_key = encrypted_sk;
+        Ok(())
+    }
+
+    /// Restaura una billetera `Poseidon2-XMSS` desde mnemónico con `start_index` explícito
+    /// para impedir reutilización catastrófica de hojas WOTS+ (C-10).
+    pub fn restore_xmss_from_mnemonic<R: RngCore + CryptoRng>(
+        mnemonic: &crate::mnemonic::MnemonicPhrase,
+        passphrase: &str,
+        password: &str,
+        start_index: u32,
+        rng: &mut R,
+    ) -> Result<(Self, UnlockedWallet), WalletError> {
+        // AUD5-M06: Derivación endurecida obligatoria con Argon2id (64 MiB, 3 iteraciones)
+        let seed = zeroize::Zeroizing::new(mnemonic.to_seed_hardened(passphrase)?);
+        let m_hash = zeroize::Zeroizing::new(blake3::derive_key("ROTS-XMSS-MASTER-SEED-V1", &*seed));
+        let p_hash = zeroize::Zeroizing::new(blake3::derive_key("ROTS-XMSS-PUB-SEED-V1", &*seed));
+        drop(seed);
+        let mut master_seed = zeroize::Zeroizing::new([0u8; 32]);
+        for i in 0..4 {
+            let raw = u64::from_le_bytes(m_hash[i * 8..(i + 1) * 8].try_into().unwrap());
+            master_seed[i * 8..(i + 1) * 8]
+                .copy_from_slice(&GoldilocksField::new(raw).to_le_bytes());
+        }
+        let mut pub_seed = zeroize::Zeroizing::new([0u8; 16]);
+        for i in 0..2 {
+            let raw = u64::from_le_bytes(p_hash[i * 8..(i + 1) * 8].try_into().unwrap());
+            pub_seed[i * 8..(i + 1) * 8]
+                .copy_from_slice(&GoldilocksField::new(raw).to_le_bytes());
+        }
+        let state = XmssSecretState {
+            master_seed: *master_seed,
+            pub_seed: *pub_seed,
+            height: XMSS_DEFAULT_HEIGHT,
+            next_index: start_index,
+        };
+        let kp = XmssKeyPair::from_secret_state(&state)
+            .map_err(|e| WalletError::PqcError(e.to_string()))?;
+        let pk_bytes = kp.public_key().to_bytes().to_vec();
+        let sk_bytes = kp.export_secret_state().to_bytes().to_vec();
+        let address = hash512(&pk_bytes);
+        Self::seal_keypair(PqcScheme::Xmss, address, pk_bytes, sk_bytes, password, rng)
+    }
+
+    /// Re-cifra la clave privada y persiste atómicamente el keystore en disco (crash-safe, fsync + rename).
+    /// M-17: Construye un candidato y solo muta `self` tras confirmar persistencia exitosa en disco.
+    pub fn update_secret_key_and_save(
+        &mut self,
+        path: &std::path::Path,
+        new_sk_bytes: &[u8],
+        password: &str,
+    ) -> Result<(), WalletError> {
+        let mut rng = rand_core::OsRng;
+        let mut candidate = self.clone();
+        candidate.update_secret_key(new_sk_bytes, password, &mut rng)?;
+        crate::storage::WalletStore::save(path, &candidate)?;
+        *self = candidate;
+        Ok(())
     }
 
     /// Retorna la dirección ROTS pública de la cuenta (hash BLAKE3-512 de la clave pública).

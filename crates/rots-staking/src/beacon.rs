@@ -9,8 +9,8 @@ use super::error::StakingError;
 pub const EPOCH_SEED_LOOKBACK_BLOCKS: usize = 16;
 
 /// Rondas secuenciales de retardo (iterated BLAKE3-512) aplicadas a la semilla del faro
-/// para encarecer ataques de grinding sobre la entropía de época.
-pub const BEACON_SEQUENTIAL_DELAY_ROUNDS: u32 = 4_096;
+/// para encarecer ataques de grinding sobre la entropía de época (AUD4-M05).
+pub const BEACON_SEQUENTIAL_DELAY_ROUNDS: u32 = 65_536;
 
 const BEACON_DELAY_DOMAIN: &[u8] = b"ROTS_RANDOM_BEACON_DELAY_V3";
 
@@ -36,12 +36,23 @@ impl RandomBeacon {
             ));
         }
 
-        // Excluir el bloque frontera (y hasta EPOCH_SEED_LOOKBACK_BLOCKS finales) cuando hay historial suficiente
-        // para eliminar el grinding del último líder de la época.
+        // Excluir la ventana de lookback (o al menos el último bloque frontera cuando hay >= 2 bloques)
+        // para impedir que el líder del bloque frontera manipule la semilla mediante grinding (AUD4-M05).
         let effective_hashes = if block_hashes.len() > EPOCH_SEED_LOOKBACK_BLOCKS {
             &block_hashes[..block_hashes.len() - EPOCH_SEED_LOOKBACK_BLOCKS]
+        } else if block_hashes.len() > 1 {
+            &block_hashes[..block_hashes.len() - 1]
         } else {
             block_hashes
+        };
+
+        // M-08: Aplicar el mismo recorte de lookback a `qc_entropy` para impedir grinding en el bloque frontera.
+        let effective_qc = if qc_entropy.len() > EPOCH_SEED_LOOKBACK_BLOCKS {
+            &qc_entropy[..qc_entropy.len() - EPOCH_SEED_LOOKBACK_BLOCKS]
+        } else if qc_entropy.len() > 1 {
+            &qc_entropy[..qc_entropy.len() - 1]
+        } else {
+            qc_entropy
         };
 
         let mut hasher = Blake3XofHasher::new_with_domain(Self::BEACON_DOMAIN);
@@ -50,8 +61,8 @@ impl RandomBeacon {
         for hash in effective_hashes {
             hasher.update(hash.as_bytes());
         }
-        hasher.update(&(qc_entropy.len() as u64).to_le_bytes());
-        for ent in qc_entropy {
+        hasher.update(&(effective_qc.len() as u64).to_le_bytes());
+        for ent in effective_qc {
             hasher.update(ent.as_bytes());
         }
 

@@ -58,6 +58,19 @@ impl ValidatorSet {
             .map(|t| t.root())
             .unwrap_or(Hash512::ZERO)
     }
+
+    /// Devuelve el índice compacto `u16` del validador dentro del comité ordenado de la época (ahorra 62B por voto).
+    pub fn index_of(&self, validator_id: &Hash512) -> Option<u16> {
+        self.validators
+            .iter()
+            .position(|v| &v.validator_id == validator_id)
+            .and_then(|idx| u16::try_from(idx).ok())
+    }
+
+    /// Resuelve un validador del comité a partir de su índice compacto `u16`.
+    pub fn by_index(&self, index: u16) -> Option<&ValidatorInfo> {
+        self.validators.get(index as usize)
+    }
 }
 
 /// Conjunto inmutable de validadores para una época de consenso.

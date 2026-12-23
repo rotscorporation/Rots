@@ -60,6 +60,7 @@ fn test_database_block_and_qc_persistence() {
         proposer: hash512(b"proposer"),
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
 
     let block = Block::new(header, vec![coinbase]).unwrap();
@@ -146,7 +147,7 @@ fn test_utxo_snapshot_persistence_and_reload() {
     let total_circulating = original_set.total_circulating_supply();
 
     // Guardar snapshot en disco
-    db.save_utxo_snapshot(&original_set).unwrap();
+    db.save_utxo_snapshot_at_height(&original_set, 0).unwrap();
 
     // Cargar snapshot desde disco
     let loaded_set = db.load_utxo_snapshot().unwrap();
@@ -223,7 +224,7 @@ fn test_confidential_utxo_snapshot_persistence_and_reload() {
     assert_ne!(original_state_root, Hash512::ZERO);
 
     // 3. Persistir snapshot en disco (formato v2 con soporte confidencial)
-    db.save_utxo_snapshot(&original_set).unwrap();
+    db.save_utxo_snapshot_at_height(&original_set, 0).unwrap();
 
     // 4. Restaurar snapshot desde disco
     let loaded_set = db.load_utxo_snapshot().unwrap();
@@ -324,6 +325,7 @@ fn test_codec_truncated_data_returns_err_without_panic() {
         proposer: hash512(b"proposer"),
         justify_qc: qc,
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let encoded_header = StorageCodec::encode_header(&header);
     for len in 0..encoded_header.len() {
@@ -384,11 +386,11 @@ fn test_pruned_utxo_snapshot_space_saving_and_state_root_preservation() {
     let original_state_root = set.state_root();
 
     // 1. Guardar snapshot completo no podado y medir tamanio
-    db.save_utxo_snapshot(&set).unwrap();
+    db.save_utxo_snapshot_at_height(&set, 0).unwrap();
     let full_size = std::fs::metadata(dir.join("state").join("utxo_set.snapshot")).unwrap().len();
 
     // 2. Guardar snapshot podado y medir tamanio
-    db.save_utxo_snapshot_pruned(&set).unwrap();
+    db.save_utxo_snapshot_pruned_at_height(&set, 0).unwrap();
     let pruned_size = std::fs::metadata(dir.join("state").join("utxo_set.snapshot")).unwrap().len();
 
     // El snapshot podado debe ser significativamente menor
@@ -452,7 +454,7 @@ fn test_utxo_wal_incremental_replay_after_snapshot() {
             BlockHeight::new(1),
         ),
     );
-    db.save_utxo_snapshot(&initial_set).unwrap();
+    db.save_utxo_snapshot_at_height(&initial_set, 0).unwrap();
 
     // 2. Bloque 2 que gasta el UTXO de altura 1 con firma ML-DSA-87 real y crea uno para addr_b (aplicado SOLO al WAL)
     let coinbase_2 = CoinbaseBuilder::build(
@@ -490,6 +492,7 @@ fn test_utxo_wal_incremental_replay_after_snapshot() {
         proposer: addr_a,
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let block2 = Block::new(header, txs).unwrap();
     db.append_utxo_wal(&block2).unwrap();
@@ -522,4 +525,359 @@ fn test_utxo_wal_incremental_replay_after_snapshot() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+
+#[test]
+fn test_aud4_a01_nested_utx4_snapshot_rejected() {
+    use rots_storage::UtxoStore;
+    use rots_utxo::UtxoSet;
+
+    let set = UtxoSet::new();
+    let inner_utx4 = UtxoStore::encode_snapshot_bytes_compressed(&set, 5).unwrap();
+    // Envolver artificialmente en una segunda capa UTX4 anidada
+    let compressed_outer = zstd::bulk::compress(&inner_utx4, 1).unwrap();
+    let mut nested = Vec::with_capacity(8 + compressed_outer.len());
+    nested.extend_from_slice(&0x34585455u32.to_le_bytes()); // UTX4
+    nested.extend_from_slice(&(inner_utx4.len() as u32).to_le_bytes());
+    nested.extend_from_slice(&compressed_outer);
+
+    let res = UtxoStore::decode_snapshot_bytes(&nested);
+    assert!(
+        res.is_err(),
+        "Capas UTX4 anidadas deben ser rechazadas para impedir OOM/Stack Overflow"
+    );
+}
+
+#[test]
+fn test_aud9_a03_zstd_zip_bomb_ratio_rejected() {
+    use rots_storage::UtxoStore;
+
+    // 4 MiB de ceros comprimidos en ~150 bytes con zstd (ratio > 25,000x >> límite 32x)
+    let zeros = vec![0u8; 4 * 1024 * 1024];
+    let compressed = zstd::bulk::compress(&zeros, 3).unwrap();
+    assert!(compressed.len() < 1024);
+
+    let mut payload = Vec::with_capacity(8 + compressed.len());
+    payload.extend_from_slice(&0x5554_5834u32.to_le_bytes()); // UTXO_SNAPSHOT_MAGIC_V4_ZSTD
+    payload.extend_from_slice(&(zeros.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&compressed);
+
+    let err = UtxoStore::decode_snapshot_bytes(&payload)
+        .expect_err("AUD9-A03: Zip-bomb zstd con ratio > 32x debe rechazarse antes de descomprimir");
+    assert!(
+        format!("{err}").contains("anti-zip-bomb"),
+        "Error esperado anti-zip-bomb, recibido: {err}"
+    );
+}
+
+#[test]
+fn test_aud9_b07_pkd1_literal_4byte_prefix_roundtrip() {
+    use rots_storage::StorageCodec;
+    use rots_tx::{Transaction, TxInput};
+
+    let cb = CoinbaseBuilder::build(
+        BlockHeight::new(1),
+        Amount::from_tokens(10).unwrap(),
+        hash512(b"miner_b07"),
+        b"cb_b07",
+    )
+    .unwrap();
+    // TX con una clave pública repetida > 4 bytes Y otra entrada con literal exacto [0xFF, 0xFE, 0x00, 0x00]
+    let repeated_pk = vec![0xAAu8; 64];
+    let literal_prefix_pk = vec![0xFF, 0xFE, 0x00, 0x00];
+    let tx = Transaction::new(
+        1,
+        vec![
+            TxInput::new(OutPoint::new(hash512(b"in0"), 0), vec![1], repeated_pk.clone()),
+            TxInput::new(OutPoint::new(hash512(b"in1"), 0), vec![2], repeated_pk),
+            TxInput::new(OutPoint::new(hash512(b"in2"), 0), vec![3], literal_prefix_pk.clone()),
+        ],
+        vec![TxOutput::new(Amount::from_tokens(5).unwrap(), hash512(b"dest"))],
+        BlockHeight::GENESIS,
+    )
+    .unwrap();
+
+    let txs = vec![cb, tx];
+    let tx_ids: Vec<Hash512> = txs.iter().map(|t| t.tx_id()).collect();
+    let merkle_root = MerkleTree512::from_leaves(&tx_ids).unwrap().root();
+    let header = BlockHeader {
+        parent_hash: Hash512::ZERO,
+        height: BlockHeight::new(1),
+        view: ViewNumber::new(1),
+        tx_merkle_root: merkle_root,
+        state_root: Hash512::ZERO,
+        timestamp: 1_700_000_001,
+        proposer: hash512(b"miner_b07"),
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+        outgoing_receipts_root: Hash512::ZERO,
+    };
+    let block = Block::new(header, txs).unwrap();
+    let encoded = StorageCodec::encode_block(&block);
+    let decoded = StorageCodec::decode_block(&encoded)
+        .expect("AUD9-B07: decode_block debe preservar literal [0xFF, 0xFE, 0x00, 0x00]");
+    assert_eq!(decoded.transactions[1].inputs[2].public_key, literal_prefix_pk);
+}
+
+#[test]
+fn test_aud12_m05_staking_store_rejects_duplicate_and_mismatched_delegations() {
+    use rots_consensus_types::ValidatorSet;
+    use rots_staking::{
+        DelegationEntry, EpochNumber, EpochSchedule, StakeStatus, StakingPool, ValidatorCandidate,
+        DEFAULT_COMMISSION_BPS,
+    };
+    use rots_storage::StakingStore;
+    const STK3_MAGIC: u32 = 0x5354_4B33;
+
+    let val_pk = vec![1u8; 32];
+    let val_id = hash512(&val_pk);
+    let delegator = hash512(b"aud12_del_1");
+    let unknown_val = hash512(b"aud12_val_unknown");
+
+    let build_pool = |delegated_amount: Amount, delegations: Vec<DelegationEntry>| {
+        StakingPool::from_full_state_v3(
+            vec![ValidatorCandidate {
+                validator_id: val_id,
+                public_key: val_pk.clone(),
+                bonded_amount: Amount::from_allianz(1_000),
+                genesis_non_withdrawable_stake: Amount::ZERO,
+                delegated_amount,
+                commission_bps: DEFAULT_COMMISSION_BPS,
+                pending_rewards: Amount::ZERO,
+                status: StakeStatus::Active,
+                registered_at_block: 1,
+            }],
+            delegations,
+            Vec::new(),
+            EpochSchedule::new(100),
+            EpochNumber::new(1),
+            ValidatorSet::new(vec![rots_consensus_types::ValidatorInfo {
+                validator_id: val_id,
+                public_key: val_pk.clone(),
+                weight: 100,
+            }])
+            .unwrap(),
+            Amount::ZERO,
+            Amount::ZERO,
+            Amount::ZERO,
+        )
+    };
+
+    // 1. Caso válido
+    let valid_pool = build_pool(
+        Amount::from_allianz(500),
+        vec![DelegationEntry {
+            delegator,
+            validator_id: val_id,
+            amount: Amount::from_allianz(500),
+            pending_rewards: Amount::ZERO,
+        }],
+    );
+    let valid_bytes = StakingStore::encode_bytes(&valid_pool);
+    assert_eq!(
+        u32::from_le_bytes(valid_bytes[0..4].try_into().unwrap()),
+        STK3_MAGIC
+    );
+    assert!(StakingStore::decode_bytes(&valid_bytes).is_ok());
+
+    // 2. Delegación duplicada (delegator, validator_id) con suma coincidente
+    let dup_pool = build_pool(
+        Amount::from_allianz(500),
+        vec![
+            DelegationEntry {
+                delegator,
+                validator_id: val_id,
+                amount: Amount::from_allianz(250),
+                pending_rewards: Amount::ZERO,
+            },
+            DelegationEntry {
+                delegator,
+                validator_id: val_id,
+                amount: Amount::from_allianz(250),
+                pending_rewards: Amount::ZERO,
+            },
+        ],
+    );
+    let dup_bytes = StakingStore::encode_bytes(&dup_pool);
+    assert!(StakingStore::decode_bytes(&dup_bytes).is_err());
+
+    // 3. Delegación que referencia validator_id inexistente
+    let orphan_pool = build_pool(
+        Amount::ZERO,
+        vec![DelegationEntry {
+            delegator,
+            validator_id: unknown_val,
+            amount: Amount::from_allianz(100),
+            pending_rewards: Amount::ZERO,
+        }],
+    );
+    let orphan_bytes = StakingStore::encode_bytes(&orphan_pool);
+    assert!(StakingStore::decode_bytes(&orphan_bytes).is_err());
+
+    // 4. Discrepancia entre suma de delegaciones y delegated_amount
+    let mismatch_pool = build_pool(
+        Amount::from_allianz(999),
+        vec![DelegationEntry {
+            delegator,
+            validator_id: val_id,
+            amount: Amount::from_allianz(500),
+            pending_rewards: Amount::ZERO,
+        }],
+    );
+    let mismatch_bytes = StakingStore::encode_bytes(&mismatch_pool);
+    assert!(StakingStore::decode_bytes(&mismatch_bytes).is_err());
+}
+
+#[test]
+fn test_aud12_b05_utx5_rejects_duplicate_positions_and_outpoints() {
+    use rots_storage::UtxoStore;
+    use rots_tx::CompactInputRef;
+    use rots_utxo::AccountIndexRegistry;
+
+    let mut set = UtxoSet::new();
+    let op1 = OutPoint::new(hash512(b"aud12_b05_op1"), 0);
+    let op2 = OutPoint::new(hash512(b"aud12_b05_op2"), 0);
+    let pos1 = CompactInputRef::new(10, 0, 0);
+    let pos2 = CompactInputRef::new(11, 0, 0);
+
+    let encode_with_positions = |base: &UtxoSet, positions: Vec<(CompactInputRef, OutPoint)>| {
+        let mut s = base.clone();
+        *s.account_index_mut() =
+            AccountIndexRegistry::restore_from_snapshot(0, 0, positions.len() as u64, Vec::new(), positions);
+        UtxoStore::encode_snapshot_bytes(&s, 11)
+    };
+
+    // Baseline válido
+    let ok_bytes = encode_with_positions(&set, vec![(pos1, op1), (pos2, op2)]).unwrap();
+    assert!(UtxoStore::decode_snapshot_bytes(&ok_bytes).is_ok());
+
+    // Construir bytes UTX5 crudos con posición duplicada y con OutPoint duplicado
+    let mut raw_dup_pos = ok_bytes.clone();
+    // Si viene comprimido en UTX4, omitir parche crudo y mutar directamente desde encode_snapshot_bytes
+    let is_utx5 = raw_dup_pos.len() >= 4
+        && u32::from_le_bytes(raw_dup_pos[0..4].try_into().unwrap()) == 0x5554_5835;
+    if is_utx5 {
+        // Localizar el patrón de pos2 (bytes_v2) seguido de op2 dentro de UTX5
+        let pos1_b = pos1.to_bytes_v2();
+        let pos2_b = pos2.to_bytes_v2();
+        let op1_b = op1.tx_id.as_bytes();
+        let op2_b = op2.tx_id.as_bytes();
+
+        let p2_idx = raw_dup_pos
+            .windows(pos2_b.len())
+            .rposition(|w| w == pos2_b)
+            .expect("pos2 debe estar presente en UTX5");
+        raw_dup_pos[p2_idx..p2_idx + pos2_b.len()].copy_from_slice(&pos1_b);
+        assert!(UtxoStore::decode_snapshot_bytes(&raw_dup_pos).is_err());
+
+        let mut raw_dup_op = ok_bytes.clone();
+        let o2_idx = raw_dup_op
+            .windows(op2_b.len())
+            .rposition(|w| w == op2_b)
+            .expect("op2 debe estar presente en UTX5");
+        raw_dup_op[o2_idx..o2_idx + op2_b.len()].copy_from_slice(op1_b);
+        assert!(UtxoStore::decode_snapshot_bytes(&raw_dup_op).is_err());
+    } else {
+        // Incluso con UTX4, verificar que encode/decode funciona y que AccountIndexRegistry no admite colisiones
+        let decoded = UtxoStore::decode_snapshot_bytes(&ok_bytes).unwrap();
+        assert_eq!(decoded.0.account_index().utxo_position_count(), 2);
+    }
+    let _ = &mut set;
+}
+
+#[test]
+fn test_aud13_a01_wal_replay_deduplicates_identical_height_entry() {
+    use rots_consensus_types::{Block, BlockHeader, QuorumCertificate, ShardId, ViewNumber};
+    use rots_storage::UtxoStore;
+    use rots_tx::CoinbaseBuilder;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "rots_aud13_a01_wal_dedup_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let store = UtxoStore::new(&tmp_dir);
+    let total_emission = BlockHeight::new(20_000_000);
+    let height = BlockHeight::new(1);
+    let miner = hash512(b"aud13_a01_miner");
+    let reward = Amount::from_allianz(500);
+    let cb1 = CoinbaseBuilder::build(height, reward, miner, b"aud13_a01_cb1").unwrap();
+    let tree1 = MerkleTree512::from_leaves(&[cb1.tx_id()]).unwrap();
+    let header1 = BlockHeader {
+        parent_hash: Hash512::ZERO,
+        height,
+        view: ViewNumber::new(1),
+        tx_merkle_root: tree1.root(),
+        state_root: Hash512::ZERO,
+        timestamp: 1_700_000_001,
+        proposer: hash512(b"proposer_1"),
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+        outgoing_receipts_root: Hash512::ZERO,
+    };
+    let block1 = Block::new(header1, vec![cb1]).unwrap();
+
+    // Escribir el mismo bloque dos veces consecutivas en el WAL (simulando crash tras append parcial)
+    store.append_block_wal(&block1).unwrap();
+    store.append_block_wal(&block1).unwrap();
+
+    let mut replayed_set = UtxoSet::new();
+    let mut roots = std::collections::HashMap::new();
+    let count = store
+        .replay_wal_into_since_for_shard(
+            &mut replayed_set,
+            total_emission,
+            0,
+            1,
+            &mut roots,
+        )
+        .expect("AUD13-A01: entrada WAL duplicada idéntica debe omitirse de forma idempotente");
+    assert_eq!(count, 1);
+
+    // Ahora añadir un segundo registro con la MISMA altura 1 pero hash distinto -> fail-closed
+    let cb1_alt = CoinbaseBuilder::build(
+        height,
+        reward,
+        hash512(b"aud13_a01_alt"),
+        b"aud13_a01_cb1_alt",
+    )
+    .unwrap();
+    let tree1_alt = MerkleTree512::from_leaves(&[cb1_alt.tx_id()]).unwrap();
+    let header1_alt = BlockHeader {
+        parent_hash: Hash512::ZERO,
+        height,
+        view: ViewNumber::new(1),
+        tx_merkle_root: tree1_alt.root(),
+        state_root: Hash512::ZERO,
+        timestamp: 1_700_000_002,
+        proposer: hash512(b"proposer_1_alt"),
+        justify_qc: QuorumCertificate::genesis(),
+        proposer_signature: Vec::new(),
+        outgoing_receipts_root: Hash512::ZERO,
+    };
+    let block1_alt = Block::new(header1_alt, vec![cb1_alt]).unwrap();
+    assert_ne!(
+        block1.header.block_hash_for_shard(ShardId::BEACON),
+        block1_alt.header.block_hash_for_shard(ShardId::BEACON)
+    );
+    store.append_block_wal(&block1_alt).unwrap();
+
+    let mut conflict_set = UtxoSet::new();
+    let mut conflict_roots = std::collections::HashMap::new();
+    let err = store.replay_wal_into_since_for_shard(
+        &mut conflict_set,
+        total_emission,
+        0,
+        1,
+        &mut conflict_roots,
+    );
+    assert!(
+        err.is_err(),
+        "AUD13-A01: altura duplicada con hash distinto debe fallar de forma cerrada"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

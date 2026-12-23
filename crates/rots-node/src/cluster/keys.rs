@@ -12,60 +12,71 @@ use rots_storage::AtomicFile;
 use zeroize::Zeroize;
 
 const ENC_KEY_MAGIC: &[u8; 16] = b"ROTS-ENC-KEY-V1\0";
+const ENC_KEY_MAGIC_V2: &[u8; 16] = b"ROTS-ENC-KEY-V2\0";
 const DOMAIN_KEY_KDF: &[u8] = b"ROTS-NODE-KEY-KDF-V1";
 const DOMAIN_KEY_STREAM: &[u8] = b"ROTS-NODE-KEY-STREAM-V1";
 const DOMAIN_KEY_MAC: &[u8] = b"ROTS-NODE-KEY-MAC-V1";
 const KDF_ROUNDS: u32 = 65_536;
 
-fn derive_enc_and_mac_keys(passphrase: &[u8], salt: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
-    let mut seed_input = Vec::with_capacity(passphrase.len() + 32);
+/// KDF legado V1 (65.536 rondas BLAKE3-512) mantenido solo para descifrar archivos `ROTS-ENC-KEY-V1`.
+fn derive_enc_and_mac_keys_v1(passphrase: &[u8], salt: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
+    let mut seed_input = zeroize::Zeroizing::new(Vec::with_capacity(passphrase.len() + 32));
     seed_input.extend_from_slice(passphrase);
     seed_input.extend_from_slice(salt);
-    let mut state = hash512_with_domain(DOMAIN_KEY_KDF, &seed_input);
-    seed_input.zeroize();
+    let mut state = zeroize::Zeroizing::new(*hash512_with_domain(DOMAIN_KEY_KDF, &seed_input).as_bytes());
+    drop(seed_input);
     for round in 0..KDF_ROUNDS {
-        let mut buf = [0u8; 68];
-        buf[0..64].copy_from_slice(state.as_bytes());
+        let mut buf = zeroize::Zeroizing::new([0u8; 68]);
+        buf[0..64].copy_from_slice(&*state);
         buf[64..68].copy_from_slice(&round.to_le_bytes());
-        state = hash512_with_domain(DOMAIN_KEY_KDF, &buf);
-        buf.zeroize();
+        let next = hash512_with_domain(DOMAIN_KEY_KDF, &*buf);
+        state.copy_from_slice(next.as_bytes());
     }
     let mut enc_key = [0u8; 32];
     let mut mac_key = [0u8; 32];
-    enc_key.copy_from_slice(&state.as_bytes()[0..32]);
-    mac_key.copy_from_slice(&state.as_bytes()[32..64]);
+    enc_key.copy_from_slice(&state[0..32]);
+    mac_key.copy_from_slice(&state[32..64]);
     (enc_key, mac_key)
 }
 
+/// KDF memory-hard V2 basado en Argon2id (64 MiB, t=3, p=1) — cierra ALTA-07.
+fn derive_enc_and_mac_keys_v2(passphrase: &str, salt: &[u8; 32]) -> Result<([u8; 32], [u8; 32]), String> {
+    rots_wallet::kdf::ArgonKdf::derive_keys(passphrase, salt)
+        .map_err(|e| format!("Error en KDF Argon2id de ClusterKeyManager: {e}"))
+}
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    // A-15 / R2-B06: Comparación en tiempo constante usando digests BLAKE3-256 + black_box
+    let ha = rots_crypto_hash::hash256(a);
+    let hb = rots_crypto_hash::hash256(b);
     let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    for (&x, &y) in ha.as_bytes().iter().zip(hb.as_bytes().iter()) {
+        diff |= std::hint::black_box(x ^ y);
     }
-    diff == 0
+    std::hint::black_box(diff) == 0 && a.len() == b.len()
 }
 
 /// Gestor de claves criptográficas para validadores de clúster.
 pub struct ClusterKeyManager;
 
 impl ClusterKeyManager {
-    /// Indica si un archivo de clave en disco está cifrado con `ROTS-ENC-KEY-V1`.
+    /// Indica si un archivo de clave en disco está cifrado con `ROTS-ENC-KEY-V1` o `ROTS-ENC-KEY-V2`.
     pub fn is_encrypted_file(path: &Path) -> bool {
         let Ok(raw) = fs::read(path) else {
             return false;
         };
-        raw.len() >= ENC_KEY_MAGIC.len() && &raw[..ENC_KEY_MAGIC.len()] == ENC_KEY_MAGIC
+        raw.len() >= ENC_KEY_MAGIC.len()
+            && (&raw[..ENC_KEY_MAGIC.len()] == ENC_KEY_MAGIC
+                || &raw[..ENC_KEY_MAGIC_V2.len()] == ENC_KEY_MAGIC_V2)
     }
 
     /// Cifra bytes secretos en reposo si `ROTS_KEY_PASSPHRASE` está definida en el entorno
-    /// (Encrypt-then-MAC BLAKE3-XOF + KDF 65536 rondas). Si no está definida, retorna copia directa.
+    /// (Encrypt-then-MAC BLAKE3-XOF + Argon2id 64 MiB memory-hard en formato `ROTS-ENC-KEY-V2`).
     pub fn seal_secret_bytes(plaintext: &[u8]) -> Result<Vec<u8>, String> {
-        let Ok(mut pass) = std::env::var("ROTS_KEY_PASSPHRASE") else {
+        let Ok(pass) = std::env::var("ROTS_KEY_PASSPHRASE") else {
             return Ok(plaintext.to_vec());
         };
+        let pass = zeroize::Zeroizing::new(pass);
         if pass.is_empty() {
             return Ok(plaintext.to_vec());
         }
@@ -74,8 +85,8 @@ impl ClusterKeyManager {
         OsRng.fill_bytes(&mut salt);
         OsRng.fill_bytes(&mut nonce);
 
-        let (mut enc_key, mut mac_key) = derive_enc_and_mac_keys(pass.as_bytes(), &salt);
-        pass.zeroize();
+        let (mut enc_key, mut mac_key) = derive_enc_and_mac_keys_v2(&pass, &salt)?;
+        drop(pass);
 
         let mut xof = Blake3XofHasher::new_with_domain(DOMAIN_KEY_STREAM);
         xof.update(&enc_key);
@@ -92,7 +103,7 @@ impl ClusterKeyManager {
 
         let mut mac_input = Vec::with_capacity(32 + 16 + 32 + 24 + ciphertext.len());
         mac_input.extend_from_slice(&mac_key);
-        mac_input.extend_from_slice(ENC_KEY_MAGIC);
+        mac_input.extend_from_slice(ENC_KEY_MAGIC_V2);
         mac_input.extend_from_slice(&salt);
         mac_input.extend_from_slice(&nonce);
         mac_input.extend_from_slice(&ciphertext);
@@ -101,7 +112,7 @@ impl ClusterKeyManager {
         mac_input.zeroize();
 
         let mut out = Vec::with_capacity(16 + 32 + 24 + ciphertext.len() + 64);
-        out.extend_from_slice(ENC_KEY_MAGIC);
+        out.extend_from_slice(ENC_KEY_MAGIC_V2);
         out.extend_from_slice(&salt);
         out.extend_from_slice(&nonce);
         out.extend_from_slice(&ciphertext);
@@ -109,18 +120,20 @@ impl ClusterKeyManager {
         Ok(out)
     }
 
-    /// Descifra bytes secretos si llevan la cabecera `ROTS-ENC-KEY-V1` (exigiendo `ROTS_KEY_PASSPHRASE`),
+    /// Descifra bytes secretos si llevan la cabecera `ROTS-ENC-KEY-V2` (Argon2id) o `ROTS-ENC-KEY-V1` (legado),
     /// o retorna los bytes sin modificar si es un archivo legado sin cifrar.
     pub fn open_secret_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
-        if raw.len() < 16 || &raw[0..16] != ENC_KEY_MAGIC {
+        let is_v2 = raw.len() >= 16 && &raw[0..16] == ENC_KEY_MAGIC_V2;
+        let is_v1 = raw.len() >= 16 && &raw[0..16] == ENC_KEY_MAGIC;
+        if !is_v2 && !is_v1 {
             return Ok(raw.to_vec());
         }
         if raw.len() < 16 + 32 + 24 + 64 {
             return Err("Archivo de clave cifrada truncado o corrupto".into());
         }
-        let mut pass = std::env::var("ROTS_KEY_PASSPHRASE").map_err(|_| {
-            "El archivo de clave está cifrado (ROTS-ENC-KEY-V1) pero falta ROTS_KEY_PASSPHRASE".to_string()
-        })?;
+        let pass = zeroize::Zeroizing::new(std::env::var("ROTS_KEY_PASSPHRASE").map_err(|_| {
+            "El archivo de clave está cifrado pero falta ROTS_KEY_PASSPHRASE".to_string()
+        })?);
         let mut salt = [0u8; 32];
         salt.copy_from_slice(&raw[16..48]);
         let mut nonce = [0u8; 24];
@@ -129,12 +142,17 @@ impl ClusterKeyManager {
         let ciphertext = &raw[72..ct_end];
         let stored_tag = &raw[ct_end..];
 
-        let (mut enc_key, mut mac_key) = derive_enc_and_mac_keys(pass.as_bytes(), &salt);
-        pass.zeroize();
+        let (mut enc_key, mut mac_key) = if is_v2 {
+            derive_enc_and_mac_keys_v2(&pass, &salt)?
+        } else {
+            derive_enc_and_mac_keys_v1(pass.as_bytes(), &salt)
+        };
+        drop(pass);
 
+        let magic = if is_v2 { ENC_KEY_MAGIC_V2 } else { ENC_KEY_MAGIC };
         let mut mac_input = Vec::with_capacity(32 + 16 + 32 + 24 + ciphertext.len());
         mac_input.extend_from_slice(&mac_key);
-        mac_input.extend_from_slice(ENC_KEY_MAGIC);
+        mac_input.extend_from_slice(magic);
         mac_input.extend_from_slice(&salt);
         mac_input.extend_from_slice(&nonce);
         mac_input.extend_from_slice(ciphertext);

@@ -140,6 +140,7 @@ fn test_block_creation_with_merkle_validation() {
         proposer: hash512(b"proposer"),
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
 
     let block = Block::new(header, vec![coinbase]).unwrap();

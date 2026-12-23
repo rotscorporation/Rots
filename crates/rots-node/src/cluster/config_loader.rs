@@ -155,6 +155,23 @@ impl ConfigLoader {
                     let lower = val.trim().to_ascii_lowercase();
                     config.tor_only = matches!(lower.as_str(), "true" | "1" | "yes" | "si");
                 }
+                "i2p_only" => {
+                    let lower = val.trim().to_ascii_lowercase();
+                    config.i2p_only = matches!(lower.as_str(), "true" | "1" | "yes" | "si");
+                    if config.i2p_only {
+                        config.i2p_enabled = true;
+                    }
+                }
+                "i2p_enabled" => {
+                    let lower = val.trim().to_ascii_lowercase();
+                    config.i2p_enabled = matches!(lower.as_str(), "true" | "1" | "yes" | "si");
+                }
+                "i2p_sam_addr" => {
+                    let sam = val.trim();
+                    if !sam.is_empty() {
+                        config.i2p_sam_addr = Some(sam.to_string());
+                    }
+                }
                 "tor_control_password" => {
                     let pw = val.trim();
                     if !pw.is_empty() {
@@ -209,6 +226,14 @@ impl ConfigLoader {
         }
         if config.tor_only {
             lines.push("tor_only = true".to_string());
+        }
+        if config.i2p_only {
+            lines.push("i2p_only = true".to_string());
+        } else if config.i2p_enabled {
+            lines.push("i2p_enabled = true".to_string());
+        }
+        if let Some(ref sam) = config.i2p_sam_addr {
+            lines.push(format!("i2p_sam_addr = {}", sam));
         }
         if let Some(ticks) = config.view_timeout_ticks {
             lines.push(format!("view_timeout_ticks = {}", ticks));

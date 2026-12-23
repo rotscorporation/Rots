@@ -16,6 +16,8 @@ pub enum PqcScheme {
     Falcon1024 = 2,
     /// Esquema dual que combina ML-DSA-87 y Falcon-1024 para máxima seguridad militar.
     Hybrid = 3,
+    /// Poseidon2-XMSS Target-Sum (`leanSig`) agregable mediante pruebas STARK por bloque.
+    Xmss = 4,
 }
 
 impl PqcScheme {
@@ -23,8 +25,9 @@ impl PqcScheme {
     pub fn name(&self) -> &'static str {
         match self {
             Self::MlDsa87 => "ML-DSA-87 (FIPS 204)",
-            Self::Falcon1024 => "Falcon-1024 (FIPS 206)",
-            Self::Hybrid => "Híbrido Dual (ML-DSA-87 + Falcon-1024)",
+            Self::Falcon1024 => "Falcon-1024 (FIPS 206 — Pagos rápidos sin estado, NIST Nivel 5)",
+            Self::Hybrid => "Híbrido Dual (ML-DSA-87 + Falcon-1024 — Bóveda / Máxima redundancia)",
+            Self::Xmss => "Poseidon2-XMSS leanSig (Pagos agregables por STARK)",
         }
     }
 
@@ -40,6 +43,7 @@ impl PqcScheme {
             1 => Ok(Self::MlDsa87),
             2 => Ok(Self::Falcon1024),
             3 => Ok(Self::Hybrid),
+            4 => Ok(Self::Xmss),
             other => Err(PqcError::DeserializationError(format!(
                 "Esquema criptográfico PQC no reconocido (tag: 0x{other:02X})"
             ))),
@@ -121,5 +125,8 @@ pub fn verify_pqc_signature(
             }
             pk.verify(message, signature)
         }
+        PqcScheme::Xmss => Err(PqcError::DeserializationError(
+            "Las firmas Poseidon2-XMSS se verifican en rots-crypto-zk / TxVerifier".into(),
+        )),
     }
 }

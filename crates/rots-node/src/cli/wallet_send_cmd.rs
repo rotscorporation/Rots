@@ -24,7 +24,37 @@ impl WalletSendCmd {
         println!("[Rots] Envío de Transacción Post-Cuántica");
         println!("--------------------------------------------------------------------------------");
 
-        let keystore = match WalletStore::load(wallet_path) {
+        // C-10 / R2-M12 / ALTA-08: Lock exclusivo del kernel sobre `<wallet_full_name>.lock`.
+        // Jamás hacer `remove_file` en Drop para impedir TOCTOU sobre inodos (Unix) o SHARING_VIOLATION (Windows);
+        // el kernel libera el lock atómicamente al cerrarse `_file`.
+        let lock_path = std::path::PathBuf::from(format!("{}.lock", wallet_path.display()));
+        let _wallet_lock_file = match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+        {
+            Ok(f) => f,
+            Err(e) => {
+                println!(
+                    "Error: No se pudo abrir archivo de bloqueo para {}: {}",
+                    wallet_path.display(),
+                    e
+                );
+                return;
+            }
+        };
+        if let Err(e) = _wallet_lock_file.try_lock() {
+            println!(
+                "Error: La billetera {} está bloqueada por otro proceso activo ({}).",
+                wallet_path.display(),
+                e
+            );
+            return;
+        }
+
+        let mut keystore = match WalletStore::load(wallet_path) {
             Ok(k) => k,
             Err(e) => {
                 println!("Error al leer billetera {}: {}", wallet_path.display(), e);
@@ -32,12 +62,12 @@ impl WalletSendCmd {
             }
         };
 
-        let password = match password_opt {
+        let password = zeroize::Zeroizing::new(match password_opt {
             Some(p) => p,
             None => Self::prompt_password("Ingresa la contraseña para autorizar el envío: "),
-        };
+        });
 
-        let unlocked = match keystore.unlock(&password) {
+        let mut unlocked = match keystore.unlock(&password) {
             Ok(w) => w,
             Err(_) => {
                 println!("Error: Contraseña incorrecta. Operación cancelada.");
@@ -97,14 +127,27 @@ impl WalletSendCmd {
         }
 
         let fee = WalletTxBuilder::DEFAULT_TX_FEE;
-        println!(">> Construyendo y firmando transacción con {}...", unlocked.scheme().name());
+        // Consultar active_shards para firmar en el dominio del shard propietario del remitente
+        let active_shards = match SimpleRpcClient::call_rpc(rpc_target, "rots_getNetworkInfo", "[]").await {
+            Ok(info) => Self::parse_active_shards_from_json(&info).unwrap_or(1),
+            Err(_) => 1,
+        };
+        let shard_id = rots_utxo::shard_of_address(&unlocked.address(), active_shards).as_u16();
+        println!(
+            ">> Construyendo y firmando transacción con {} (shard {}, active_shards={})...",
+            unlocked.scheme().name(),
+            shard_id,
+            active_shards
+        );
 
-        let tx = match WalletTxBuilder::build_and_sign(
-            &unlocked,
+        let tx = match WalletTxBuilder::build_and_sign_for_shard_persisted(
+            &mut unlocked,
             &utxos,
             recipient_address,
             send_amount,
             fee,
+            shard_id,
+            |new_sk| keystore.update_secret_key_and_save(wallet_path, new_sk, &password),
         ) {
             Ok(t) => t,
             Err(e) => {
@@ -144,8 +187,10 @@ impl WalletSendCmd {
         use std::io::{self, Write};
         print!("{}", prompt);
         let _ = io::stdout().flush();
-        let mut input = String::new();
+        let mut input = zeroize::Zeroizing::new(String::new());
         let _ = io::stdin().read_line(&mut input);
+        let trimmed_len = input.trim_end_matches(&['\r', '\n'][..]).len();
+        input.truncate(trimmed_len);
         input.trim().to_string()
     }
 
@@ -205,6 +250,12 @@ impl WalletSendCmd {
         }
 
         results
+    }
+
+    fn parse_active_shards_from_json(json: &str) -> Option<u16> {
+        let parsed: serde_json::Value = serde_json::from_str(json).ok()?;
+        let val = parsed.get("result")?.get("active_shards")?.as_u64()?;
+        u16::try_from(val).ok().filter(|&s| s >= 1 && s.is_power_of_two())
     }
 
     fn extract_raw_amount_for_outpoint(json: &str, tx_id_hex: &str, index: u32) -> Option<u128> {

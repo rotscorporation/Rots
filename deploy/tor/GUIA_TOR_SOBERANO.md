@@ -1,5 +1,5 @@
 # Guía Oficial: Despliegue de ROTS Network sobre Tor Onion Services v3
-**Seguridad:** 100% Soberana · **Resistencia a Censura:** Militar · **Tiempo de Bloque:** 5 segundos
+**Seguridad:** 100% Soberana · **Resistencia a Censura:** Militar · **Tiempo de Bloque:** 4 segundos
 
 ---
 
@@ -15,11 +15,11 @@ A diferencia de las soluciones centralizadas como Cloudflare, **Tor (The Onion R
 
 ---
 
-## 2. Ajuste de Cadencia Temporal: Bloques de 5 Segundos
+## 2. Ajuste de Cadencia Temporal: Bloques de 4 Segundos
 
 Para garantizar la estabilidad y tolerancia a fallos en redes globales enrutadas por Tor:
-* El tiempo objetivo por bloque en el Pacemaker BFT se ha calibrado a **5 segundos** (`block_time_secs = 5`).
-* Esto otorga una ventana temporal holgada (~5.000 ms) que absorbe la latencia inherente de los circuitos Tor (que oscila entre 350 ms y 1.000 ms), permitiendo a los validadores intercambiar votos y emitir Certificados de Quórum (QC) de forma limpia y sin riesgo de saltos de vista accidentales (*view timeouts*).
+* El tiempo objetivo por bloque en el Pacemaker BFT se ha calibrado a **4 segundos** (`block_time_secs = 4`).
+* Esto otorga una ventana temporal holgada (~4.000 ms) que absorbe la latencia inherente de los circuitos Tor (que oscila entre 350 ms y 1.000 ms), permitiendo a los validadores intercambiar votos y emitir Certificados de Quórum (QC) de forma limpia y sin riesgo de saltos de vista accidentales (*view timeouts*).
 
 ---
 
@@ -34,28 +34,28 @@ Para garantizar la estabilidad y tolerancia a fallos en redes globales enrutadas
    ```text
    http://rots4vzk2pqc98f7...abcdef1234567890.onion
    ```
-3. A partir de ese momento, tu nodo atiende peticiones JSON-RPC tanto en el puerto `80` como en el `8545` de esa dirección Onion.
+3. A partir de ese momento, tu servicio oculto `.onion` enruta exclusivamente el tráfico P2P del validador (`127.0.0.1:9001`). La API JSON-RPC permanece confinada a `127.0.0.1:8545` (no se expone en `.onion:80` ni en `.onion:8545` por seguridad operativa).
 
 ---
 
-## 4. Cómo Conectarse al Nodo ROTS por Tor
+## 4. Cómo Operar el Nodo ROTS con Tor
 
-### Opción A: Billetera CLI Nativa en Rust (`rots-node`)
-El binario `rots-node` incluye un **cliente SOCKS5 puro implementado en Rust** (RFC 1928). Cuando ingresas una URL `.onion`, enruta automáticamente la consulta a través de tu cliente local de Tor (puertos `9050` o `9150`):
+### Opción A: Billetera CLI Nativa en Rust (`rots-node`) contra tu RPC local
+El tráfico P2P entre validadores viaja exclusivamente por Tor (`.onion:9001`), mientras que la API JSON-RPC se mantiene confinada a `127.0.0.1:8545`:
 
 ```bash
-# Envío de fondos con firma post-cuántica ML-DSA-87 + Falcon-1024 a través de Tor
-rots-node wallet send ./mi_billetera.rots <DESTINO_HASH512> 10.5 MiClaveSecreta http://rots4vzk...onion
+# Envío de fondos con firma post-cuántica ML-DSA-87 + Falcon-1024 contra tu nodo local (usa 127.0.0.1:8545 por defecto y solicita contraseña por prompt interactivo)
+rots-node wallet send ./mi_billetera.rots <DESTINO_HASH512> 10.5
 ```
 
-### Opción B: Navegador Web Soberano (Brave o Tor Browser)
-1. Abre **Brave Browser** (con soporte Tor nativo) o **Tor Browser**.
-2. Abre la interfaz visual (`app_billetera.html` o `index.html`).
-3. En el campo **Endpoint RPC**, ingresa tu dirección Onion:
+### Opción B: Interfaz Web Local (`explorer/index.html`)
+1. Abre **Brave Browser** o tu navegador local.
+2. Abre la interfaz visual (`index.html`).
+3. En el campo **Endpoint RPC**, ingresa tu nodo local:
    ```text
-   http://rots4vzk...onion
+   http://127.0.0.1:8545
    ```
-4. Verás las métricas en vivo de la red, altura de bloque, mempool y estado de UTXOs con anonimato total.
+4. Verás las métricas en vivo de la red, altura de bloque, mempool y estado de UTXOs mientras el nodo sincroniza bloques y transacciones por la red Tor.
 
 ---
 
@@ -64,11 +64,11 @@ rots-node wallet send ./mi_billetera.rots <DESTINO_HASH512> 10.5 MiClaveSecreta 
 ```
                       RED DESCENTRALIZADA TOR (6 SALTOS)
 ┌──────────────────────┐                           ┌──────────────────────┐
-│  Billetera / Cliente │                           │    Nodo Validador    │
-│  (rots-node / Brave) │                           │     ROTS Network     │
+│  Otros Validadores   │                           │    Nodo Validador    │
+│   ROTS (P2P Tor)     │                           │     ROTS Network     │
 └──────────┬───────────┘                           └──────────▲───────────┘
-           │ SOCKS5 (127.0.0.1:9050)                          │ 127.0.0.1:8545
-           ▼                                                  │
+           │ SOCKS5 (127.0.0.1:9050)                          │ 127.0.0.1:9001 (P2P)
+           ▼                                                  │ (RPC local: 127.0.0.1:8545)
 ┌──────────────────────┐    Circuitos Cifrados     ┌──────────┴───────────┐
 │     Cliente Tor      │ ◄───────────────────────► │ Demonio Tor (Onion)  │
 └──────────────────────┘                           └──────────────────────┘
@@ -89,7 +89,7 @@ $$\text{Total Nodos } N = 3f + 1 \quad\implies\quad \text{Quórum } Q > \frac{2}
 * **7 Validadores:** Quórum = 5 votos. Tolera **2 nodos caídos**.
 * **10 Validadores:** Quórum = 7 votos. Tolera **3 nodos caídos**.
 
-Si un validador se apaga, pierde internet o sufre un corte de energía, los restantes continúan proponiendo y sellando bloques ininterrumpidamente cada 5 segundos.
+Si un validador se apaga, pierde internet o sufre un corte de energía, los restantes continúan proponiendo y sellando bloques ininterrumpidamente cada 4 segundos.
 
 ### Paso a Paso para Conectar Múltiples Validadores:
 
@@ -104,14 +104,18 @@ Cada operador edita su archivo `rots.conf` e ingresa las direcciones `.onion` de
 ```ini
 # En el Nodo A:
 node_id = 1
-listen = 0.0.0.0:9001
+listen = 127.0.0.1:9001
+rpc_addr = 127.0.0.1:8545
+tor_only = true
 peer = validadorB.onion:9001
 peer = validadorC.onion:9001
 peer = validadorD.onion:9001
 
 # En el Nodo B:
 node_id = 2
-listen = 0.0.0.0:9001
+listen = 127.0.0.1:9001
+rpc_addr = 127.0.0.1:8545
+tor_only = true
 peer = validadorA.onion:9001
 peer = validadorC.onion:9001
 peer = validadorD.onion:9001

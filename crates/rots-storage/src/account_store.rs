@@ -49,8 +49,8 @@ impl AccountStore {
             .join(format!("{}.acc", address.to_hex()))
     }
 
-    /// Guarda una instantánea atómica de todas las cuentas con verificación de integridad BLAKE3-512.
-    pub fn save_snapshot(&self, accounts: &HashMap<Hash512, AccountEntry>) -> Result<(), StorageError> {
+    /// Serializa un mapa de cuentas al formato canónico `ACC1`.
+    pub fn encode_snapshot_bytes(accounts: &HashMap<Hash512, AccountEntry>) -> Vec<u8> {
         let count = accounts.len();
         // 4B Magic + 4B Count + count * (64B Address + 32B Entry)
         let total_size = 8 + count * (64 + AccountEntry::SERIALIZED_SIZE);
@@ -69,18 +69,11 @@ impl AccountStore {
                 buf.extend_from_slice(&entry.to_bytes());
             }
         }
-
-        AtomicFile::write_with_checksum(self.snapshot_path(), &buf)
+        buf
     }
 
-    /// Carga la instantánea atómica del conjunto de cuentas validando su checksum BLAKE3-512.
-    pub fn load_snapshot(&self) -> Result<HashMap<Hash512, AccountEntry>, StorageError> {
-        let path = self.snapshot_path();
-        if !path.exists() {
-            return Ok(HashMap::new());
-        }
-
-        let raw = AtomicFile::read_with_checksum(path)?;
+    /// Deserializa un mapa de cuentas desde bytes canónicos `ACC1`.
+    pub fn decode_snapshot_bytes(raw: &[u8]) -> Result<HashMap<Hash512, AccountEntry>, StorageError> {
         if raw.len() < 8 {
             return Err(StorageError::SerializationError(
                 "Instantánea de cuentas corrupta: cabecera incompleta".into(),
@@ -104,9 +97,9 @@ impl AccountStore {
             .ok_or_else(|| {
                 StorageError::SerializationError("Desbordamiento de tamaño en instantánea de cuentas".into())
             })?;
-        if raw.len() < expected_len {
+        if raw.len() != expected_len {
             return Err(StorageError::SerializationError(
-                "Instantánea de cuentas truncada: faltan bytes para el conteo declarado".into(),
+                "Instantánea de cuentas truncada o con bytes residuales".into(),
             ));
         }
 
@@ -128,6 +121,23 @@ impl AccountStore {
         Ok(accounts)
     }
 
+    /// Guarda una instantánea atómica de todas las cuentas con verificación de integridad BLAKE3-512.
+    pub fn save_snapshot(&self, accounts: &HashMap<Hash512, AccountEntry>) -> Result<(), StorageError> {
+        let buf = Self::encode_snapshot_bytes(accounts);
+        AtomicFile::write_with_checksum(self.snapshot_path(), &buf)
+    }
+
+    /// Carga la instantánea atómica del conjunto de cuentas validando su checksum BLAKE3-512.
+    pub fn load_snapshot(&self) -> Result<HashMap<Hash512, AccountEntry>, StorageError> {
+        let path = self.snapshot_path();
+        if !path.exists() {
+            return Ok(HashMap::new());
+        }
+
+        let raw = AtomicFile::read_with_checksum(path)?;
+        Self::decode_snapshot_bytes(&raw)
+    }
+
     /// Guarda un registro de cuenta individual en disco con checksum BLAKE3-512 y sharding.
     pub fn put_account(&self, address: &Hash512, entry: &AccountEntry) -> Result<(), StorageError> {
         let bytes = entry.to_bytes();
@@ -144,10 +154,8 @@ impl AccountStore {
             if !legacy.exists() {
                 return Ok(None);
             }
-            match AtomicFile::read_with_checksum(&legacy) {
-                Ok(b) => b,
-                Err(_) => std::fs::read(legacy)?,
-            }
+            // R2-M10: Exigir siempre checksum BLAKE3-512 válido sin fallback silencioso ante truncamiento
+            AtomicFile::read_with_checksum(&legacy)?
         };
         let entry = AccountEntry::from_bytes(&bytes)
             .map_err(|e| StorageError::SerializationError(e.to_string()))?;

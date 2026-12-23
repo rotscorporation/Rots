@@ -69,4 +69,8 @@ DigitalOcean es la plataforma más rápida y amigable del mercado: un servidor s
 
 ## 5. Conectar tu Billetera y Explorador Web
 
-Abre [`app_billetera.html`](file:///c:/Users/faust/Downloads/R/Rots/distribuible/app_billetera.html), cambia la URL del nodo RPC en la esquina superior derecha a `http://TU_IP_DIGITALOCEAN:8545` y verás la red corriendo a nivel mundial.
+Por seguridad (`INFRA-01`), el JSON-RPC `8545` escucha solo en `127.0.0.1` y no debe exponerse directamente a Internet. Abre un túnel SSH local desde tu PC:
+```bash
+ssh -L 8545:127.0.0.1:8545 <usuario>@<IP>
+```
+Luego abre [`app_billetera.html`](file:///c:/Users/faust/Downloads/R/Rots/distribuible/app_billetera.html), apunta la URL del nodo RPC a `http://127.0.0.1:8545` y verás la red corriendo en vivo.

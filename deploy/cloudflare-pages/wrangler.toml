@@ -2,6 +2,17 @@ name = "rots-rotscorporation"
 compatibility_date = "2026-10-25"
 pages_build_output_dir = "."
 
+# AUD7-M12 / AUD9-M07 / AUD10-M02 / AUD10-M03 / AUD11-A01 / AUD17-M07 (Operación Mainnet):
+# Cloudflare Pages no soporta bloques `[[unsafe.bindings]]` en wrangler.toml.
+# REQUISITO OBLIGATORIO EN PRODUCCIÓN: habilitar reglas de Cloudflare WAF Rate Limiting
+# en el edge (Dashboard -> Security -> WAF -> Rate limiting rules) para:
+#   - `/api/peers` (POST: 10 req/min por IP/subred)
+#   - `/api/tx`    (POST: 30 req/min por IP/subred)
+#   - `/api/utxos` (GET:  60 req/min por IP/subred)
+# Sin estas reglas WAF en el edge, un ataque distribuido o concurrente puede agotar
+# la cuota de KV o saturar el RPC upstream. Las Functions JS soportan `env.ROTS_RL_*`
+# de forma opcional con fallback fail-closed a `ROTS_PEERS_KV`.
+
 [[kv_namespaces]]
 binding = "ROTS_PEERS_KV"
 id = "2abcf1122460402dacab159d6bc33123"

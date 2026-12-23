@@ -96,6 +96,44 @@ impl TxOutput {
         }
     }
 
+    /// Crea una salida confidencial **batcheada** (estilo Starknet / Fase 4): omite el `RangeProof`
+    /// individual (~802 KB ahorrados por salida) porque la transacción prueba el rango de 128 bits
+    /// y la apertura Poseidon2 de todas las salidas en una única prueba `ConfidentialTxAir` (`excess_signature`).
+    pub fn new_confidential_batched(
+        recipient_pubkey_hash: Hash512,
+        commitment: PedersenCommitment,
+    ) -> Self {
+        Self {
+            amount: Amount::ZERO,
+            recipient_pubkey_hash,
+            commitment: Some(commitment),
+            range_proof: None,
+            kem_ciphertext: None,
+            pqc_commitment: None,
+            encrypted_payload: None,
+        }
+    }
+
+    /// Crea una salida confidencial PQC dual-binding **batcheada** (sin `RangeProof` individual por salida;
+    /// cubierta por la prueba STARK unificada `ConfidentialTxAir` de la transacción).
+    pub fn new_pqc_dual_binding_batched(
+        recipient_pubkey_hash: Hash512,
+        commitment: PedersenCommitment,
+        kem_ciphertext: Vec<u8>,
+        pqc_commitment: Hash512,
+        encrypted_payload: Vec<u8>,
+    ) -> Self {
+        Self {
+            amount: Amount::ZERO,
+            recipient_pubkey_hash,
+            commitment: Some(commitment),
+            range_proof: None,
+            kem_ciphertext: Some(kem_ciphertext),
+            pqc_commitment: Some(pqc_commitment),
+            encrypted_payload: Some(encrypted_payload),
+        }
+    }
+
     /// Adjunta un compromiso homomórfico de Pedersen y su prueba de rango RangeProof a la salida.
     pub fn with_pedersen_commitment(
         mut self,
@@ -119,6 +157,13 @@ impl TxOutput {
 
     /// Comprueba si el monto asignado a esta salida es válido (mayor a cero en públicas o con prueba/payload en confidenciales).
     pub fn is_valid_amount(&self) -> bool {
+        self.is_valid_amount_with_batched_proof(false)
+    }
+
+    /// Variante con contexto de transacción: cuando `has_batched_excess_stark == true`, el rango de 128 bits
+    /// y la apertura Poseidon2 de todas las salidas confidenciales se prueban en el circuito unificado
+    /// `ConfidentialTxAir` (`excess_signature`), por lo que `range_proof: None` es válido y ahorra ~802 KB/salida.
+    pub fn is_valid_amount_with_batched_proof(&self, has_batched_excess_stark: bool) -> bool {
         // Prohibir estados parciales inconsistentes en campos opcionales ZK/PQC
         if self.range_proof.is_some() && self.commitment.is_none() {
             return false;
@@ -147,14 +192,14 @@ impl TxOutput {
             if !self.amount.is_zero() {
                 return false;
             }
-            // Si porta compromiso de Pedersen (clásico o dual binding PQC), debe tener RangeProof
-            if self.commitment.is_some() && self.range_proof.is_none() {
+            // Si porta compromiso de Pedersen sin STARK unificado de transacción, debe tener RangeProof individual
+            if self.commitment.is_some() && self.range_proof.is_none() && !has_batched_excess_stark {
                 return false;
             }
             if self.is_pqc_confidential() {
                 self.encrypted_payload.is_some()
             } else {
-                self.range_proof.is_some()
+                self.range_proof.is_some() || (has_batched_excess_stark && self.commitment.is_some())
             }
         } else {
             !self.amount.is_zero()

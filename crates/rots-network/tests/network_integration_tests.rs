@@ -34,6 +34,7 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
         tor_only: false,
         require_peer_auth: false,
         allowed_committee_ids: Vec::new(),
+        ..Default::default()
     };
 
     let config2 = NetworkConfig {
@@ -45,6 +46,7 @@ async fn test_p2p_handshake_and_bidirectional_gossip() {
         tor_only: false,
         require_peer_auth: false,
         allowed_committee_ids: Vec::new(),
+        ..Default::default()
     };
 
     let (server1, handle1, mut event_rx1) = NetworkServer::new(config1, 100);
@@ -153,6 +155,7 @@ async fn test_max_peers_limit_enforcement() {
         tor_only: false,
         require_peer_auth: false,
         allowed_committee_ids: Vec::new(),
+        ..Default::default()
     };
 
     let config_peer1 = NetworkConfig {
@@ -164,6 +167,7 @@ async fn test_max_peers_limit_enforcement() {
         tor_only: false,
         require_peer_auth: false,
         allowed_committee_ids: Vec::new(),
+        ..Default::default()
     };
 
     let config_peer2 = NetworkConfig {
@@ -175,6 +179,7 @@ async fn test_max_peers_limit_enforcement() {
         tor_only: false,
         require_peer_auth: false,
         allowed_committee_ids: Vec::new(),
+        ..Default::default()
     };
 
     let (server, _handle_server, mut event_rx_server) = NetworkServer::new(config_server, 100);
@@ -363,4 +368,107 @@ async fn test_tor_only_rejects_clearnet_and_safecookie_auth_works() {
         "rotssafecookie123456789012345678901234567890123456.onion"
     );
     let _ = std::fs::remove_file(&cookie_path);
+}
+
+#[tokio::test]
+async fn test_zstd_frame_compression_and_i2p_sam_v3_transport_policy() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // 1. Verificar compresión zstd en NetworkFrame (> 512 bytes) y roundtrip exacto
+    let payload = vec![0x42u8; 4096];
+    let frame = rots_network::NetworkFrame::new(0x21, payload.clone()).unwrap();
+    let mut compressed = frame.compress_if_beneficial();
+    assert!(
+        (compressed.message_type & rots_network::codec::frame::FRAME_COMPRESSED_FLAG) != 0,
+        "El frame repetitivo de 4 KiB debe marcarse como comprimido zstd"
+    );
+    assert!(
+        compressed.payload.len() < payload.len() / 4,
+        "zstd debe comprimir significativamente payloads repetitivos"
+    );
+    compressed.decompress_if_needed().unwrap();
+    assert_eq!(compressed.message_type, 0x21);
+    assert_eq!(compressed.payload, payload);
+
+    // 2. Verificar que TransportMode::I2pOnly rechaza clearnet y .onion (anti-fuga de IP)
+    let err_clearnet = rots_network::PeerConnector::connect_with_transport(
+        "1.2.3.4:9001",
+        rots_network::TransportMode::I2pOnly,
+        None,
+        None,
+    )
+    .await;
+    assert!(err_clearnet.is_err());
+    let err_onion = rots_network::PeerConnector::connect_with_transport(
+        "rotssafecookie123456789012345678901234567890123456.onion:9001",
+        rots_network::TransportMode::I2pOnly,
+        None,
+        None,
+    )
+    .await;
+    assert!(err_onion.is_err());
+
+    // 3. Verificar separación de subredes virtuales Tor (127.128.0.0/10) vs I2P (127.192.0.0/10)
+    let i2p_vaddr = rots_network::PeerConnector::derive_i2p_virtual_addr(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.b32.i2p",
+        9001,
+    );
+    match i2p_vaddr.ip() {
+        std::net::IpAddr::V4(v4) => {
+            assert_eq!(v4.octets()[0], 127);
+            assert!(v4.octets()[1] >= 192);
+        }
+        _ => panic!("Se esperaba IPv4 virtual loopback para I2P"),
+    }
+
+    // 4. Negociación SAMv3 real contra puente TCP local (HELLO -> DEST GENERATE -> SESSION CREATE)
+    let sam_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sam_addr = sam_listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        let (stream, _) = sam_listener.accept().await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+
+        // HELLO
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("HELLO VERSION"));
+        write_half
+            .write_all(b"HELLO REPLY RESULT=OK VERSION=3.1\n")
+            .await
+            .unwrap();
+
+        // DEST GENERATE
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("DEST GENERATE SIGNATURE_TYPE=7"));
+        write_half
+            .write_all(b"DEST REPLY PUB=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= PRIV=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n")
+            .await
+            .unwrap();
+
+        // SESSION CREATE
+        line.clear();
+        reader.read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("SESSION CREATE STYLE=STREAM ID=rots_test_sam"));
+        write_half
+            .write_all(b"SESSION STATUS RESULT=OK DESTINATION=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n")
+            .await
+            .unwrap();
+
+        // Mantener abierto el socket de control SAM brevemente
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    });
+
+    let session = rots_network::I2pSamSession::connect_and_create(
+        &sam_addr.to_string(),
+        "rots_test_sam",
+        None::<&std::path::Path>,
+    )
+    .await
+    .expect("I2pSamSession debe completar negociación SAMv3");
+
+    assert!(session.info().b32_address.ends_with(".b32.i2p"));
+    assert_eq!(session.info().b32_address.len(), 52 + ".b32.i2p".len());
 }

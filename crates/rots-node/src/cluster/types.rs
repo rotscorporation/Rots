@@ -50,6 +50,12 @@ pub struct ClusterNodeConfig {
     pub max_rounds: Option<u64>,
     /// Modo estricto Tor-only: escucha solo en loopback y enruta/acepta únicamente tráfico por Tor.
     pub tor_only: bool,
+    /// Modo estricto I2P-only: escucha solo en loopback/SAMv3 y enruta/acepta únicamente `.b32.i2p`.
+    pub i2p_only: bool,
+    /// Habilita transporte anónimo I2Pd vía SAMv3 (en modo híbrido o `i2p_only`).
+    pub i2p_enabled: bool,
+    /// Dirección del puente SAMv3 de `i2pd` (por defecto `127.0.0.1:7656`).
+    pub i2p_sam_addr: Option<String>,
     /// Contraseña opcional para `HashedControlPassword` del puerto de control de Tor.
     pub tor_control_password: Option<String>,
     /// Ticks de inactividad antes de disparar timeout de vista en el Pacemaker (None = automático: 3 directo, 6 en Tor).
@@ -66,7 +72,7 @@ impl Default for ClusterNodeConfig {
             key_path: PathBuf::from("./rots_data_node1/validator.key"),
             reward_address: None,
             committee_path: PathBuf::from("./rots_data_node1/committee.txt"),
-            block_time_secs: 4,
+            block_time_secs: 10,
             rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),
             max_peers: 50,
             discovery_url: None,
@@ -74,6 +80,9 @@ impl Default for ClusterNodeConfig {
             discovery_interval_secs: 300,
             max_rounds: None,
             tor_only: false,
+            i2p_only: false,
+            i2p_enabled: false,
+            i2p_sam_addr: None,
             tor_control_password: None,
             view_timeout_ticks: None,
         }
@@ -91,7 +100,7 @@ impl ClusterNodeConfig {
             key_path: PathBuf::from("./validator.key"),
             reward_address: None,
             committee_path: PathBuf::from("./committee.txt"),
-            block_time_secs: 4,
+            block_time_secs: 10,
             rpc_addr: Some("127.0.0.1:8545".parse().unwrap()),
             max_peers: 50,
             discovery_url: Some(DEFAULT_CLOUDFLARE_DISCOVERY_URL.to_string()),
@@ -99,6 +108,9 @@ impl ClusterNodeConfig {
             discovery_interval_secs: 60,
             max_rounds: None,
             tor_only: true,
+            i2p_only: false,
+            i2p_enabled: false,
+            i2p_sam_addr: None,
             tor_control_password: None,
             view_timeout_ticks: None,
         }

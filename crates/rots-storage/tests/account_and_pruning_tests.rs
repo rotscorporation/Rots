@@ -37,6 +37,7 @@ fn create_dummy_block(height_u64: u64) -> Block {
             signatures: Vec::new(),
         },
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     Block::new(header, vec![coinbase]).unwrap()
 }
@@ -44,18 +45,18 @@ fn create_dummy_block(height_u64: u64) -> Block {
 #[test]
 fn test_pruning_policy_constants_and_threshold() {
     let policy = PruningPolicy::default();
-    assert_eq!(policy.retention_blocks, 669_600);
+    assert_eq!(policy.retention_blocks, 267_840);
     assert_eq!(RETENTION_DAYS_DEFAULT, 31);
-    assert_eq!(RETENTION_BLOCKS_31_DAYS, 669_600);
+    assert_eq!(RETENTION_BLOCKS_31_DAYS, 267_840);
     assert!(!policy.is_archival);
 
     // Altura menor a la retención no genera umbral
     assert_eq!(policy.calculate_prune_threshold(BlockHeight::new(100_000)), None);
-    assert_eq!(policy.calculate_prune_threshold(BlockHeight::new(669_600)), None);
+    assert_eq!(policy.calculate_prune_threshold(BlockHeight::new(267_840)), None);
 
-    // Altura mayor genera el umbral exacto restando 669.600 bloques
+    // Altura mayor genera el umbral exacto restando 267.840 bloques
     let threshold = policy.calculate_prune_threshold(BlockHeight::new(700_000));
-    assert_eq!(threshold, Some(BlockHeight::new(700_000 - 669_600)));
+    assert_eq!(threshold, Some(BlockHeight::new(700_000 - 267_840)));
 
     // Modo archivo
     let archival = PruningPolicy::archival();

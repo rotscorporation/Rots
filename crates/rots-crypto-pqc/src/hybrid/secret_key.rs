@@ -61,6 +61,7 @@ impl HybridSecretKey {
     }
 
     /// Retorna los bytes serializados de la clave privada híbrida generados bajo demanda.
+    #[deprecated(note = "Usar `to_zeroizing_bytes()` para garantizar borrado RAII en RAM (AUD5-B02)")]
     pub fn to_bytes(&self) -> Vec<u8> {
         self.to_zeroizing_bytes().to_vec()
     }
@@ -69,12 +70,16 @@ impl HybridSecretKey {
 impl PqcSecretKey for HybridSecretKey {
     #[inline]
     fn as_bytes(&self) -> Cow<'_, [u8]> {
-        Cow::Owned(self.to_bytes())
+        Cow::Owned(self.to_zeroizing_bytes().to_vec())
     }
 
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, PqcError> {
-        let mldsa_sig = self.mldsa_sk.sign_message(message)?;
-        let falcon_sig = self.falcon_sk.sign_message(message)?;
+        let mldsa_sig = self
+            .mldsa_sk
+            .sign_message_with_context(message, crate::mldsa::MLDSA_DOMAIN_HYBRID)?;
+        let falcon_sig = self
+            .falcon_sk
+            .sign_message_with_context(message, crate::falcon::FALCON_DOMAIN_HYBRID)?;
         let hybrid_sig = crate::hybrid::HybridPqcSignature::new(mldsa_sig, falcon_sig);
         Ok(hybrid_sig.to_bytes())
     }

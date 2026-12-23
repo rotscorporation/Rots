@@ -42,12 +42,18 @@ impl PrivateShare {
         }
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// Exporta la cuota privada envuelta en `Zeroizing<Vec<u8>>` para borrado seguro RAII (AUD9-B01).
+    pub fn to_zeroizing_bytes(&self) -> zeroize::Zeroizing<Vec<u8>> {
         let mut buf = Vec::with_capacity(8 + self.pqc_decaps_key.len());
         buf.extend_from_slice(&self.participant_id.to_le_bytes());
         buf.extend_from_slice(&(self.pqc_decaps_key.len() as u32).to_le_bytes());
         buf.extend_from_slice(&self.pqc_decaps_key);
-        buf
+        zeroize::Zeroizing::new(buf)
+    }
+
+    #[deprecated(note = "AUD9-B01: Usar `to_zeroizing_bytes()` para garantizar borrado seguro RAII en memoria.")]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.to_zeroizing_bytes().to_vec()
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ThresholdError> {

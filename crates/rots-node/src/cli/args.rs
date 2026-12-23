@@ -5,12 +5,6 @@
 pub enum CliCommand {
     /// Muestra la curva de tokenomics 2026-2050 y verifica los hitos matemáticos.
     Curve,
-    /// Genera un par de claves post-cuánticas (ML-DSA-87, Falcon-1024 o Híbrida).
-    Keygen { scheme: String },
-    /// Inicializa la base de datos y genera el bloque Génesis.
-    Init { data_dir: String },
-    /// Ejecuta una ronda operativa completa del motor de consenso BFT.
-    Run { data_dir: String, rounds: u64 },
     /// Operaciones de billetera soberana cifrada con contraseña y Argon2id.
     Wallet {
         action: String,
@@ -48,6 +42,11 @@ impl CliCommand {
     /// Analiza los argumentos pasados al ejecutable.
     pub fn parse() -> Self {
         let args: Vec<String> = std::env::args().collect();
+        Self::parse_from(&args)
+    }
+
+    /// Analiza un slice de argumentos (incluyendo el nombre del binario en índice 0).
+    pub fn parse_from(args: &[String]) -> Self {
         if args.len() < 2 {
             // Al abrir `rots-node.exe` sin argumentos (doble clic), mostrar la App interactiva guiada.
             return Self::AppMenu;
@@ -56,22 +55,6 @@ impl CliCommand {
         match args[1].as_str() {
             "help" | "--help" | "-h" => Self::Help,
             "curve" => Self::Curve,
-            "keygen" => {
-                let scheme = args.get(2).cloned().unwrap_or_else(|| "mldsa".into());
-                Self::Keygen { scheme }
-            }
-            "init" => {
-                let data_dir = args.get(2).cloned().unwrap_or_else(|| "./rots_data".into());
-                Self::Init { data_dir }
-            }
-            "run" => {
-                let data_dir = args.get(2).cloned().unwrap_or_else(|| "./rots_data".into());
-                let rounds: u64 = args
-                    .get(3)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(2);
-                Self::Run { data_dir, rounds }
-            }
             "start" => {
                 let config_path = args.get(2).cloned();
                 let reward_address = args.get(3).cloned();
@@ -100,11 +83,20 @@ impl CliCommand {
             "wallet" => {
                 let action = args.get(2).cloned().unwrap_or_else(|| "create".into());
                 if action == "send" {
-                    let wallet_path = args.get(3).cloned().unwrap_or_else(|| "./mi_billetera.rots".into());
+                    let wallet_path = args.get(3).cloned().unwrap_or_else(|| "./wallet.rots".into());
                     let recipient = args.get(4).cloned().unwrap_or_default();
                     let amount = args.get(5).cloned().unwrap_or_else(|| "1.0".into());
-                    let password = args.get(6).cloned();
-                    let rpc_url = args.get(7).cloned();
+                    let (password, rpc_url) = match (args.get(6), args.get(7)) {
+                        (Some(s), None)
+                            if {
+                                let lower = s.to_ascii_lowercase();
+                                lower.starts_with("http://") || lower.starts_with("https://")
+                            } =>
+                        {
+                            (None, Some(s.clone()))
+                        }
+                        (p, r) => (p.cloned(), r.cloned()),
+                    };
                     Self::WalletSend {
                         wallet_path,
                         recipient,
@@ -126,5 +118,37 @@ impl CliCommand {
             }
             _ => Self::Help,
         }
+    }
+}
+
+#[cfg(test)]
+mod aud16_args_tests {
+    use super::CliCommand;
+
+    #[test]
+    fn test_aud16_m04_wallet_send_rpc_url_not_treated_as_password() {
+        let args: Vec<String> = [
+            "rots-node",
+            "wallet",
+            "send",
+            "./w.rots",
+            "dest_hash",
+            "10",
+            "http://127.0.0.1:8545",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+        assert_eq!(
+            CliCommand::parse_from(&args),
+            CliCommand::WalletSend {
+                wallet_path: "./w.rots".into(),
+                recipient: "dest_hash".into(),
+                amount: "10".into(),
+                password: None,
+                rpc_url: Some("http://127.0.0.1:8545".into()),
+            }
+        );
     }
 }

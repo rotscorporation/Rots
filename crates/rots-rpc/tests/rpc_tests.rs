@@ -51,16 +51,23 @@ fn setup_test_context() -> RpcContext {
 
     let staking_pool = StakingPool::new(val_set, EpochSchedule::default());
 
+    let utxo_arc = Arc::new(std::sync::Mutex::new(utxo_set));
+    let mempool_arc = Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default())));
+    let mut shard_map = std::collections::BTreeMap::new();
+    shard_map.insert(0u16, (Arc::clone(&utxo_arc), Arc::clone(&mempool_arc)));
+
     RpcContext {
         chain_id: "rots-mainnet-1".into(),
         db: Arc::new(std::sync::Mutex::new(db)),
-        utxo_set: Arc::new(std::sync::Mutex::new(utxo_set)),
-        mempool: Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default()))),
+        utxo_set: utxo_arc,
+        mempool: mempool_arc,
         staking_pool: Arc::new(std::sync::Mutex::new(staking_pool)),
         tx_broadcaster: None,
         account_state: None,
         pruning_policy: None,
         nullifier_set: None,
+        active_shards: Arc::new(std::sync::atomic::AtomicU16::new(1)),
+        shard_states: Arc::new(std::sync::RwLock::new(shard_map)),
     }
 }
 
@@ -111,6 +118,7 @@ fn test_http_processor_cors_preflight_and_post() {
     let cfg = rots_rpc::RpcHttpConfig {
         auth_token: Some("secreto_rots_2026".into()),
         cors_allowed_origin: Some("http://localhost:3000".into()),
+        ..Default::default()
     };
     let cors_resp = HttpProcessor::process_http_request_with_config(options_req, &ctx, &cfg);
     assert!(cors_resp.contains("Access-Control-Allow-Origin: http://localhost:3000"));
@@ -118,7 +126,7 @@ fn test_http_processor_cors_preflight_and_post() {
     // Sin token Bearer debe responder 401 Unauthorized
     let post_body = r#"{"jsonrpc":"2.0","method":"rots_getStakeInfo","params":[],"id":99}"#;
     let post_req = format!(
-        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\n\r\n{}",
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
         post_body.len(),
         post_body
     );
@@ -127,7 +135,7 @@ fn test_http_processor_cors_preflight_and_post() {
 
     // Con token Bearer válido responde 200 OK
     let auth_req = format!(
-        "POST / HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secreto_rots_2026\r\nContent-Length: {}\r\n\r\n{}",
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nAuthorization: Bearer secreto_rots_2026\r\nContent-Length: {}\r\n\r\n{}",
         post_body.len(),
         post_body
     );
@@ -266,7 +274,7 @@ async fn test_http_server_payload_too_large_rejection() {
     // Enviamos una cabecera con Content-Length superior a MAX_REQUEST_SIZE (16 MB)
     let excessive_length = MAX_REQUEST_SIZE + 1024;
     let req = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
         excessive_length
     );
 
@@ -387,7 +395,7 @@ fn test_rpc_pruning_status_31_days() {
     let json = resp.result.unwrap();
     assert!(json.contains("\"pruning_enabled\":true"));
     assert!(json.contains("\"retention_days\":31"));
-    assert!(json.contains("\"retention_blocks\":669600"));
+    assert!(json.contains("\"retention_blocks\":267840"));
     assert!(json.contains("\"headers_permanently_preserved\":true"));
 }
 
@@ -545,6 +553,7 @@ fn test_rpc_get_light_proof() {
         proposer: hash512(b"miner"),
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
     let block = Block::new(header, vec![cb]).unwrap();
     ctx.db.lock().unwrap().put_block(&block).unwrap();
@@ -562,4 +571,369 @@ fn test_rpc_get_light_proof() {
     assert!(json.contains("\"proof_steps\":[]"));
     assert!(json.contains(&hex_encode(tx_id.as_bytes())));
 }
+
+#[test]
+fn test_rpc_multi_shard_balance_utxos_and_all_balances() {
+    use rots_tx::{OutPoint, TxOutput};
+    use rots_types::BlockHeight;
+    use rots_utxo::{shard_of_address, UtxoEntry, UtxoSet};
+
+    let ctx = setup_test_context();
+    ctx.active_shards
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+
+    // Buscar una dirección determinista cuyo shard propietario sea Shard 1
+    let mut shard1_addr = hash512(b"rpc_shard1_probe_0");
+    for i in 0u64..1000 {
+        let candidate = hash512(&format!("rpc_shard1_probe_{i}").into_bytes());
+        if shard_of_address(&candidate, 2).as_u16() == 1 {
+            shard1_addr = candidate;
+            break;
+        }
+    }
+    assert_eq!(shard_of_address(&shard1_addr, 2).as_u16(), 1);
+
+    let mut shard1_utxo = UtxoSet::new();
+    let expected_amt = Amount::from_tokens(777).unwrap();
+    shard1_utxo.insert(
+        OutPoint::new(hash512(b"tx_on_shard1"), 0),
+        UtxoEntry::new_regular(TxOutput::new(expected_amt, shard1_addr), BlockHeight::new(5)),
+    );
+    let shard1_utxo_arc = Arc::new(std::sync::Mutex::new(shard1_utxo));
+    let shard1_mp_arc = Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default())));
+    ctx.shard_states
+        .write()
+        .unwrap()
+        .insert(1u16, (shard1_utxo_arc, shard1_mp_arc));
+
+    // 1. rots_getBalance debe consultar Shard 1 y devolver 777 ROTS (no 0)
+    let bal_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getBalance".into(),
+        params: vec![shard1_addr.to_hex()],
+        id: 401,
+    };
+    let bal_resp = RpcDispatcher::dispatch(bal_req, &ctx);
+    let bal_json = bal_resp.result.expect("Debe devolver balance de Shard 1");
+    assert!(
+        bal_json.contains(&expected_amt.as_atomic().to_string()),
+        "rots_getBalance debe leer UtxoSet de Shard 1: {bal_json}"
+    );
+
+    // 2. rots_getUtxos debe devolver el UTXO de Shard 1
+    let utxo_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getUtxos".into(),
+        params: vec![shard1_addr.to_hex()],
+        id: 402,
+    };
+    let utxo_resp = RpcDispatcher::dispatch(utxo_req, &ctx);
+    let utxo_json = utxo_resp.result.expect("Debe devolver UTXOs de Shard 1");
+    assert!(
+        utxo_json.contains(&expected_amt.as_atomic().to_string()),
+        "rots_getUtxos debe leer UtxoSet de Shard 1: {utxo_json}"
+    );
+
+    // 3. rots_getAllBalances debe agregar saldos de Shard 0 + Shard 1
+    let all_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getAllBalances".into(),
+        params: vec!["0".into(), "100".into()],
+        id: 403,
+    };
+    let all_resp = RpcDispatcher::dispatch(all_req, &ctx);
+    let all_json = all_resp.result.expect("Debe devolver balances globales");
+    assert!(
+        all_json.contains(&shard1_addr.to_hex()),
+        "rots_getAllBalances debe incluir wallets de Shard 1: {all_json}"
+    );
+}
+
+#[test]
+fn test_aud_m01_get_light_proof_includes_non_tx_block_leaves() {
+    use rots_consensus_types::{
+        Block, BlockHeader, QuorumCertificate, ShardHeaderAnchor, ShardId, ViewNumber,
+    };
+    use rots_crypto_hash::merkle::ProofStep;
+    use rots_crypto_hash::{Direction, Hash512, MerkleProof, MerkleTree512};
+    use rots_tx::CoinbaseBuilder;
+    use rots_types::BlockHeight;
+
+    let ctx = setup_test_context();
+    let cb = CoinbaseBuilder::build(
+        BlockHeight::new(1),
+        Amount::from_tokens(50).unwrap(),
+        hash512(b"proposer_m01"),
+        b"aud_m01_cb",
+    )
+    .unwrap();
+
+    // Añadir un ShardHeaderAnchor (hoja no-TX) para forzar 2 hojas en el árbol Merkle canónico
+    let anchor = ShardHeaderAnchor {
+        shard_id: ShardId::new(1),
+        height: BlockHeight::new(1),
+        view: ViewNumber::new(1),
+        block_hash: hash512(b"shard1_blk"),
+        state_root: hash512(b"shard1_state"),
+        outgoing_receipts_root: hash512(b"shard1_receipts"),
+        qc: QuorumCertificate::genesis(),
+        header_binding: None,
+    };
+
+    let mut block = Block {
+        header: BlockHeader {
+            parent_hash: Hash512::ZERO,
+            height: BlockHeight::new(1),
+            view: ViewNumber::new(1),
+            tx_merkle_root: Hash512::ZERO,
+            state_root: Hash512::ZERO,
+            timestamp: 1_700_000_001,
+            proposer: hash512(b"proposer_m01"),
+            justify_qc: QuorumCertificate::genesis(),
+            proposer_signature: Vec::new(),
+            outgoing_receipts_root: Hash512::ZERO,
+        },
+        transactions: vec![cb.clone()],
+        equivocations: Vec::new(),
+        shard_equivocations: Vec::new(),
+        batch_sig_proof: None,
+        shard_anchors: vec![anchor],
+        incoming_receipts: Vec::new(),
+    };
+    let leaves = block.merkle_leaves();
+    assert_eq!(leaves.len(), 2, "Debe incluir coinbase + shard_anchor");
+    block.header.tx_merkle_root = MerkleTree512::from_leaves(&leaves).unwrap().root();
+    assert!(block.verify_merkle_root());
+
+    ctx.db.lock().unwrap().put_block(&block).unwrap();
+
+    let req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_getLightProof".into(),
+        params: vec!["1".into(), cb.tx_id().to_hex()],
+        id: 501,
+    };
+    let resp = RpcDispatcher::dispatch(req, &ctx);
+    let json = resp.result.expect("rots_getLightProof debe responder OK");
+    assert!(
+        json.contains("\"total_leaves\":2"),
+        "AUD-M01: total_leaves debe reflejar todas las hojas canónicas (2): {json}"
+    );
+
+    // Extraer el sibling_hash de proof_steps[0] y verificar que la prueba SPV valida contra tx_merkle_root
+    let marker = "\"sibling_hash\":\"";
+    let start = json.find(marker).expect("debe contener proof_steps") + marker.len();
+    let sib_hex = &json[start..start + 128];
+    let sib_hash: Hash512 = sib_hex.parse().unwrap();
+    let proof = MerkleProof {
+        leaf_index: 0,
+        total_leaves: 2,
+        steps: vec![ProofStep {
+            direction: Direction::Right,
+            sibling_hash: sib_hash,
+        }],
+    };
+    assert!(
+        proof.verify(&block.header.tx_merkle_root, &cb.tx_id()),
+        "AUD-M01: La prueba Merkle retornada por rots_getLightProof DEBE verificar contra tx_merkle_root"
+    );
+}
+
+#[test]
+fn test_aud9_b09_http_header_delimiter_earliest_wins() {
+    let ctx = setup_test_context();
+    // Cabeceras terminadas en \n\n seguidas de cuerpo JSON que contiene \r\n\r\n en un string
+    let payload = "POST / HTTP/1.1\nHost: 127.0.0.1:8545\nContent-Type: application/json\n\n{\"jsonrpc\":\"2.0\",\"method\":\"rots_chainId\",\"params\":[],\"id\":7}\r\n\r\n";
+    let resp = HttpProcessor::process_http_request(payload, &ctx);
+    assert!(
+        resp.contains("200 OK") && resp.contains("\"id\":7"),
+        "AUD9-B09: El delimitador más temprano (\\n\\n) debe prevalecer sobre \\r\\n\\r\\n en el cuerpo: {resp}"
+    );
+}
+
+#[test]
+fn test_aud16_a04_host_validation_and_json_content_type() {
+    let ctx = setup_test_context();
+    let body = r#"{"jsonrpc":"2.0","method":"rots_chainId","params":[],"id":16}"#;
+
+    // Host externo en bind loopback -> 403 Forbidden (anti-DNS-Rebinding)
+    let bad_host_req = format!(
+        "POST / HTTP/1.1\r\nHost: attacker.example:8545\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let bad_host_resp = HttpProcessor::process_http_request(&bad_host_req, &ctx);
+    assert!(
+        bad_host_resp.starts_with("HTTP/1.1 403 Forbidden"),
+        "AUD16-A04: Host atacante debe responder 403 Forbidden, obtenido: {bad_host_resp}"
+    );
+
+    // POST con Content-Type: text/plain -> 415 Unsupported Media Type
+    let bad_ct_req = format!(
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let bad_ct_resp = HttpProcessor::process_http_request(&bad_ct_req, &ctx);
+    assert!(
+        bad_ct_resp.starts_with("HTTP/1.1 415 Unsupported Media Type"),
+        "AUD16-A04: Content-Type text/plain debe responder 415, obtenido: {bad_ct_resp}"
+    );
+
+    // Host válido + Content-Type: application/json; charset=utf-8 -> 200 OK
+    let ok_req = format!(
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1:8545\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let ok_resp = HttpProcessor::process_http_request(&ok_req, &ctx);
+    assert!(
+        ok_resp.starts_with("HTTP/1.1 200 OK") && ok_resp.contains("\"id\":16"),
+        "AUD16-A04: Host loopback y application/json; charset=utf-8 deben funcionar, obtenido: {ok_resp}"
+    );
+}
+
+#[test]
+fn test_aud18_a05_cross_shard_unbond_allowed_and_reserve_rejected() {
+    let ctx = setup_test_context();
+    let active_shards = 2u16;
+    ctx.active_shards.store(active_shards, Ordering::Relaxed);
+
+    let utxo_s1 = Arc::new(std::sync::Mutex::new(UtxoSet::new()));
+    let mempool_s1 = Arc::new(std::sync::Mutex::new(Mempool::new(MempoolConfig::default())));
+    ctx.shard_states
+        .write()
+        .unwrap()
+        .insert(1u16, (Arc::clone(&utxo_s1), Arc::clone(&mempool_s1)));
+
+    // Generar clave cuya dirección pertenezca a Shard 1 con active_shards = 2
+    let (kp, addr_s1) = loop {
+        let kp = rots_crypto_pqc::MlDsa87KeyPair::generate().unwrap();
+        let addr = hash512(kp.public_key().as_bytes());
+        if rots_utxo::shard_of_address(&addr, active_shards).as_u16() == 1 {
+            break (kp, addr);
+        }
+    };
+
+    // Fondear UTXO en Shard 1
+    let op = rots_tx::OutPoint::new(hash512(b"aud18_a05_seed"), 0);
+    let entry = rots_utxo::UtxoEntry::new_regular(
+        rots_tx::TxOutput::new(Amount::from_tokens(20_000).unwrap(), addr_s1),
+        rots_types::BlockHeight::new(0),
+    );
+    utxo_s1.lock().unwrap().add_utxo(op, entry).unwrap();
+
+    // 1. Depósito a staking_reserve_address desde Shard 1 -> DEBE rechazarse por regla de Shard 0
+    let mut deposit_tx = rots_tx::Transaction::new(
+        1,
+        vec![rots_tx::TxInput::new(
+            op,
+            vec![],
+            kp.public_key().as_bytes().to_vec(),
+        )],
+        vec![rots_tx::TxOutput::new(
+            rots_staking::MINIMUM_VALIDATOR_STAKE,
+            rots_staking::staking_reserve_address(),
+        )],
+        rots_types::BlockHeight::new(0),
+    )
+    .unwrap();
+    let sighash_dep = deposit_tx.sighash_for_shard(0, 1).unwrap();
+    let sig_dep = kp.sign(sighash_dep.as_bytes()).unwrap();
+    deposit_tx.inputs[0].signature = sig_dep.as_bytes().to_vec();
+
+    let dep_req = rots_rpc::JsonRpcRequest {
+        jsonrpc: "2.0".into(),
+        method: "rots_sendRawTransaction".into(),
+        params: vec![hex_encode(&rots_storage::StorageCodec::encode_transaction(
+            &deposit_tx,
+        ))],
+        id: 1801,
+    };
+    let dep_resp = RpcDispatcher::dispatch(dep_req, &ctx);
+    assert!(
+        dep_resp.error.is_some(),
+        "AUD18-A05: depósito a reserve_addr desde Shard 1 debe rechazarse"
+    );
+    assert!(
+        dep_resp
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Shard 0"),
+        "AUD18-A05: error inesperado para depósito desde Shard 1: {:?}",
+        dep_resp.error
+    );
+
+    // 2. Unbond desde Shard 1 SIN ser candidato ni delegador -> rechazado (no por regla Shard 0)
+    let mut unbond_tx = rots_tx::Transaction::new(
+        1,
+        vec![rots_tx::TxInput::new(
+            op,
+            vec![],
+            kp.public_key().as_bytes().to_vec(),
+        )],
+        vec![rots_tx::TxOutput::new(
+            Amount::from_tokens(1).unwrap(),
+            rots_staking::staking_unbond_address(),
+        )],
+        rots_types::BlockHeight::new(0),
+    )
+    .unwrap();
+    let sighash_unb = unbond_tx.sighash_for_shard(0, 1).unwrap();
+    let sig_unb = kp.sign(sighash_unb.as_bytes()).unwrap();
+    unbond_tx.inputs[0].signature = sig_unb.as_bytes().to_vec();
+    let unbond_hex = hex_encode(&rots_storage::StorageCodec::encode_transaction(&unbond_tx));
+
+    let unb_denied_resp = RpcDispatcher::dispatch(
+        rots_rpc::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "rots_sendRawTransaction".into(),
+            params: vec![unbond_hex.clone()],
+            id: 1802,
+        },
+        &ctx,
+    );
+    assert!(unb_denied_resp.error.is_some());
+    assert!(
+        !unb_denied_resp
+            .error
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("Shard 0"),
+        "AUD18-A05: el rechazo de unbond no debe deberse a la regla de Shard 0: {:?}",
+        unb_denied_resp.error
+    );
+
+    // 3. Registrar candidato en StakingPool y reenviar unbond desde Shard 1 -> ACEPTADO
+    ctx.staking_pool
+        .lock()
+        .unwrap()
+        .register_candidate(
+            addr_s1,
+            kp.public_key().as_bytes().to_vec(),
+            rots_staking::MINIMUM_VALIDATOR_STAKE,
+            0,
+        )
+        .unwrap();
+
+    let unb_ok_resp = RpcDispatcher::dispatch(
+        rots_rpc::JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            method: "rots_sendRawTransaction".into(),
+            params: vec![unbond_hex],
+            id: 1803,
+        },
+        &ctx,
+    );
+    assert!(
+        unb_ok_resp.result.is_some(),
+        "AUD18-A05: unbond desde candidato de Shard 1 debe aceptarse, error: {:?}",
+        unb_ok_resp.error
+    );
+}
+
+
 

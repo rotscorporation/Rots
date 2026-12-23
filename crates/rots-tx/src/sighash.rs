@@ -5,16 +5,32 @@ use crate::error::TxError;
 use crate::input::TxInput;
 use crate::output::TxOutput;
 
-/// Dominio criptográfico exclusivo para sighash (separado de tx_id y wtxid).
+/// Dominio criptográfico exclusivo para sighash (Shard 0 / Monolithic, separado de tx_id y wtxid).
 pub const DOMAIN_TX_SIGHASH: &[u8] = b"ROTS-TX-SIGHASH-V2";
+/// Dominio criptográfico exclusivo para sighash en shards secundarios (`shard_id > 0`, anti-replay cross-shard).
+pub const DOMAIN_TX_SIGHASH_SHARD: &[u8] = b"ROTS-TX-SIGHASH-SHARD-V1";
 
-/// Calcula el digest canónico de firma (sighash) para una entrada específica.
+/// Calcula el digest canónico de firma (sighash) para una entrada específica (Shard 0 / Monolithic).
 pub fn compute_sighash(
     version: u32,
     inputs: &[TxInput],
     outputs: &[TxOutput],
     lock_time: u64,
     input_index: usize,
+) -> Result<Hash512, TxError> {
+    compute_sighash_for_shard(version, inputs, outputs, lock_time, input_index, 0)
+}
+
+/// Calcula el digest canónico de firma (sighash) vinculado estrictamente a `shard_id`
+/// para prevención absoluta de *cross-shard replay*.
+/// En `shard_id == 0` (Monolithic / Beacon), es 100 % idéntico a `compute_sighash`.
+pub fn compute_sighash_for_shard(
+    version: u32,
+    inputs: &[TxInput],
+    outputs: &[TxOutput],
+    lock_time: u64,
+    input_index: usize,
+    shard_id: u16,
 ) -> Result<Hash512, TxError> {
     if input_index >= inputs.len() {
         return Err(TxError::InputIndexOutOfBounds {
@@ -140,6 +156,11 @@ pub fn compute_sighash(
     // Índice de la entrada bajo firma (4 bytes)
     buf.extend_from_slice(&(input_index as u32).to_le_bytes());
 
-    // Hashing canónico con separación de dominio dedicada para sighash
-    Ok(hash512_with_domain(DOMAIN_TX_SIGHASH, &buf))
+    // Hashing canónico con separación de dominio dedicada para sighash (y shard_id si > 0)
+    if shard_id == 0 {
+        Ok(hash512_with_domain(DOMAIN_TX_SIGHASH, &buf))
+    } else {
+        buf.extend_from_slice(&shard_id.to_le_bytes());
+        Ok(hash512_with_domain(DOMAIN_TX_SIGHASH_SHARD, &buf))
+    }
 }

@@ -363,6 +363,9 @@ impl AccountLedgerState {
     pub fn consolidate_from_utxo_set(&mut self, utxo_set: &UtxoSet, height: BlockHeight) {
         for acc in self.accounts.values_mut() {
             acc.balance = Amount::ZERO;
+            if acc.sequence_nonce == 0 {
+                acc.last_updated_height = BlockHeight::new(0);
+            }
         }
 
         for (_outpoint, entry) in utxo_set.entries() {
@@ -385,6 +388,49 @@ impl AccountLedgerState {
         }
 
         // Eliminar cuentas con saldo cero y nonce cero para garantizar state_root determinista
+        self.accounts
+            .retain(|_, acc| !acc.balance.is_zero() || acc.sequence_nonce > 0);
+
+        let mut total = Amount::ZERO;
+        for entry in self.accounts.values() {
+            total = total.saturating_add(entry.balance);
+        }
+        self.total_balance = total;
+        self.last_height = height;
+    }
+
+    /// Consolida el estado de cuentas desde un `UtxoOverlay` sin clonar el `UtxoSet` base.
+    pub fn consolidate_from_utxo_overlay(
+        &mut self,
+        overlay: &crate::overlay::UtxoOverlay<'_>,
+        height: BlockHeight,
+    ) {
+        for acc in self.accounts.values_mut() {
+            acc.balance = Amount::ZERO;
+            if acc.sequence_nonce == 0 {
+                acc.last_updated_height = BlockHeight::new(0);
+            }
+        }
+
+        for (_outpoint, entry) in overlay.iter_live_entries() {
+            if entry.output.is_confidential() || entry.output.amount.is_zero() {
+                continue;
+            }
+            let addr = entry.output.recipient_pubkey_hash;
+            let amount = entry.output.amount;
+
+            let acc = self.accounts.entry(addr).or_insert_with(|| AccountEntry {
+                balance: Amount::ZERO,
+                sequence_nonce: 0,
+                last_updated_height: entry.block_height,
+            });
+
+            acc.balance = acc.balance.saturating_add(amount);
+            if entry.block_height > acc.last_updated_height {
+                acc.last_updated_height = entry.block_height;
+            }
+        }
+
         self.accounts
             .retain(|_, acc| !acc.balance.is_zero() || acc.sequence_nonce > 0);
 

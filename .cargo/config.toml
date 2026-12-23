@@ -1,9 +1,28 @@
 # Configuración de compilación para ROTS Protocol
 # La criptografía post-cuántica NIST Nivel 5 (ML-DSA-87 y Falcon-1024) utiliza matrices
 # polinomiales extensas que requieren una pila ampliada en Windows (16 MB en lugar de 1 MB).
+#
+# Aceleración SIMD nativa (`target-cpu=native` -> AVX2/AVX-512 en x86_64, NEON en ARM64)
+# habilitada para el prover STARK local. Para compilar binarios portables destinados a
+# `distribuible/`, sobrescribir `RUSTFLAGS`:
+#   Windows MSVC: $env:RUSTFLAGS="-C link-arg=/STACK:16777216 -C target-cpu=x86-64"
+#   Linux/macOS : RUSTFLAGS="-C target-cpu=generic" cargo build --profile portable
 
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "link-arg=/STACK:16777216"]
+rustflags = ["-C", "link-arg=/STACK:16777216", "-C", "target-cpu=native"]
 
 [target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "link-arg=-Wl,--stack,16777216"]
+rustflags = ["-C", "link-arg=-Wl,--stack,16777216", "-C", "target-cpu=native"]
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
+
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=native"]
+
+[target.aarch64-apple-darwin]
+rustflags = ["-C", "target-cpu=native"]
+
+[alias]
+prover-release = "build --profile prover-native"
+portable-release = "build --profile portable"

@@ -9,8 +9,8 @@ use crate::traits::PqcPublicKey;
 /// Clave pública híbrida que exige la verificación simultánea de ambos esquemas.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HybridPublicKey {
-    pub mldsa_pk: MlDsa87PublicKey,
-    pub falcon_pk: Falcon1024PublicKey,
+    mldsa_pk: MlDsa87PublicKey,
+    falcon_pk: Falcon1024PublicKey,
     cached_bytes: Vec<u8>,
 }
 
@@ -30,6 +30,18 @@ impl HybridPublicKey {
             falcon_pk,
             cached_bytes,
         }
+    }
+
+    /// Acceso inmutable al componente ML-DSA-87 preservando la invariante de `cached_bytes` (AUD9-B02).
+    #[inline]
+    pub fn mldsa_pk(&self) -> &MlDsa87PublicKey {
+        &self.mldsa_pk
+    }
+
+    /// Acceso inmutable al componente Falcon-1024 preservando la invariante de `cached_bytes` (AUD9-B02).
+    #[inline]
+    pub fn falcon_pk(&self) -> &Falcon1024PublicKey {
+        &self.falcon_pk
     }
 
     /// Retorna los bytes de la clave pública híbrida precedidos por el tag identificador de esquema (0x03).
@@ -67,10 +79,18 @@ impl HybridPublicKey {
         Ok(Self::new(mldsa_pk, falcon_pk))
     }
 
-    /// Verifica que la firma híbrida sea válida en ambos esquemas.
+    /// Verifica que la firma híbrida sea válida en ambos esquemas con separación de dominio híbrida (AUD7-A01).
     pub fn verify_signature(&self, message: &[u8], signature: &HybridPqcSignature) -> Result<(), PqcError> {
-        self.mldsa_pk.verify_signature(message, &signature.mldsa_signature)?;
-        self.falcon_pk.verify_signature(message, &signature.falcon_signature)?;
+        self.mldsa_pk.verify_signature_with_context(
+            message,
+            signature.mldsa_signature(),
+            crate::mldsa::MLDSA_DOMAIN_HYBRID,
+        )?;
+        self.falcon_pk.verify_signature_with_context(
+            message,
+            signature.falcon_signature(),
+            crate::falcon::FALCON_DOMAIN_HYBRID,
+        )?;
         Ok(())
     }
 }

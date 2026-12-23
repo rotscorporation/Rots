@@ -4,15 +4,20 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=rots
+Group=rots
 WorkingDirectory=/var/lib/rots
+EnvironmentFile=/etc/rots/rots.env
 ExecStart=/usr/local/bin/rots-node start /etc/rots/rots.conf
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
 
 # Seguridad de proceso
-ProtectSystem=full
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/rots
 NoNewPrivileges=true
 
 [Install]

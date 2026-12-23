@@ -235,15 +235,18 @@ contract WrappedRots is IERC20, IERC20Metadata {
         address to,
         uint256 amount,
         bytes32 depositId,
+        uint256 deadline,
         bytes[] calldata signatures
     ) external whenNotPaused {
+        require(block.timestamp <= deadline, "WrappedRots: Firmas expiradas");
         require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
+        require(to != address(this), "WrappedRots: No se permite mintear al propio contrato");
         require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
         require(_totalSupply + amount <= MAX_SUPPLY, "WrappedRots: Excede el suministro maximo de 100M wROTS");
         require(!executedDeposits[depositId], "WrappedRots: Deposito ya procesado");
         require(signatures.length >= threshold, "WrappedRots: Firmas insuficientes para alcanzar umbral");
 
-        bytes32 digest = keccak256(abi.encodePacked(block.chainid, address(this), to, amount, depositId));
+        bytes32 digest = keccak256(abi.encode(block.chainid, address(this), to, amount, depositId, deadline));
         bytes32 ethSignedDigest = keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", digest));
 
         address lastSigner = address(0);
@@ -288,6 +291,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
             "WrappedRots: Requiere llamada obligatoria desde authorizedMultisigVault verificado"
         );
         require(to != address(0), "WrappedRots: No se permite mintear a direccion cero");
+        require(to != address(this), "WrappedRots: No se permite mintear al propio contrato");
         require(amount > 0, "WrappedRots: La cantidad a mintear debe ser mayor a cero");
         require(_totalSupply + amount <= MAX_SUPPLY, "WrappedRots: Excede el suministro maximo de 100M wROTS");
         require(!executedDeposits[depositId], "WrappedRots: Deposito ya procesado");
@@ -314,6 +318,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
         require(amount > 0, "WrappedRots: La cantidad debe ser mayor a cero");
         bytes calldata addrBytes = bytes(rotsAddress);
         require(addrBytes.length == 128, "WrappedRots: Direccion Rots Hash512 debe tener 128 caracteres hex");
+        bool nonZero = false;
         for (uint256 i = 0; i < 128; i++) {
             bytes1 b = addrBytes[i];
             require(
@@ -322,13 +327,29 @@ contract WrappedRots is IERC20, IERC20Metadata {
                 (b >= 0x41 && b <= 0x46),   // A-F
                 "WrappedRots: Caracter hexadecimal invalido en direccion Rots"
             );
+            if (b != 0x30) {
+                nonZero = true;
+            }
         }
+        require(nonZero, "WrappedRots: Direccion Rots no puede ser nula");
         require(_balances[msg.sender] >= amount, "WrappedRots: Saldo insuficiente para desempaquetar");
 
-        // Control de límite diario de salida del Pool de Conversión
-        if (block.timestamp >= currentDayTimestamp + 1 days) {
-            currentDayTimestamp = block.timestamp;
+        // Control de límite diario de salida del Pool de Conversión con amortiguación lineal continua
+        // (leaky bucket en 24h) para impedir ráfagas de 2x en la frontera del día (AUD7-B13 / AUD8-A01).
+        uint256 elapsed = block.timestamp > currentDayTimestamp
+            ? block.timestamp - currentDayTimestamp
+            : 0;
+        if (elapsed >= 1 days || currentDayConvertedAmount == 0) {
             currentDayConvertedAmount = 0;
+            currentDayTimestamp = block.timestamp;
+        } else if (elapsed > 0) {
+            uint256 decayed = (maxDailyConversionLimit * elapsed) / 1 days;
+            if (decayed > 0) {
+                currentDayConvertedAmount = decayed >= currentDayConvertedAmount
+                    ? 0
+                    : currentDayConvertedAmount - decayed;
+                currentDayTimestamp = block.timestamp;
+            }
         }
         require(
             currentDayConvertedAmount + amount <= maxDailyConversionLimit,
@@ -368,10 +389,13 @@ contract WrappedRots is IERC20, IERC20Metadata {
         emit AdminActionCanceled(actionId);
     }
 
+    uint256 public constant ADMIN_GRACE_PERIOD = 7 days;
+
     function _consumeTimelock(bytes32 actionId) internal {
         uint256 executableAt = pendingAdminActions[actionId];
         require(executableAt != 0, "WrappedRots: Accion no agendada en timelock");
         require(block.timestamp >= executableAt, "WrappedRots: Timelock de 48h aun activo");
+        require(block.timestamp <= executableAt + ADMIN_GRACE_PERIOD, "WrappedRots: Ventana de ejecucion timelock expirada");
         delete pendingAdminActions[actionId];
         emit AdminActionExecuted(actionId);
     }
@@ -405,6 +429,11 @@ contract WrappedRots is IERC20, IERC20Metadata {
                 break;
             }
         }
+        if (bridgeRelayer == relayer) {
+            address oldRelayer = bridgeRelayer;
+            bridgeRelayer = relayers.length > 0 ? relayers[0] : address(0);
+            emit BridgeRelayerUpdated(oldRelayer, bridgeRelayer);
+        }
         emit RelayerRemoved(relayer);
     }
 
@@ -431,12 +460,8 @@ contract WrappedRots is IERC20, IERC20Metadata {
      */
     function setBridgeRelayer(address newRelayer) external onlyOwner {
         require(newRelayer != address(0), "WrappedRots: Relayer invalido");
+        require(isRelayer[newRelayer], "WrappedRots: Relayer debe agregarse previamente via addRelayer");
         _consumeTimelock(keccak256(abi.encode("setBridgeRelayer", newRelayer)));
-        if (!isRelayer[newRelayer]) {
-            isRelayer[newRelayer] = true;
-            relayers.push(newRelayer);
-            emit RelayerAdded(newRelayer);
-        }
         emit BridgeRelayerUpdated(bridgeRelayer, newRelayer);
         bridgeRelayer = newRelayer;
     }
@@ -456,6 +481,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
     function transferOwnership(address newOwner) external onlyOwner {
         require(newOwner != address(0), "WrappedRots: El nuevo propietario no puede ser la direccion cero");
         require(newOwner != owner, "WrappedRots: El nuevo propietario ya es el propietario actual");
+        _consumeTimelock(keccak256(abi.encode("transferOwnership", newOwner)));
         pendingOwner = newOwner;
         emit OwnershipTransferStarted(owner, newOwner);
     }
@@ -483,12 +509,15 @@ contract WrappedRots is IERC20, IERC20Metadata {
     }
 
     /**
-     * @notice Configura la dirección del contrato multi-firma verificado (e.g. Gnosis Safe / RotsVault).
-     * @dev Exige bytecode desplegado (`code.length > 0`) y timelock de 48h para impedir suplantación por una EOA.
+     * @notice Configura la dirección del contrato multi-firma verificado (e.g. Gnosis Safe / RotsVault),
+     *         o permite revocarlo a `address(0)` ante emergencia (con timelock de 48h, MED-10).
+     * @dev Exige bytecode desplegado (`code.length > 0`) cuando `newVault != address(0)`.
      */
     function setAuthorizedMultisigVault(address newVault) external onlyOwner {
-        require(newVault != address(0), "WrappedRots: Direccion invalida");
-        require(newVault.code.length > 0, "WrappedRots: La boveda debe ser un contrato desplegado");
+        require(
+            newVault == address(0) || newVault.code.length > 0,
+            "WrappedRots: La boveda debe ser un contrato desplegado o address(0) para revocar"
+        );
         _consumeTimelock(keccak256(abi.encode("setAuthorizedMultisigVault", newVault)));
         emit AuthorizedMultisigVaultUpdated(authorizedMultisigVault, newVault);
         authorizedMultisigVault = newVault;
@@ -498,7 +527,8 @@ contract WrappedRots is IERC20, IERC20Metadata {
      * @notice Actualiza el límite diario de conversiones permitidas por el pool.
      */
     function setMaxDailyConversionLimit(uint256 newLimit) external onlyOwner {
-        require(newLimit > 0, "WrappedRots: Limite debe ser mayor a cero");
+        require(newLimit > 0 && newLimit <= MAX_SUPPLY, "WrappedRots: Limite diario fuera de rango");
+        _consumeTimelock(keccak256(abi.encode("setMaxDailyConversionLimit", newLimit)));
         emit ConversionPoolLimitUpdated(maxDailyConversionLimit, newLimit);
         maxDailyConversionLimit = newLimit;
     }
@@ -528,6 +558,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
      */
     function withdrawFromConversionPool(address to, uint256 amount) external onlyOwner {
         require(to != address(0), "WrappedRots: Destinatario invalido");
+        require(to != address(this), "WrappedRots: No se puede retirar hacia el propio contrato");
         require(amount > 0, "WrappedRots: Monto debe ser mayor a cero");
         require(conversionPoolReserve >= amount, "WrappedRots: Fondos insuficientes en conversion pool");
         require(_balances[address(this)] >= amount, "WrappedRots: Saldo insuficiente en contrato");
@@ -553,6 +584,7 @@ contract WrappedRots is IERC20, IERC20Metadata {
     function _transfer(address from, address to, uint256 value) internal {
         require(from != address(0), "WrappedRots: Transferencia desde direccion cero");
         require(to != address(0), "WrappedRots: Transferencia a direccion cero");
+        require(to != address(this), "WrappedRots: Use depositToConversionPool para enviar al contrato");
         require(_balances[from] >= value, "WrappedRots: Saldo insuficiente");
 
         // SECURITY: El bloque unchecked depende estrictamente del require de saldo superior

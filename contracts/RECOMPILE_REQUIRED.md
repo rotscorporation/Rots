@@ -27,7 +27,7 @@ El código fuente en `contracts/` ha sido completamente actualizado y fortificad
   - Se implementó la función de retiro administrativa `withdrawFromConversionPool(address to, uint256 amount)` restringida a `onlyOwner`, con validación estricta de reservas (`conversionPoolReserve >= amount` y `_balances[address(this)] >= amount`), deducción contable y emisión de eventos `Transfer(address(this), to, amount)` y `ConversionPoolWithdraw(to, amount, conversionPoolReserve)`.
 
 ### 3. VULN-SC-03: Mitigación de Bypass de Quórum y Autorización Multisig (`WrappedRots.sol`)
-- **Problema:** El modificador `onlyBridgeRelayer` no reconocía directamente a `authorizedMultisigVault`. En la sobrecarga `mint(address to, uint256 amount)`, existía una condición `threshold == 1` que permitía a cualquier relayer individual generar minteos sin depósito legítimo en L1 ni paso por el multisig vault.
+- **Problema:** El modificador `onlyBridgeRelayer` no reconocía directamente a `authorizedMultisigVault`. En la función de minteo directo (posteriormente consolidada y restringida a `mint(address,uint256,bytes32)`), existía una condición `threshold == 1` que permitía a cualquier relayer individual generar minteos sin depósito legítimo en L1 ni paso por el multisig vault.
 - **Remediación:**
   - Modificador `onlyBridgeRelayer` actualizado:
     ```solidity
@@ -37,23 +37,23 @@ El código fuente en `contracts/` ha sido completamente actualizado y fortificad
     );
     ```
   - `setAuthorizedMultisigVault(address newVault)` valida que `newVault.code.length > 0` (impidiendo suplantación por una EOA) y exige timelock de 48h (`ADMIN_TIMELOCK`). El modificador `onlyBridgeRelayer` autoriza directamente a `authorizedMultisigVault`.
-  - En `mint(address to, uint256 amount)`, se erradicó totalmente el bypass de `threshold == 1`, exigiendo obligatoriamente que `msg.sender == authorizedMultisigVault`.
+  - Se erradicó totalmente el bypass de `threshold == 1`, exigiendo obligatoriamente que `msg.sender == authorizedMultisigVault` y consolidando el minteo directo en `mint(address,uint256,bytes32)`.
 
 ### 4. VULN-SC-04: Prevención de Maleabilidad Cruzada de Firmas (`WrappedRots.sol`)
 - **Problema:** En `recoverSigner`, ante el fallo de recuperación con prefijo Ethereum (`ethSignedDigest`), se recurría a recuperar sobre el hash crudo `plainDigest`. Esto habilitaba riesgos de maleabilidad y colisión de firmas entre distintos contextos.
 - **Remediación:** Se suprimió la aceptación de `plainDigest`. Ahora la verificación se realiza estrictamente contra `ethSignedDigest` bajo el estándar EIP-191 (`\x19Ethereum Signed Message:\n32`), validando además la no maleabilidad del componente $s$ (`s <= secp256k1n / 2`).
 
 ### 5. HALLAZGO-SC-01: Desacoplamiento Contable de `conversionPoolReserve` (`WrappedRots.sol`)
-- **Problema:** Los métodos de minteo (`mintWithSignatures`, `mint(to, amount, depositId)` y `mint(to, amount)`) incrementaban artificialmente `conversionPoolReserve += amount`, aun cuando los tokens eran asignados al destinatario `to` y no a `address(this)`. Asimismo, `unwrap` decrementaba `conversionPoolReserve` al quemar tokens de los usuarios. Esta discrepancia provocaba una divergencia crítica entre `conversionPoolReserve` y `_balances[address(this)]`, imposibilitando la correspondencia 1:1 y arriesgando el bloqueo o insolvencia en retiros mediante `withdrawFromConversionPool`.
+- **Problema:** Los métodos de minteo (`mintWithSignatures` y `mint(to, amount, depositId)`) incrementaban artificialmente `conversionPoolReserve += amount`, aun cuando los tokens eran asignados al destinatario `to` y no a `address(this)`. Asimismo, `unwrap` decrementaba `conversionPoolReserve` al quemar tokens de los usuarios. Esta discrepancia provocaba una divergencia crítica entre `conversionPoolReserve` y `_balances[address(this)]`, imposibilitando la correspondencia 1:1 y arriesgando el bloqueo o insolvencia en retiros mediante `withdrawFromConversionPool`.
 - **Remediación:**
-  - Se eliminó `conversionPoolReserve += amount;` de las tres variantes de minteo (`mintWithSignatures`, `mint(address,uint256,bytes32)` y `mint(address,uint256)`).
+  - Se eliminó `conversionPoolReserve += amount;` de las variantes de minteo (`mintWithSignatures` y `mint(address,uint256,bytes32)`).
   - Se eliminó la deducción de `conversionPoolReserve` en la función `unwrap`, restringiendo su efecto únicamente a la quema contable (`_balances[msg.sender] -= amount;` y `_totalSupply -= amount;`).
   - Como resultado, `conversionPoolReserve` refleja de forma unívoca y fidedigna los wROTS efectivamente depositados en `address(this)` a través de `depositToConversionPool`, manteniendo estricta paridad con `_balances[address(this)]` y garantizando que `withdrawFromConversionPool` opere con total seguridad y sin descalces.
 
 ### 6. HALLAZGO-SC-02: Erradicación del Bypass Residual de Umbral en Sobrecarga `mint` (`WrappedRots.sol`)
 - **Problema:** En la sobrecarga `mint(address to, uint256 amount, bytes32 depositId)`, persistía la condición residual `threshold == 1 || (authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault)`. Si el umbral del contrato se configuraba en 1, cualquier relayer individual podía eludir la autorización formal de `authorizedMultisigVault` e invocar minteos directos sin pasar por el mecanismo de consenso multi-firma de `RotsVault`.
 - **Remediación:**
-  - Se homogeneizó la comprobación de acceso con la sobrecarga `mint(address,uint256)`, eliminando el bypass `threshold == 1`:
+  - Se eliminó el bypass `threshold == 1` en `mint(address,uint256,bytes32)`:
     ```solidity
     require(
         authorizedMultisigVault != address(0) && msg.sender == authorizedMultisigVault,
@@ -72,11 +72,12 @@ El código fuente en `contracts/` ha sido completamente actualizado y fortificad
       event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
       event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
       ```
-    - Modificación de `transferOwnership(address newOwner)`:
+    - Modificación de `transferOwnership(address newOwner)` (sujeto a timelock de 48h vía `_consumeTimelock`):
       ```solidity
       function transferOwnership(address newOwner) external onlyOwner {
           require(newOwner != address(0), "RotsVault: Nuevo owner invalido");
           require(newOwner != owner, "RotsVault: El nuevo owner ya es el owner actual");
+          _consumeTimelock(keccak256(abi.encode("transferOwnership", newOwner)));
           pendingOwner = newOwner;
           emit OwnershipTransferStarted(owner, newOwner);
       }

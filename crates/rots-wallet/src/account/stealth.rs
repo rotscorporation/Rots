@@ -116,7 +116,26 @@ impl AnonymousConsolidatedLedger {
         &self.unspent_outputs
     }
 
+    /// Agrega una nueva salida confidencial detectada durante el escaneo al saldo consolidado,
+    /// verificando que su nullifier no esté en `spent_nullifiers` (M-16).
+    pub fn add_scanned_output_verified(
+        &mut self,
+        output: ScannedPqcOutput,
+        wallet: &PqcStealthWallet,
+    ) {
+        let nf = wallet.create_nullifier(&output.commitment, &output.rho);
+        if self.spent_nullifiers.contains(&nf) {
+            return;
+        }
+        if self.unspent_outputs.iter().any(|o| o.commitment == output.commitment) {
+            return;
+        }
+        self.consolidated_balance = self.consolidated_balance.saturating_add(output.amount);
+        self.unspent_outputs.push(output);
+    }
+
     /// Agrega una nueva salida confidencial detectada durante el escaneo al saldo consolidado.
+    #[deprecated(note = "Usar `add_scanned_output_verified` para descartar salidas ya gastadas (AUD7-M03)")]
     pub fn add_scanned_output(&mut self, output: ScannedPqcOutput) {
         // Evitar duplicados por compromiso idéntico
         if self.unspent_outputs.iter().any(|o| o.commitment == output.commitment) {
@@ -162,19 +181,36 @@ impl AnonymousConsolidatedLedger {
         newly_spent_count
     }
 
-    /// Aplica una consolidación confirmada on-chain: marca los nullifiers consumidos
-    /// y sustituye las salidas previas por la nueva salida consolidada.
+    /// Aplica una consolidación confirmada on-chain: marca únicamente los nullifiers consumidos,
+    /// preserva cualquier salida recién escaneada no incluida en la consolidación, agrega la nueva
+    /// salida consolidada y recalcula el saldo exacto (AUD7-M03).
     pub fn apply_confirmed_consolidation(
         &mut self,
+        wallet: &PqcStealthWallet,
         spent_nullifiers: &[PqcNullifier],
         new_output: ScannedPqcOutput,
     ) {
+        let spent_set: HashSet<&PqcNullifier> = spent_nullifiers.iter().collect();
         for nf in spent_nullifiers {
             self.spent_nullifiers.insert(*nf);
         }
-        self.unspent_outputs.clear();
-        self.consolidated_balance = new_output.amount;
-        self.unspent_outputs.push(new_output);
+        self.unspent_outputs.retain(|out| {
+            let nf = wallet.create_nullifier(&out.commitment, &out.rho);
+            !spent_set.contains(&nf)
+        });
+        let new_nf = wallet.create_nullifier(&new_output.commitment, &new_output.rho);
+        if !self.spent_nullifiers.contains(&new_nf)
+            && !self
+                .unspent_outputs
+                .iter()
+                .any(|o| o.commitment == new_output.commitment)
+        {
+            self.unspent_outputs.push(new_output);
+        }
+        self.consolidated_balance = self
+            .unspent_outputs
+            .iter()
+            .fold(Amount::ZERO, |acc, o| acc.saturating_add(o.amount));
     }
 }
 
@@ -247,7 +283,7 @@ impl PqcStealthWallet {
 
         // 1. Decapsulación post-cuántica ML-KEM-1024
         let mut kem_sk = self.kem_keypair.secret_key_bytes();
-        let decaps_res = decaps_stealth(&kem_sk, kem_ct);
+        let decaps_res = decaps_stealth(&*kem_sk, kem_ct);
         kem_sk.zeroize();
         let mut shared_secret = decaps_res.ok()?;
 
@@ -257,7 +293,7 @@ impl PqcStealthWallet {
         // 3. Intento de descifrado y validación MAC (falla inmediatamente si no era para nosotros)
         let dec_res = decrypt_stealth_payload(&cipher_key, payload, output_index);
         cipher_key.zeroize();
-        let (raw_amount, rho) = match dec_res {
+        let (raw_amount, mut rho) = match dec_res {
             Ok(v) => v,
             Err(_) => {
                 shared_secret.zeroize();
@@ -266,7 +302,7 @@ impl PqcStealthWallet {
         };
 
         // 4. Derivación de key_tag y clave de destino de un solo uso
-        let key_tag = derive_stealth_key_tag(&shared_secret, output_index);
+        let mut key_tag = derive_stealth_key_tag(&shared_secret, output_index);
         shared_secret.zeroize();
         let one_time_key = derive_stealth_one_time_key_from_tag(
             &key_tag,
@@ -276,25 +312,31 @@ impl PqcStealthWallet {
 
         // 5. Verificación de clave de destino, compromiso PQC y compromiso Pedersen dual si existe
         if output.recipient_pubkey_hash != one_time_key {
+            rho.zeroize();
+            key_tag.zeroize();
             return None;
         }
 
         let reconstructed_commitment = compute_pqc_commitment(raw_amount, &one_time_key, &rho);
         if &reconstructed_commitment != expected_commitment {
+            rho.zeroize();
+            key_tag.zeroize();
             return None;
         }
 
         if let Some(ref pedersen_comm) = output.commitment {
             let expected_pedersen =
-                PedersenCommitment::commit(raw_amount, &Scalar::from_bytes_mod_order(rho));
+                PedersenCommitment::commit(raw_amount, &Scalar::from_bytes_mod_order(*rho));
             if pedersen_comm != &expected_pedersen {
+                rho.zeroize();
+                key_tag.zeroize();
                 return None;
             }
         }
 
         Some(ScannedPqcOutput {
             amount: Amount::from_allianz(raw_amount),
-            rho,
+            rho: *rho,
             key_tag,
             one_time_key,
             output_index,
@@ -378,23 +420,24 @@ impl PqcStealthWallet {
 
         // 2. Construir la salida única consolidada hacia una nueva Stealth Address propia
         let my_stealth_addr = self.stealth_address()?;
-        let enc_result = encaps_stealth(&my_stealth_addr.kem_public_key)
+        let mut enc_result = encaps_stealth(&my_stealth_addr.kem_public_key)
             .map_err(|e| WalletError::PqcError(e.to_string()))?;
-        let new_key_tag = derive_stealth_key_tag(&enc_result.shared_secret, 0);
+        let new_key_tag = zeroize::Zeroizing::new(derive_stealth_key_tag(&enc_result.shared_secret, 0));
         let one_time_key = derive_stealth_one_time_key_from_tag(
-            &new_key_tag,
+            &*new_key_tag,
             &my_stealth_addr.spend_public_key,
             0,
         );
-        let mut new_rho = derive_stealth_rho(&enc_result.shared_secret, 0);
+        let new_rho = derive_stealth_rho(&enc_result.shared_secret, 0);
 
-        let new_commitment = compute_pqc_commitment(net_amount.as_atomic(), &one_time_key, &new_rho);
-        let mut cipher_key = derive_stealth_amount_cipher_key(&enc_result.shared_secret, 0);
+        let new_commitment = compute_pqc_commitment(net_amount.as_atomic(), &one_time_key, &*new_rho);
+        let cipher_key = derive_stealth_amount_cipher_key(&enc_result.shared_secret, 0);
+        enc_result.shared_secret.zeroize();
         let encrypted_payload =
-            encrypt_stealth_payload(&cipher_key, net_amount.as_atomic(), &new_rho, 0);
-        cipher_key.zeroize();
+            encrypt_stealth_payload(&*cipher_key, net_amount.as_atomic(), &*new_rho, 0);
+        drop(cipher_key);
 
-        let r_out = Scalar::from_bytes_mod_order(new_rho);
+        let r_out = Scalar::from_bytes_mod_order(*new_rho);
         let out_comm = PedersenCommitment::commit(net_amount.as_atomic(), &r_out);
         let mut rng = rand_core::OsRng;
         let out_proof = RangeProof::prove_u128(net_amount.as_atomic(), &r_out, &mut rng)
@@ -455,13 +498,14 @@ impl PqcStealthWallet {
 
         let new_scanned = ScannedPqcOutput {
             amount: net_amount,
-            rho: new_rho,
-            key_tag: new_key_tag,
+            rho: *new_rho,
+            key_tag: *new_key_tag,
             one_time_key,
             output_index: 0,
             commitment: new_commitment,
         };
-        new_rho.zeroize();
+        drop(new_rho);
+        drop(new_key_tag);
 
         Ok((tx, spent_nullifiers, new_scanned))
     }
@@ -481,7 +525,7 @@ impl PqcStealthWallet {
     ) -> Result<Transaction, WalletError> {
         let (tx, spent_nullifiers, new_scanned) =
             self.build_anonymous_consolidation_tx(ledger, commitment_tree, tree_indices, fee)?;
-        ledger.apply_confirmed_consolidation(&spent_nullifiers, new_scanned);
+        ledger.apply_confirmed_consolidation(self, &spent_nullifiers, new_scanned);
         Ok(tx)
     }
 
@@ -514,7 +558,7 @@ impl PqcStealthWallet {
         let spend_sk = self.spend_keypair.secret_key().as_bytes();
 
         let mut plaintext = Vec::with_capacity(kem_sk.len() + spend_sk.len());
-        plaintext.extend_from_slice(&kem_sk);
+        plaintext.extend_from_slice(&*kem_sk);
         plaintext.extend_from_slice(spend_sk);
         kem_sk.zeroize();
 

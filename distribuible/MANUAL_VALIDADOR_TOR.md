@@ -12,16 +12,16 @@ Cuando ejecutas el nodo en tu equipo, se inicia la siguiente secuencia autónoma
 
 ```mermaid
 flowchart TD
-    A["Doble clic en 1_iniciar_nodo_validador.bat"] --> B{"¿Tor activo en puerto 9151/9051?"}
-    B -- No --> C["Auto-arranque de Tor Browser en segundo plano"]
+    A["Ejecutar rots-node.exe start ./rots.conf"] --> B{"¿Tor activo en puerto 9151/9051?"}
+    B -- No --> C["Auto-arranque de tor/tor.exe portátil incluido"]
     B -- Sí --> D["Autenticación mediante control_auth_cookie"]
     C --> D
     D --> E["Comando ADD_ONION: Creación de servicio oculto v3"]
     E --> F["Generación de dirección *.onion:9001"]
     F --> G["Persistencia en data/onion_service.key"]
-    G --> H["Registro automático en Cloudflare Pages (/api/peers)"]
-    H --> I["Descarga periódica de validadores pares"]
-    I --> J["Inicio de Consenso BFT y Sellado de Bloques (5s)"]
+    G --> H["Descubrimiento de pares (peers.json + PEX + /api/peers)"]
+    H --> I["Conexión cifrada ML-KEM-1024 con validadores pares"]
+    I --> J["Inicio de Consenso BFT y Sellado de Bloques (4s)"]
     J --> K["Servidor JSON-RPC activo en http://127.0.0.1:8545"]
 ```
 
@@ -41,18 +41,14 @@ flowchart TD
 
 | Archivo / Carpeta | Propósito |
 | :--- | :--- |
-| `rots-node.exe` | Binario de producción del nodo compilado en Rust nativo optimizado. |
-| `1_iniciar_nodo_validador.bat` | Script principal para verificar Tor, provisionar el servicio `.onion` e iniciar el nodo. |
-| `2_crear_billetera.bat` | Crea una nueva billetera criptográfica local post-cuántica desde consola. |
-| `3_consultar_saldo.bat` | Consulta tu saldo de monedas Rots en el conjunto UTXO confirmado. |
-| `4_transferir_tokens.bat` | Envía transacciones firmadas con ML-DSA-87 + Falcon-1024 vía CLI. |
-| `5_ver_curva_monetaria.bat` | Tabla técnica de la curva de emisión y política monetaria 2027-2050. |
-| `7_conectar_con_tor.bat` | Diagnóstico interactivo del estado de los puertos Tor y consenso. |
-| `rots.conf` | Archivo de configuración general (puertos, tiempos de bloque y semillas). |
-| `validator.key` | Clave privada maestra de tu nodo validador. **¡Mantener en secreto absoluto!** |
-| `committee.txt` | Lista única del comité BFT (se auto-inicializa para minado soberano 1/1). |
-| `data/` | Base de datos de bloques, estado UTXO y clave privada del servicio `.onion`. |
-| `LEEME_PRIMERO.txt` | Guía rápida en texto plano de 1 paso para usuarios novatos. |
+| `rots-node.exe` | Binario de producción del nodo compilado en Rust nativo optimizado (incluye menú interactivo y CLI). |
+| `tor/tor.exe` | Cliente Tor portátil verificado en `SHA256SUMS.txt` para túneles `.onion` v3. |
+| `rots.conf` | Archivo de configuración general (`block_time_secs = 4`, puertos y semillas). |
+| `peers.json` | Lista inicial de pares P2P/Tor para arranque y sincronización. |
+| `committee.txt` | Lista del comité BFT (incluye comité génesis de 4 validadores; vaciarlo habilita quórum 1/1). |
+| `SHA256SUMS.txt` | Hashes SHA-256 oficiales de `rots-node.exe` y `tor/tor.exe`. |
+| `data/` | Base de datos crash-safe de bloques, estado UTXO y clave privada del servicio `.onion`. |
+| `LEEME_PRIMERO.txt` | Guía rápida en texto plano para arranque inmediato. |
 
 ---
 
@@ -62,7 +58,7 @@ Rots unifica la administración del consenso en un único archivo: **`committee.
 
 ### Modo 1: Minado Soberano Individual (Predeterminado)
 - Si `committee.txt` no existe o está vacío, el nodo **se auto-agrega a sí mismo con peso 1** al arrancar.
-- Tu nodo opera como único sellador autorizado (**Quórum 1/1**). Cada 5 segundos forja y valida un bloque, acumulando las recompensas de emisión de forma autónoma.
+- Tu nodo opera como único sellador autorizado (**Quórum 1/1**). Cada 4 segundos (`block_time_secs = 4`) forja y valida un bloque, acumulando las recompensas de emisión de forma autónoma.
 
 ### Modo 2: Red Distribuida Global de Múltiples Validadores
 - Para incorporar a un amigo o colega al comité, **únicamente pegas su clave pública en una nueva línea** dentro de `committee.txt`:
@@ -84,7 +80,7 @@ Rots unifica la administración del consenso en un único archivo: **`committee.
 ## 6. Billetera Web y Aplicación Remota (Cloudflare Pages)
 
 Puedes acceder a la red desde cualquier dispositivo (PC, tablet o smartphone) ingresando a:  
-👉 **[https://rots-network.pages.dev](https://rots-network.pages.dev)**
+👉 **[https://rots-rotscorporation.pages.dev](https://rots-rotscorporation.pages.dev)**
 
 ### Funcionalidades Web Integradas:
 1. **Billetera Web Descentralizada (Web3 PQC):**
@@ -99,7 +95,7 @@ Puedes acceder a la red desde cualquier dispositivo (PC, tablet o smartphone) in
 ## 7. Preguntas Frecuentes y Diagnóstico
 
 ### ¿Por qué aparece `Tor Control: Inactivo`?
-Ocurre si Tor Browser no está instalado o fue cerrado. El script `1_iniciar_nodo_validador.bat` intenta abrirlo automáticamente en segundo plano. Si no lo tienes, descárgalo libremente desde [torproject.org](https://www.torproject.org/download/).
+Ocurre si el proceso Tor no está iniciado o fue bloqueado por el firewall local. Verifica que `tor\tor.exe` esté presente y coincide con `SHA256SUMS.txt` al lanzar `rots-node.exe start ./rots.conf`.
 
 ### ¿Puedo cambiar de equipo sin perder mi dirección `.onion`?
 Sí. Copia el archivo `data/onion_service.key` a tu nueva computadora dentro de la carpeta `data/`. Tor restaurará exactamente la misma dirección `.onion`.

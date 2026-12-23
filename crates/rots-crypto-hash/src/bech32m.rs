@@ -90,6 +90,21 @@ pub fn encode_bech32m(hrp: &str, bytes: &[u8]) -> Result<String, CryptoHashError
     if hrp.is_empty() || hrp.len() > 83 || !hrp.bytes().all(|b| (33..=126).contains(&b)) {
         return Err(CryptoHashError::InvalidHexFormat);
     }
+    // AUD6-B02: Validar longitud máxima antes de asignar en convert_bits
+    let words_len = bytes
+        .len()
+        .checked_mul(8)
+        .map(|bits| bits.div_ceil(5))
+        .ok_or(CryptoHashError::InvalidHexFormat)?;
+    if hrp
+        .len()
+        .saturating_add(1)
+        .saturating_add(words_len)
+        .saturating_add(6)
+        > 160
+    {
+        return Err(CryptoHashError::InvalidHexFormat);
+    }
     let hrp_lower = hrp.to_ascii_lowercase();
     let words = convert_bits(bytes, 8, 5, true)?;
     let checksum = create_checksum(&hrp_lower, &words);
@@ -100,29 +115,37 @@ pub fn encode_bech32m(hrp: &str, bytes: &[u8]) -> Result<String, CryptoHashError
     for w in words.into_iter().chain(checksum.into_iter()) {
         out.push(CHARSET[w as usize] as char);
     }
+    if out.len() > 160 {
+        return Err(CryptoHashError::InvalidHexFormat);
+    }
     Ok(out)
 }
 
 /// Decodifica una cadena Bech32m validando formato, casing uniforme y checksum BIP-350.
 pub fn decode_bech32m(encoded: &str) -> Result<(String, Vec<u8>), CryptoHashError> {
-    let trimmed = encoded.trim();
-    if trimmed.len() < 8 || trimmed.len() > 160 || !trimmed.is_ascii() {
+    if encoded.len() < 8 || encoded.len() > 160 || !encoded.is_ascii() {
+        return Err(CryptoHashError::InvalidHexFormat);
+    }
+    if encoded.bytes().any(|b| b.is_ascii_whitespace()) {
         return Err(CryptoHashError::InvalidHexFormat);
     }
 
-    let has_lower = trimmed.bytes().any(|b| b.is_ascii_lowercase());
-    let has_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = encoded.bytes().any(|b| b.is_ascii_lowercase());
+    let has_upper = encoded.bytes().any(|b| b.is_ascii_uppercase());
     if has_lower && has_upper {
         return Err(CryptoHashError::InvalidHexFormat);
     }
 
-    let lower = trimmed.to_ascii_lowercase();
+    let lower = encoded.to_ascii_lowercase();
     let pos = lower.rfind('1').ok_or(CryptoHashError::InvalidHexFormat)?;
     if pos == 0 || pos + 7 > lower.len() {
         return Err(CryptoHashError::InvalidHexFormat);
     }
 
     let hrp = &lower[..pos];
+    if hrp.len() > 83 || !hrp.bytes().all(|b| (33..=126).contains(&b)) {
+        return Err(CryptoHashError::InvalidHexFormat);
+    }
     let data_part = &lower[pos + 1..];
 
     let mut data_words = Vec::with_capacity(data_part.len());

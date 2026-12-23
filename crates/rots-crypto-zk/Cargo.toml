@@ -5,6 +5,24 @@ edition = "2021"
 authors = ["Allianz"]
 description = "Primitivas de Compromisos de Pedersen, pruebas de balance homomórficas y pruebas de rango para ROTS"
 
+[features]
+default = ["plonky3-prover"]
+plonky3-prover = [
+    "dep:p3-air",
+    "dep:p3-blake3",
+    "dep:p3-challenger",
+    "dep:p3-commit",
+    "dep:p3-dft",
+    "dep:p3-field",
+    "dep:p3-fri",
+    "dep:p3-koala-bear",
+    "dep:p3-matrix",
+    "dep:p3-merkle-tree",
+    "dep:p3-symmetric",
+    "dep:p3-uni-stark",
+    "dep:postcard",
+]
+
 [dependencies]
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
@@ -12,3 +30,17 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 subtle = "2.6"
 blake3 = "1.5"
 zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
+
+p3-air = { version = "0.9.0-rc.2", optional = true }
+p3-blake3 = { version = "0.9.0-rc.2", optional = true }
+p3-challenger = { version = "0.9.0-rc.2", optional = true }
+p3-commit = { version = "0.9.0-rc.2", optional = true }
+p3-dft = { version = "0.9.0-rc.2", optional = true }
+p3-field = { version = "0.9.0-rc.2", optional = true }
+p3-fri = { version = "0.9.0-rc.2", optional = true }
+p3-koala-bear = { version = "0.9.0-rc.2", optional = true }
+p3-matrix = { version = "0.9.0-rc.2", optional = true }
+p3-merkle-tree = { version = "0.9.0-rc.2", optional = true }
+p3-symmetric = { version = "0.9.0-rc.2", optional = true }
+p3-uni-stark = { version = "0.9.0-rc.2", optional = true }
+postcard = { version = "1.1", features = ["alloc"], optional = true }

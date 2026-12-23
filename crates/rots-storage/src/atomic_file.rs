@@ -57,29 +57,70 @@ impl AtomicFile {
 
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let pid = std::process::id();
-        let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let tmp_path = PathBuf::from(format!("{}.{}_{}.tmp", final_path.display(), pid, count));
+        let ts_nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+
+        // AUD7-M08: Entropía temporal + reintento acotado ante `AlreadyExists` (evita colisión tras crash en PID 1).
+        let (mut tmp_path, mut file) = {
+            let mut opened = None;
+            let mut last_err = None;
+            for _ in 0..16 {
+                let count = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let candidate = PathBuf::from(format!(
+                    "{}.{}_{}_{}.tmp",
+                    final_path.display(),
+                    pid,
+                    ts_nanos,
+                    count
+                ));
+                let res = {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        let mut opts = fs::OpenOptions::new();
+                        opts.write(true).create_new(true);
+                        if restricted {
+                            opts.mode(0o600);
+                        }
+                        opts.open(&candidate)
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        fs::OpenOptions::new()
+                            .write(true)
+                            .create_new(true)
+                            .open(&candidate)
+                    }
+                };
+                match res {
+                    Ok(f) => {
+                        opened = Some((candidate, f));
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        last_err = Some(e);
+                        continue;
+                    }
+                    Err(e) => return Err(StorageError::from(e)),
+                }
+            }
+            match opened {
+                Some(pair) => pair,
+                None => {
+                    return Err(StorageError::from(last_err.unwrap_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::AlreadyExists,
+                            "No se pudo asignar archivo temporal único para AtomicFile",
+                        )
+                    })));
+                }
+            }
+        };
 
         let write_result = (|| -> Result<(), StorageError> {
-            let mut file = {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::OpenOptionsExt;
-                    let mut opts = fs::OpenOptions::new();
-                    opts.write(true).create_new(true);
-                    if restricted {
-                        opts.mode(0o600);
-                    }
-                    opts.open(&tmp_path)?
-                }
-                #[cfg(not(unix))]
-                {
-                    fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&tmp_path)?
-                }
-            };
+            let _ = &mut tmp_path;
             #[cfg(windows)]
             if restricted {
                 Self::restrict_windows_acl(&tmp_path)?;

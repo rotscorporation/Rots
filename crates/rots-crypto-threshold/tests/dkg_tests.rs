@@ -38,39 +38,59 @@ fn test_threshold_keyset_generation_and_bounds() {
     // Roundtrip de serialización del keyset y cuota privada
     let ks_rt = ThresholdKeySet::from_bytes(&ks.to_bytes()).unwrap();
     assert_eq!(ks_rt, ks);
-    let share_rt = rots_crypto_threshold::PrivateShare::from_bytes(&shares[0].to_bytes()).unwrap();
+    let share_rt = rots_crypto_threshold::PrivateShare::from_bytes(&shares[0].to_zeroizing_bytes()).unwrap();
     assert_eq!(share_rt, shares[0]);
 }
 
 #[test]
 fn test_distributed_dkg_multi_round_without_trusted_dealer() {
+    use std::collections::BTreeMap;
+    use rots_crypto_hash::hash512;
+    use rots_crypto_pqc::MlDsa87KeyPair;
     use rots_crypto_threshold::{
         DecryptionCombiner, DecryptionShare, DkgParticipant, ThresholdEncryptor,
     };
 
     let t = 3usize;
     let n = 5usize;
+    let session_id = hash512(b"rots-dkg-test-session-epoch-1");
     let mut participants = Vec::with_capacity(n);
+    let mut signers = Vec::with_capacity(n);
+    let mut pks: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     for id in 1..=(n as u32) {
-        participants.push(DkgParticipant::new(id, t, n, &mut OsRng).unwrap());
+        participants.push(DkgParticipant::new_with_session(id, t, n, session_id, &mut OsRng).unwrap());
+        let kp = MlDsa87KeyPair::generate().unwrap();
+        pks.insert(id, kp.public_key().as_bytes().to_vec());
+        signers.push(kp);
     }
 
-    // Ronda 1: todos publican sus contribuciones (claves ML-KEM-1024 + compromisos polinomiales/cuotas)
+    // Ronda 1 autenticada: todos firman y publican sus contribuciones
     let r1: Vec<_> = participants
         .iter()
-        .map(|p| p.round1_contribution().clone())
+        .enumerate()
+        .map(|(idx, p)| {
+            p.signed_round1_contribution(|msg| {
+                Ok::<_, String>(signers[idx].sign(msg).unwrap().as_bytes().to_vec())
+            })
+            .unwrap()
+        })
         .collect();
 
-    // Ronda 2: cada participante encapsula sus cuotas secretas para cada par
+    // Ronda 2 autenticada: cada participante verifica Ronda 1 y firma sus paquetes de Ronda 2
     let mut all_r2 = Vec::new();
-    for p in &participants {
-        all_r2.extend(p.create_round2_packages(&r1, &mut OsRng).unwrap());
+    for (idx, p) in participants.iter().enumerate() {
+        all_r2.extend(
+            p.create_round2_packages_signed(&r1, &pks, &mut OsRng, |msg| {
+                Ok::<_, String>(signers[idx].sign(msg).unwrap().as_bytes().to_vec())
+            })
+            .unwrap(),
+        );
     }
 
-    // Finalización: cada participante verifica y agrega su cuota distribuida
+    // Finalización autenticada: cada participante verifica firmas R1/R2, prueba Sigma y agrega su cuota
     let mut results = Vec::with_capacity(n);
     for p in &participants {
-        results.push(p.finalize(&r1, &all_r2).unwrap());
+        results.push(p.finalize_authenticated(&r1, &all_r2, &pks).unwrap());
     }
 
     // Todos convergen al mismo ThresholdKeySet y mismo transcript hash
@@ -102,25 +122,42 @@ fn test_distributed_dkg_multi_round_without_trusted_dealer() {
     let plain = DecryptionCombiner::combine_and_decrypt(canonical_ks, &ct, &[s1, s2, s3]).unwrap();
     assert_eq!(plain, payload);
 
-    // Manipular un paquete de Ronda 2 es detectado con InvalidVssShare acusando al dealer
+    // Manipular un paquete de Ronda 2 (re-firmado por el dealer malicioso #2) es detectado con InvalidVssShare
     let mut tampered_r2 = all_r2.clone();
     if let Some(pkg) = tampered_r2
         .iter_mut()
         .find(|p| p.from_participant == 2 && p.to_participant == 1)
     {
         pkg.encrypted_share[0] ^= 0xff;
+        let digest = pkg.signing_digest();
+        pkg.sender_signature = signers[1].sign(digest.as_bytes()).unwrap().as_bytes().to_vec();
     }
     assert!(matches!(
-        participants[0].finalize(&r1, &tampered_r2),
+        participants[0].finalize_authenticated(&r1, &tampered_r2, &pks),
         Err(ThresholdError::InvalidVssShare { participant_id: 2 })
     ));
 
-    // Auditar paquetes de Ronda 2 con dealer 2 manipulado reporta exactamente la queja contra dealer 2
+    // Auditar paquetes de Ronda 2 autenticados con dealer 2 malicioso reporta exactamente la queja contra dealer 2
     let complaints = participants[0]
-        .audit_incoming_packages(&r1, &tampered_r2)
-        .expect("audit_incoming_packages debe ejecutarse");
+        .audit_incoming_packages_authenticated(&r1, &tampered_r2, &pks)
+        .expect("audit_incoming_packages_authenticated debe ejecutarse");
     assert_eq!(complaints.len(), 1);
     assert_eq!(complaints[0].accused_dealer_id, 2);
+
+    // AUD-M01: Inyectar un paquete falsificado sin firma válida del dealer 2 junto al paquete legítimo
+    // NO debe inculpar al dealer honesto ni emitir queja de duplicado/corrupción
+    let mut forged_r2 = all_r2.clone();
+    let mut forged_pkg = all_r2
+        .iter()
+        .find(|p| p.from_participant == 2 && p.to_participant == 1)
+        .unwrap()
+        .clone();
+    forged_pkg.encrypted_share[0] ^= 0xaa;
+    forged_r2.push(forged_pkg);
+    let forged_complaints = participants[0]
+        .audit_incoming_packages_authenticated(&r1, &forged_r2, &pks)
+        .expect("audit autenticado debe ignorar paquetes falsificados sin firma");
+    assert!(forged_complaints.is_empty());
 
     // Verificar endurecimiento de FeldmanVss::verify_degree_consistency ante id == 0 y duplicados con len == threshold
     let dup_at_threshold = vec![

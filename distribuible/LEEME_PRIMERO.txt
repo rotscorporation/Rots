@@ -10,37 +10,35 @@ descentralizada sobre Tor v3 y HotStuff BFT.
 ------------------------------------------------------------------------------
 1. INICIO RÁPIDO EN UN SOLO PASO
 ------------------------------------------------------------------------------
-Solo haz doble clic en:
-  👉 1_iniciar_nodo_validador.bat
+Solo abre una terminal (PowerShell o CMD) en esta carpeta y ejecuta:
+  👉 .\rots-node.exe start ./rots.conf
+  (O ejecuta `.\rots-node.exe` sin argumentos para abrir el menú interactivo.)
 
 ¿Qué ocurrirá automáticamente?
-  1. El script detectará si Tor Browser está instalado o en ejecución.
-     Si no está abierto, intentará iniciarlo automáticamente en segundo plano.
+  1. El binario detectará o iniciará el cliente Tor portátil incluido en `tor\tor.exe`.
   2. Tu nodo creará de forma autónoma su servicio oculto Tor v3 (.onion).
-  3. Tu nodo publicará su dirección en la semilla global de Cloudflare
-     (https://rots-network.pages.dev/api/peers) y se conectará con los demás
-     validadores activos.
-  4. Comenzará a forjar y validar bloques cada 10 segundos según el consenso BFT.
-  5. Sistema de poda automático activo: retención rodante de 31 días (267.840 bloques)
+  3. Tu nodo se conectará con los peers configurados en `peers.json` y el descubrimiento PEX.
+  4. Comenzará a forjar y validar bloques cada 4 segundos (`block_time_secs = 4` en `rots.conf`).
+  5. Sistema de poda automático activo: retención rodante de 31 días (669.600 bloques a 4 s)
      con preservación permanente de cabeceras criptográficas y saldo consolidado en O(1).
 
 ------------------------------------------------------------------------------
-2. MENÚ DE SCRIPTS INCLUIDOS
+2. COMANDOS CLI PRINCIPALES (`rots-node.exe`)
 ------------------------------------------------------------------------------
-  • 1_iniciar_nodo_validador.bat            -> Inicia el nodo validador en tiempo real.
-  • 2_crear_billetera.bat                   -> Genera una nueva billetera criptográfica post-cuántica.
-  • 3_consultar_saldo.bat                   -> Consulta el saldo consolidado y UTXO de tus Rots.
-  • 4_transferir_tokens.bat                 -> Realiza transferencias confidenciales anónimas.
-  • 5_ver_curva_monetaria.bat               -> Muestra la tabla de emisión y halving 2027-2050.
-  • 6_iniciar_cluster_testnet_4_nodos.bat   -> Despliega un clúster local de 4 validadores BFT.
-  • 7_conectar_con_tor.bat                  -> Diagnóstico y estado de la conexión Tor.
+  • rots-node.exe start ./rots.conf            -> Inicia el nodo validador en tiempo real.
+  • rots-node.exe wallet create <ruta> <esq>   -> Genera una nueva billetera PQC (pide contraseña interactiva).
+  • rots-node.exe wallet restore <ruta> <esq>  -> Restaura billetera desde frase semilla de 33 palabras.
+  • rots-node.exe wallet balance <dir>         -> Consulta el saldo consolidado y UTXO de tus Rots.
+  • rots-node.exe wallet send ...              -> Envía transacciones firmadas post-cuánticas.
+  • rots-node.exe curve                        -> Muestra la tabla de emisión y halving 2027-2050.
+  • Verification SHA-256                       -> Comprueba `rots-node.exe` y `tor\tor.exe` contra `SHA256SUMS.txt`.
 
 ------------------------------------------------------------------------------
 3. APP WEB Y EXPLORADOR DE BLOQUES
 ------------------------------------------------------------------------------
 Puedes gestionar tu billetera, explorar la cadena de bloques y ver los
 validadores activos directamente desde:
-  👉 https://rots-network.pages.dev
+  👉 https://rots-rotscorporation.pages.dev
 
 Si tu nodo local está corriendo, la aplicación web se conectará automáticamente
 a tu servidor JSON-RPC local (http://127.0.0.1:8545) mostrando tu estado en vivo.
@@ -56,8 +54,12 @@ a tu servidor JSON-RPC local (http://127.0.0.1:8545) mostrando tu estado en vivo
     Archivo de configuración del nodo (puertos, tiempos de bloque y semillas).
 
   • committee.txt:
-    Lista del comité de validadores BFT. Se auto-genera automáticamente
-    con tu propia clave para minar en solitario (quórum 1/1).
+    Lista del comité de validadores BFT. El paquete incluye el comité génesis
+    de 4 validadores; si deseas probar un nodo en solitario (quórum 1/1),
+    vacía `committee.txt` antes del primer arranque para que se auto-inicialice.
+
+  • SHA256SUMS.txt:
+    Sumas de verificación criptográfica SHA-256 de `rots-node.exe` y `tor/tor.exe`.
 
   • ./data/onion_service.key:
     Contiene la clave de tu dirección .onion privada para mantener siempre

@@ -26,6 +26,8 @@ pub enum ZkError {
     InvalidAnchorRoot,
     /// Nullifier post-cuántico inválido.
     InvalidNullifier(String),
+    /// Firma post-cuántica STARK-friendly (`Poseidon2-XMSS`) inválida o agotada.
+    InvalidSignature(String),
 }
 
 impl std::error::Error for ZkError {}
@@ -50,6 +52,7 @@ impl fmt::Display for ZkError {
             Self::InvalidMerkleProof => write!(f, "Prueba de pertenencia Merkle post-cuántica inválida"),
             Self::InvalidAnchorRoot => write!(f, "Raíz de ancla del acumulador expirada o no reconocida en consenso"),
             Self::InvalidNullifier(msg) => write!(f, "Nullifier post-cuántico inválido: {}", msg),
+            Self::InvalidSignature(msg) => write!(f, "Firma Poseidon2-XMSS inválida: {}", msg),
         }
     }
 }

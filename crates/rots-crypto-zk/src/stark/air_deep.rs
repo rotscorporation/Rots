@@ -3,18 +3,18 @@
 //! y verificación FRI única sobre coset disjunto $g \cdot D$.
 
 use rand_core::{OsRng, RngCore};
-use rots_crypto_hash::Hash512;
 
 use crate::error::ZkError;
 use crate::stark::fri_ext2::{
     build_merkle_from_hashes, fri_ext2_derive_query_indices, fri_ext2_prove_from_layer0,
     fri_ext2_verify_with_layer0, hash_quotient_row, hash_trace_row, merkle_siblings,
-    verify_merkle_leaf_hash, FriExt2LayerStep, FriExt2Proof, StarkTranscript,
+    parallel_threads, verify_merkle_leaf_hash, FriExt2LayerStep, FriExt2Proof, StarkDigest,
+    StarkTranscript,
 };
 use crate::stark::goldilocks::{
-    eval_base_poly_at_ext2, eval_ext2_poly_at_ext2, evaluate_coset_base, evaluate_coset_ext2,
-    interpolate_coset_ext2, interpolate_domain, GoldilocksExt2, GoldilocksField,
-    GOLDILOCKS_GENERATOR, GOLDILOCKS_MODULUS,
+    batch_inv_ext2, eval_base_poly_at_ext2, eval_ext2_poly_at_ext2, evaluate_coset_base,
+    evaluate_coset_ext2, interpolate_coset_ext2, interpolate_domain, GoldilocksExt2,
+    GoldilocksField, GOLDILOCKS_GENERATOR, GOLDILOCKS_MODULUS,
 };
 
 /// Factor de expansión Reed-Solomon ($B = 8 \implies \rho = 1/8$), suficiente para restricciones
@@ -22,9 +22,9 @@ use crate::stark::goldilocks::{
 pub const DEEP_AIR_BLOWUP: usize = 8;
 
 /// Número de consultas FRI en $\mathbb{F}_{p^2}$ con tasa $\rho = 1/8$:
-/// 80 consultas (120 bits demostrables bajo cota de Johnson + 16 bits PoW grinding = 136 bits demostrables;
-/// > 256 bits conjeturados). Cierra ZK-03.
-pub const DEEP_AIR_NUM_QUERIES: usize = 80;
+/// 60 consultas (90 bits demostrables bajo cota de Johnson + 20 bits PoW grinding = 110 bits demostrables;
+/// 200 bits conjeturados). Reduce ~25% el tamaño de todas las pruebas STARK para redes Tor/I2P.
+pub const DEEP_AIR_NUM_QUERIES: usize = 60;
 
 /// Límite máximo de columnas/segmentos/consultas aceptado en deserialización (defensa DoS).
 const MAX_AIR_COLS: usize = 128;
@@ -87,12 +87,12 @@ pub trait DeepAirCircuit {
 pub struct DeepQueryOpening {
     pub trace_pos: Vec<GoldilocksField>,
     pub trace_neg: Vec<GoldilocksField>,
-    pub trace_proof_pos: Vec<Hash512>,
-    pub trace_proof_neg: Vec<Hash512>,
+    pub trace_proof_pos: Vec<StarkDigest>,
+    pub trace_proof_neg: Vec<StarkDigest>,
     pub quot_pos: Vec<GoldilocksExt2>,
     pub quot_neg: Vec<GoldilocksExt2>,
-    pub quot_proof_pos: Vec<Hash512>,
-    pub quot_proof_neg: Vec<Hash512>,
+    pub quot_proof_pos: Vec<StarkDigest>,
+    pub quot_proof_neg: Vec<StarkDigest>,
 }
 
 /// Prueba STARK multi-columna completa con DEEP-ALI y FRI único sobre $\mathbb{F}_{p^2}$.
@@ -101,8 +101,8 @@ pub struct DeepAirProof {
     pub trace_len: usize,
     pub num_cols: usize,
     pub num_quotient_segments: usize,
-    pub trace_root: Hash512,
-    pub quotient_root: Hash512,
+    pub trace_root: StarkDigest,
+    pub quotient_root: StarkDigest,
     pub ood_trace_curr: Vec<GoldilocksExt2>,
     pub ood_trace_next: Vec<GoldilocksExt2>,
     pub ood_quotients: Vec<GoldilocksExt2>,
@@ -143,26 +143,118 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
     let omega_h = GoldilocksField::primitive_root_of_unity(trace_len);
     let omega_d = GoldilocksField::primitive_root_of_unity(lde_len);
 
-    // 1. Interpolar cada columna T_k sobre H y evaluar sobre el coset disjunto g * D
-    let mut trace_coeffs = Vec::with_capacity(num_cols);
-    let mut trace_lde = Vec::with_capacity(num_cols);
-    for col in trace_cols {
-        let coeffs = interpolate_domain(col);
-        let lde = evaluate_coset_base(&coeffs, lde_len, coset_shift);
-        trace_coeffs.push(coeffs);
-        trace_lde.push(lde);
+    let threads = parallel_threads();
+
+    // 1. Interpolar cada columna T_k sobre H y evaluar sobre el coset disjunto g * D (en paralelo)
+    // AUD9-M04 / AUD12-B07: Envolver `trace_coeffs` y `trace_lde` en `ZeroizingTraceMatrix` (RAII)
+    // desde su creación para limpiar testigos secretos incluso ante pánicos en hilos trabajadores
+    // o retornos tempranos por error.
+    let mut trace_coeffs = crate::stark::goldilocks::ZeroizingTraceMatrix(vec![Vec::new(); num_cols]);
+    let mut trace_lde = crate::stark::goldilocks::ZeroizingTraceMatrix(vec![Vec::new(); num_cols]);
+    #[cfg(not(target_arch = "wasm32"))]
+    if threads > 1 && num_cols >= 2 && trace_len >= 256 {
+        let chunk = num_cols.div_ceil(threads);
+        std::thread::scope(|s| {
+            for (t_idx, (coeffs_chunk, lde_chunk)) in trace_coeffs
+                .0
+                .chunks_mut(chunk)
+                .zip(trace_lde.0.chunks_mut(chunk))
+                .enumerate()
+            {
+                let start = t_idx * chunk;
+                let cols_slice = &trace_cols[start..start + coeffs_chunk.len()];
+                s.spawn(move || {
+                    for ((dst_c, dst_l), col) in coeffs_chunk
+                        .iter_mut()
+                        .zip(lde_chunk.iter_mut())
+                        .zip(cols_slice.iter())
+                    {
+                        let coeffs = interpolate_domain(col);
+                        let lde = evaluate_coset_base(&coeffs, lde_len, coset_shift);
+                        *dst_c = coeffs;
+                        *dst_l = lde;
+                    }
+                });
+            }
+        });
+    } else {
+        for ((dst_c, dst_l), col) in trace_coeffs
+            .0
+            .iter_mut()
+            .zip(trace_lde.0.iter_mut())
+            .zip(trace_cols.iter())
+        {
+            let coeffs = interpolate_domain(col);
+            let lde = evaluate_coset_base(&coeffs, lde_len, coset_shift);
+            *dst_c = coeffs;
+            *dst_l = lde;
+        }
     }
 
-    // 2. Comprometer las filas de la traza en un único árbol Merkle BLAKE3-512
-    let mut trace_leaves = Vec::with_capacity(lde_len);
-    let mut row_buf = vec![GoldilocksField::ZERO; num_cols];
-    for i in 0..lde_len {
-        for c in 0..num_cols {
-            row_buf[c] = trace_lde[c][i];
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = threads;
+        for ((dst_c, dst_l), col) in trace_coeffs
+            .0
+            .iter_mut()
+            .zip(trace_lde.0.iter_mut())
+            .zip(trace_cols.iter())
+        {
+            let coeffs = interpolate_domain(col);
+            let lde = evaluate_coset_base(&coeffs, lde_len, coset_shift);
+            *dst_c = coeffs;
+            *dst_l = lde;
         }
-        trace_leaves.push(hash_trace_row(&row_buf));
     }
-    let trace_tree = build_merkle_from_hashes(&trace_leaves)?;
+
+    // 2. Comprometer las filas de la traza en un único árbol Merkle BLAKE3-256 (en paralelo)
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_leaves: Vec<StarkDigest> = if threads > 1 && lde_len >= 2048 {
+        let chunk = lde_len.div_ceil(threads);
+        let mut out = vec![[0u8; 32]; lde_len];
+        let lde_ref = &trace_lde;
+        std::thread::scope(|s| {
+            for (t_idx, dst_chunk) in out.chunks_mut(chunk).enumerate() {
+                let start = t_idx * chunk;
+                s.spawn(move || {
+                    let mut row_buf = zeroize::Zeroizing::new(vec![GoldilocksField::ZERO; num_cols]);
+                    for (local_i, dst) in dst_chunk.iter_mut().enumerate() {
+                        let i = start + local_i;
+                        for c in 0..num_cols {
+                            row_buf[c] = lde_ref[c][i];
+                        }
+                        *dst = hash_trace_row(&row_buf);
+                    }
+                });
+            }
+        });
+        out
+    } else {
+        let mut out = Vec::with_capacity(lde_len);
+        let mut row_buf = zeroize::Zeroizing::new(vec![GoldilocksField::ZERO; num_cols]);
+        for i in 0..lde_len {
+            for c in 0..num_cols {
+                row_buf[c] = trace_lde[c][i];
+            }
+            out.push(hash_trace_row(&row_buf));
+        }
+        out
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let trace_leaves: Vec<StarkDigest> = {
+        let mut out = Vec::with_capacity(lde_len);
+        let mut row_buf = zeroize::Zeroizing::new(vec![GoldilocksField::ZERO; num_cols]);
+        for i in 0..lde_len {
+            for c in 0..num_cols {
+                row_buf[c] = trace_lde[c][i];
+            }
+            out.push(hash_trace_row(&row_buf));
+        }
+        out
+    };
+
+    let trace_tree = build_merkle_from_hashes(trace_leaves)?;
     let trace_root = trace_tree.root();
 
     // 3. Inicializar transcript Fiat-Shamir absorbiendo entradas públicas y trace_root
@@ -171,11 +263,15 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
     transcript.absorb_u64(b"num_cols", num_cols as u64);
     transcript.absorb_u64(b"num_segments", num_segments as u64);
     circuit.absorb_public_inputs(&mut transcript);
-    transcript.absorb_hash(b"trace_root", &trace_root);
+    transcript.absorb_digest(b"trace_root", &trace_root);
 
     // 4. Derivar desafío alpha en F_{p^2} y calcular el cociente Q(X) = C(X) / Z_H(X)
     let alpha = transcript.challenge_ext2();
-    let c_coset = circuit.eval_constraints_on_coset(&trace_lde, alpha, coset_shift);
+    let c_coset = zeroize::Zeroizing::new(circuit.eval_constraints_on_coset(
+        &trace_lde,
+        alpha,
+        coset_shift,
+    ));
     if c_coset.len() != lde_len {
         return Err(ZkError::InvalidRangeProof(
             "Evaluación de restricciones con longitud incorrecta".into(),
@@ -194,13 +290,13 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
         cur_w = cur_w * omega_b;
     }
 
-    let mut q_coset = Vec::with_capacity(lde_len);
+    let mut q_coset = zeroize::Zeroizing::new(Vec::with_capacity(lde_len));
     for (i, &c_val) in c_coset.iter().enumerate() {
         q_coset.push(c_val.mul_base(zh_inv_table[i % DEEP_AIR_BLOWUP]));
     }
 
     // Interpolar Q(X) sobre el coset g * D y verificar división exacta (sin resto de grado >= d*N)
-    let q_coeffs = interpolate_coset_ext2(&q_coset, coset_shift);
+    let q_coeffs = zeroize::Zeroizing::new(interpolate_coset_ext2(&q_coset, coset_shift));
     let max_q_len = num_segments * trace_len;
     for &high_coeff in &q_coeffs[max_q_len..] {
         if !high_coeff.is_zero() {
@@ -211,33 +307,102 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
         }
     }
 
-    // Segmentar Q(X) = sum_{j=0}^{d-1} X^{j*N} Q_j(X) y evaluar cada Q_j sobre g * D,
+    // Segmentar Q(X) = sum_{j=0}^{d-1} X^{j*N} Q_j(X) y evaluar cada Q_j sobre g * D (en paralelo),
     // más un polinomio aleatorio M(X) de grado < N sobre F_{p^2} para enmascaramiento ZK de DEEP/FRI (ZK-04)
-    let mut q_seg_coeffs = Vec::with_capacity(num_segments);
-    let mut q_seg_lde = Vec::with_capacity(num_segments + 1);
-    for j in 0..num_segments {
-        let seg = q_coeffs[j * trace_len..(j + 1) * trace_len].to_vec();
-        let lde = evaluate_coset_ext2(&seg, lde_len, coset_shift);
-        q_seg_coeffs.push(seg);
-        q_seg_lde.push(lde);
-    }
-    let mask_coeffs: Vec<GoldilocksExt2> = (0..trace_len).map(|_| random_ext2_os()).collect();
-    let mask_lde = evaluate_coset_ext2(&mask_coeffs, lde_len, coset_shift);
-    q_seg_lde.push(mask_lde);
+    let mut q_seg_coeffs = crate::stark::goldilocks::ZeroizingExt2Matrix(
+        (0..num_segments)
+            .map(|j| q_coeffs[j * trace_len..(j + 1) * trace_len].to_vec())
+            .collect(),
+    );
+    let mask_coeffs: zeroize::Zeroizing<Vec<GoldilocksExt2>> =
+        zeroize::Zeroizing::new((0..trace_len).map(|_| random_ext2_os()).collect());
 
-    // Comprometer las filas de segmentos del cociente + polinomio de enmascaramiento en Merkle BLAKE3-512
     let total_quot_cols = num_segments + 1;
-    let mut quot_leaves = Vec::with_capacity(lde_len);
-    let mut q_row_buf = vec![GoldilocksExt2::ZERO; total_quot_cols];
-    for i in 0..lde_len {
-        for j in 0..total_quot_cols {
-            q_row_buf[j] = q_seg_lde[j][i];
+    let mut q_seg_lde =
+        crate::stark::goldilocks::ZeroizingExt2Matrix(vec![Vec::new(); total_quot_cols]);
+    #[cfg(not(target_arch = "wasm32"))]
+    if threads > 1 && trace_len >= 256 {
+        let mut all_polys: Vec<&[GoldilocksExt2]> =
+            q_seg_coeffs.iter().map(|v| v.as_slice()).collect();
+        all_polys.push(&mask_coeffs);
+        let chunk = total_quot_cols.div_ceil(threads);
+        std::thread::scope(|s| {
+            for (t_idx, dst_chunk) in q_seg_lde.0.chunks_mut(chunk).enumerate() {
+                let start = t_idx * chunk;
+                let poly_slice = &all_polys[start..start + dst_chunk.len()];
+                s.spawn(move || {
+                    for (dst, poly) in dst_chunk.iter_mut().zip(poly_slice.iter()) {
+                        *dst = evaluate_coset_ext2(poly, lde_len, coset_shift);
+                    }
+                });
+            }
+        });
+    } else {
+        for (dst, seg) in q_seg_lde.0.iter_mut().zip(q_seg_coeffs.iter()) {
+            *dst = evaluate_coset_ext2(seg, lde_len, coset_shift);
         }
-        quot_leaves.push(hash_quotient_row(&q_row_buf));
+        q_seg_lde.0[num_segments] = evaluate_coset_ext2(&mask_coeffs, lde_len, coset_shift);
     }
-    let quotient_tree = build_merkle_from_hashes(&quot_leaves)?;
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        for (dst, seg) in q_seg_lde.0.iter_mut().zip(q_seg_coeffs.iter()) {
+            *dst = evaluate_coset_ext2(seg, lde_len, coset_shift);
+        }
+        q_seg_lde.0[num_segments] = evaluate_coset_ext2(&mask_coeffs, lde_len, coset_shift);
+    }
+
+    // Comprometer las filas de segmentos del cociente + polinomio de enmascaramiento en Merkle BLAKE3-256 (en paralelo)
+    #[cfg(not(target_arch = "wasm32"))]
+    let quot_leaves: Vec<StarkDigest> = if threads > 1 && lde_len >= 2048 {
+        let chunk = lde_len.div_ceil(threads);
+        let mut out = vec![[0u8; 32]; lde_len];
+        let q_ref = &q_seg_lde;
+        std::thread::scope(|s| {
+            for (t_idx, dst_chunk) in out.chunks_mut(chunk).enumerate() {
+                let start = t_idx * chunk;
+                s.spawn(move || {
+                    let mut q_row_buf = zeroize::Zeroizing::new(vec![GoldilocksExt2::ZERO; total_quot_cols]);
+                    for (local_i, dst) in dst_chunk.iter_mut().enumerate() {
+                        let i = start + local_i;
+                        for j in 0..total_quot_cols {
+                            q_row_buf[j] = q_ref[j][i];
+                        }
+                        *dst = hash_quotient_row(&q_row_buf);
+                    }
+                });
+            }
+        });
+        out
+    } else {
+        let mut out = Vec::with_capacity(lde_len);
+        let mut q_row_buf = zeroize::Zeroizing::new(vec![GoldilocksExt2::ZERO; total_quot_cols]);
+        for i in 0..lde_len {
+            for j in 0..total_quot_cols {
+                q_row_buf[j] = q_seg_lde[j][i];
+            }
+            out.push(hash_quotient_row(&q_row_buf));
+        }
+        out
+    };
+
+    #[cfg(target_arch = "wasm32")]
+    let quot_leaves: Vec<StarkDigest> = {
+        let mut out = Vec::with_capacity(lde_len);
+        let mut q_row_buf = zeroize::Zeroizing::new(vec![GoldilocksExt2::ZERO; total_quot_cols]);
+        for i in 0..lde_len {
+            for j in 0..total_quot_cols {
+                q_row_buf[j] = q_seg_lde[j][i];
+            }
+            out.push(hash_quotient_row(&q_row_buf));
+        }
+        out
+    };
+
+    let quotient_tree = build_merkle_from_hashes(quot_leaves)?;
     let quotient_root = quotient_tree.root();
-    transcript.absorb_hash(b"quotient_root", &quotient_root);
+    transcript.absorb_digest(b"quotient_root", &quotient_root);
+    let _ = &mut q_seg_coeffs;
 
     // 5. Muestreo Out-of-Domain z \in F_{p^2} \ (H U g*D)
     let z = transcript.challenge_ood_point(trace_len, lde_len, coset_shift);
@@ -245,12 +410,12 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
 
     let mut ood_trace_curr = Vec::with_capacity(num_cols);
     let mut ood_trace_next = Vec::with_capacity(num_cols);
-    for coeffs in &trace_coeffs {
+    for coeffs in trace_coeffs.iter() {
         ood_trace_curr.push(eval_base_poly_at_ext2(coeffs, z));
         ood_trace_next.push(eval_base_poly_at_ext2(coeffs, wz));
     }
     let mut ood_quotients = Vec::with_capacity(num_segments);
-    for seg in &q_seg_coeffs {
+    for seg in q_seg_coeffs.iter() {
         ood_quotients.push(eval_ext2_poly_at_ext2(seg, z));
     }
     let ood_mask = eval_ext2_poly_at_ext2(&mask_coeffs, z);
@@ -284,6 +449,7 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
     }
 
     // 6. Construir el polinomio de composición DEEP enmascarado en todos los puntos de g * D
+    // usando inversión por lotes de Montgomery (batch_inv_ext2) en paralelo (elimina 2*lde_len inversiones).
     let gamma = transcript.challenge_ext2();
     let total_deep_terms = 2 * num_cols + total_quot_cols;
     let mut gamma_pows = Vec::with_capacity(total_deep_terms);
@@ -293,35 +459,76 @@ pub fn prove_deep_air<C: DeepAirCircuit>(
         g_acc = g_acc * gamma;
     }
 
-    let mut deep_evals = Vec::with_capacity(lde_len);
-    let mut x_base = coset_shift;
-    for i in 0..lde_len {
-        let x = GoldilocksExt2::from_base(x_base);
-        let inv_xz = (x - z)
-            .try_inv()
+    let compute_deep_chunk = |start: usize, dst: &mut [GoldilocksExt2]| -> Result<(), ZkError> {
+        let len = dst.len();
+        let mut d_xz = Vec::with_capacity(len);
+        let mut d_xwz = Vec::with_capacity(len);
+        let mut x_base = coset_shift * omega_d.pow(start as u64);
+        for _ in 0..len {
+            let x = GoldilocksExt2::from_base(x_base);
+            d_xz.push(x - z);
+            d_xwz.push(x - wz);
+            x_base = x_base * omega_d;
+        }
+        let inv_xz = batch_inv_ext2(&d_xz)
             .ok_or_else(|| ZkError::InvalidRangeProof("Denominador nulo x-z en DEEP".into()))?;
-        let inv_xwz = (x - wz)
-            .try_inv()
+        let inv_xwz = batch_inv_ext2(&d_xwz)
             .ok_or_else(|| ZkError::InvalidRangeProof("Denominador nulo x-wz en DEEP".into()))?;
 
-        let mut num_z = GoldilocksExt2::ZERO;
-        let mut num_wz = GoldilocksExt2::ZERO;
+        for local_i in 0..len {
+            let i = start + local_i;
+            let mut num_z = GoldilocksExt2::ZERO;
+            let mut num_wz = GoldilocksExt2::ZERO;
 
-        for k in 0..num_cols {
-            let tk = GoldilocksExt2::from_base(trace_lde[k][i]);
-            num_z = num_z + gamma_pows[k] * (tk - ood_trace_curr[k]);
-            num_wz = num_wz + gamma_pows[num_cols + k] * (tk - ood_trace_next[k]);
-        }
-        for j in 0..num_segments {
-            let qj = q_seg_lde[j][i];
-            num_z = num_z + gamma_pows[2 * num_cols + j] * (qj - ood_quotients[j]);
-        }
-        // Término de enmascaramiento ZK M(X) en composición DEEP
-        let mj = q_seg_lde[num_segments][i];
-        num_z = num_z + gamma_pows[2 * num_cols + num_segments] * (mj - ood_mask);
+            for k in 0..num_cols {
+                let tk = GoldilocksExt2::from_base(trace_lde[k][i]);
+                num_z = num_z + gamma_pows[k] * (tk - ood_trace_curr[k]);
+                num_wz = num_wz + gamma_pows[num_cols + k] * (tk - ood_trace_next[k]);
+            }
+            for j in 0..num_segments {
+                let qj = q_seg_lde[j][i];
+                num_z = num_z + gamma_pows[2 * num_cols + j] * (qj - ood_quotients[j]);
+            }
+            let mj = q_seg_lde[num_segments][i];
+            num_z = num_z + gamma_pows[2 * num_cols + num_segments] * (mj - ood_mask);
 
-        deep_evals.push(num_z * inv_xz + num_wz * inv_xwz);
-        x_base = x_base * omega_d;
+            dst[local_i] = num_z * inv_xz[local_i] + num_wz * inv_xwz[local_i];
+        }
+        Ok(())
+    };
+
+    let mut deep_evals = vec![GoldilocksExt2::ZERO; lde_len];
+    #[cfg(not(target_arch = "wasm32"))]
+    if threads > 1 && lde_len >= 2048 {
+        let chunk = lde_len.div_ceil(threads);
+        let mut err_slot: Option<ZkError> = None;
+        let results: Vec<Result<(), ZkError>> = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for (t_idx, dst_chunk) in deep_evals.chunks_mut(chunk).enumerate() {
+                let start = t_idx * chunk;
+                let f = &compute_deep_chunk;
+                handles.push(s.spawn(move || f(start, dst_chunk)));
+            }
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("Hilo DEEP panic"))
+                .collect()
+        });
+        for r in results {
+            if let Err(e) = r {
+                err_slot = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = err_slot {
+            return Err(e);
+        }
+    } else {
+        compute_deep_chunk(0, &mut deep_evals)?;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        compute_deep_chunk(0, &mut deep_evals)?;
     }
 
     // 7. Ejecutar FRI único en F_{p^2} y construir aperturas de traza y cociente para las consultas
@@ -422,10 +629,10 @@ pub fn verify_deep_air<C: DeepAirCircuit>(
     transcript.absorb_u64(b"num_cols", num_cols as u64);
     transcript.absorb_u64(b"num_segments", num_segments as u64);
     circuit.absorb_public_inputs(&mut transcript);
-    transcript.absorb_hash(b"trace_root", &proof.trace_root);
+    transcript.absorb_digest(b"trace_root", &proof.trace_root);
 
     let alpha = transcript.challenge_ext2();
-    transcript.absorb_hash(b"quotient_root", &proof.quotient_root);
+    transcript.absorb_digest(b"quotient_root", &proof.quotient_root);
 
     let z = transcript.challenge_ood_point(trace_len, lde_len, coset_shift);
     let wz = z.mul_base(omega_h);
@@ -612,8 +819,8 @@ impl DeepAirProof {
         buf.extend_from_slice(&(self.trace_len as u32).to_le_bytes());
         buf.extend_from_slice(&(self.num_cols as u32).to_le_bytes());
         buf.extend_from_slice(&(self.num_quotient_segments as u32).to_le_bytes());
-        buf.extend_from_slice(self.trace_root.as_bytes());
-        buf.extend_from_slice(self.quotient_root.as_bytes());
+        buf.extend_from_slice(&self.trace_root);
+        buf.extend_from_slice(&self.quotient_root);
 
         write_ext2_vec(&mut buf, &self.ood_trace_curr);
         write_ext2_vec(&mut buf, &self.ood_trace_next);
@@ -667,8 +874,8 @@ impl DeepAirProof {
             ));
         }
 
-        let trace_root = read_hash512(bytes, &mut off)?;
-        let quotient_root = read_hash512(bytes, &mut off)?;
+        let trace_root = read_digest(bytes, &mut off)?;
+        let quotient_root = read_digest(bytes, &mut off)?;
 
         let ood_trace_curr = read_ext2_vec(bytes, &mut off, MAX_AIR_COLS)?;
         let ood_trace_next = read_ext2_vec(bytes, &mut off, MAX_AIR_COLS)?;
@@ -779,10 +986,10 @@ fn write_ext2_vec(buf: &mut Vec<u8>, items: &[GoldilocksExt2]) {
     }
 }
 
-fn write_hash_vec(buf: &mut Vec<u8>, items: &[Hash512]) {
+fn write_hash_vec(buf: &mut Vec<u8>, items: &[StarkDigest]) {
     buf.extend_from_slice(&(items.len() as u32).to_le_bytes());
     for h in items {
-        buf.extend_from_slice(h.as_bytes());
+        buf.extend_from_slice(h);
     }
 }
 
@@ -804,15 +1011,15 @@ fn read_u64(bytes: &[u8], off: &mut usize) -> Result<u64, ZkError> {
     Ok(v)
 }
 
-fn read_hash512(bytes: &[u8], off: &mut usize) -> Result<Hash512, ZkError> {
-    if bytes.len() < *off + 64 {
+fn read_digest(bytes: &[u8], off: &mut usize) -> Result<StarkDigest, ZkError> {
+    if bytes.len() < *off + 32 {
         return Err(ZkError::Serialization(
-            "DeepAirProof truncado (Hash512)".into(),
+            "DeepAirProof truncado (StarkDigest 32B)".into(),
         ));
     }
-    let h = Hash512::try_from_slice(&bytes[*off..*off + 64])
-        .map_err(|e| ZkError::Serialization(e.to_string()))?;
-    *off += 64;
+    let mut h = [0u8; 32];
+    h.copy_from_slice(&bytes[*off..*off + 32]);
+    *off += 32;
     Ok(h)
 }
 
@@ -869,16 +1076,16 @@ fn read_hash_vec(
     bytes: &[u8],
     off: &mut usize,
     max_len: usize,
-) -> Result<Vec<Hash512>, ZkError> {
+) -> Result<Vec<StarkDigest>, ZkError> {
     let n = read_u32(bytes, off)? as usize;
-    if n > max_len || bytes.len() < *off + n * 64 {
+    if n > max_len || bytes.len() < *off + n * 32 {
         return Err(ZkError::Serialization(
-            "Vector Hash512 inválido o truncado".into(),
+            "Vector StarkDigest inválido o truncado".into(),
         ));
     }
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {
-        out.push(read_hash512(bytes, off)?);
+        out.push(read_digest(bytes, off)?);
     }
     Ok(out)
 }

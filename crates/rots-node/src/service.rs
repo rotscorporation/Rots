@@ -89,7 +89,9 @@ impl NodeService {
 
         // 3. Persistir bloque, guardar instantánea UTXO y actualizar metadatos
         self.db.put_block(&block).map_err(|e| e.to_string())?;
-        self.db.save_utxo_snapshot(&self.utxo_set).map_err(|e| e.to_string())?;
+        self.db
+            .save_utxo_snapshot_at_height(&self.utxo_set, height.as_u64())
+            .map_err(|e| e.to_string())?;
 
         let genesis_hash = self
             .db

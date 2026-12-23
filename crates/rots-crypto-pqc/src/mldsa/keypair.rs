@@ -64,6 +64,16 @@ impl MlDsa87KeyPair {
     pub fn sign(&self, message: &[u8]) -> Result<MlDsa87Signature, PqcError> {
         self.secret_key.sign_message(message)
     }
+
+    /// Firma un mensaje con un contexto FIPS 204 explícito (AUD7-A01).
+    #[inline]
+    pub fn sign_with_context(
+        &self,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<MlDsa87Signature, PqcError> {
+        self.secret_key.sign_message_with_context(message, context)
+    }
 }
 
 impl PqcKeyPair for MlDsa87KeyPair {

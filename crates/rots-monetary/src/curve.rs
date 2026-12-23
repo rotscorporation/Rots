@@ -53,8 +53,8 @@ impl MonetaryCurve {
     }
 
     /// Retorna el día de emisión al que pertenece una altura de bloque dada (1-indexado).
-    /// Altura 1..=21600 => Día 1
-    /// Altura 21601..=43200 => Día 2, etc.
+    /// Altura 1..=8640 => Día 1
+    /// Altura 8641..=17280 => Día 2, etc.
     #[inline]
     pub fn day_for_height(height: BlockHeight) -> u32 {
         let h = height.as_u64();

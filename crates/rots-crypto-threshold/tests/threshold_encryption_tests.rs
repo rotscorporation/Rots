@@ -67,3 +67,50 @@ fn test_pqc_mlkem_shamir_threshold_encrypt_and_decrypt() {
         Err(ThresholdError::AuthenticationTagMismatch)
     ));
 }
+
+#[test]
+fn test_aud9_a04_invalid_share_cannot_censor_valid_share_same_participant() {
+    let (ks, priv_shares) = ThresholdKeySet::generate(3, 5, &mut OsRng).unwrap();
+    let msg = b"Transaccion anti-censura AUD9-A04";
+    let ct = ThresholdEncryptor::encrypt(&ks, msg, &mut OsRng).unwrap();
+
+    let s1 = DecryptionShare::generate(&priv_shares[0], &ct).unwrap();
+    let s2 = DecryptionShare::generate(&priv_shares[1], &ct).unwrap();
+    let s3 = DecryptionShare::generate(&priv_shares[2], &ct).unwrap();
+    let s4 = DecryptionShare::generate(&priv_shares[3], &ct).unwrap();
+
+    // Cuota corrupta que suplanta el participant_id de s3 colocada ANTES de s3 en el slice
+    let mut poisoned_s3 = s3.clone();
+    poisoned_s3.share_value = poisoned_s3.share_value + FieldElement::ONE;
+    assert!(!poisoned_s3.verify(&ct));
+
+    // Tanto combine_and_decrypt como combine_and_decrypt_canonical_quorum deben aceptar s3 válida
+    let dec1 = DecryptionCombiner::combine_and_decrypt(
+        &ks,
+        &ct,
+        &[poisoned_s3.clone(), s1.clone(), s2.clone(), s3.clone()],
+    )
+    .expect("AUD9-A04: Una cuota inválida previa no debe censurar la cuota válida del mismo participante");
+    assert_eq!(dec1, msg);
+
+    let dec2 = DecryptionCombiner::combine_and_decrypt_canonical_quorum(
+        &ks,
+        &ct,
+        &[poisoned_s3, s1, s2, s3, s4],
+    )
+    .expect("AUD9-A04: El quórum canónico no debe ser censurado por cuota inválida previa");
+    assert_eq!(dec2, msg);
+}
+
+#[test]
+fn test_aud12_b06_ciphertext_rejects_mismatched_participant_id_sets() {
+    let (ks, _) = ThresholdKeySet::generate(3, 5, &mut OsRng).unwrap();
+    let mut ct = ThresholdEncryptor::encrypt(&ks, b"aud12_b06_payload", &mut OsRng).unwrap();
+
+    // Eliminar un elemento de share_commitments para romper la igualdad con encapsulated_shares
+    ct.share_commitments.pop();
+    let bytes = ct.to_bytes();
+    let err = rots_crypto_threshold::ThresholdCiphertext::from_bytes(&bytes)
+        .expect_err("AUD12-B06: Debe rechazar conjuntos de participant_id inconsistentes");
+    assert!(matches!(err, ThresholdError::Serialization(_)));
+}

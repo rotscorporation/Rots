@@ -172,7 +172,9 @@ fn test_blind_mempool_threshold_encryption_and_promotion_flow() {
     let enc_entry = enc_entry.with_ownership_proofs(vec![proof]);
 
     // 4. Inserción en la mempool a ciegas verificando titularidad contra el conjunto UTXO
-    mempool.insert_encrypted(enc_entry, &utxo_set).expect("Inserción cifrada exitosa");
+    mempool
+        .insert_encrypted_at_height(enc_entry, &utxo_set, BlockHeight::new(200), 1_000)
+        .expect("Inserción cifrada exitosa");
     assert_eq!(mempool.encrypted_len(), 1);
     assert_eq!(mempool.len(), 0);
 
@@ -365,7 +367,8 @@ fn test_encrypted_mempool_hijack_rejection_without_proof() {
         vec![victim_op],
         100,
     );
-    let res_no_proof = mempool.insert_encrypted(enc_entry_no_proof, &utxo_set);
+    let res_no_proof =
+        mempool.insert_encrypted_at_height(enc_entry_no_proof, &utxo_set, BlockHeight::new(200), 1_000);
     assert!(matches!(res_no_proof, Err(MempoolError::MissingOwnershipProof(_))));
 
     // Atacante intenta enviar prueba firmada con SU PROPIA clave (clave que no es dueña del UTXO de la víctima)
@@ -383,7 +386,8 @@ fn test_encrypted_mempool_hijack_rejection_without_proof() {
         100,
     ).with_ownership_proofs(vec![forged_proof]);
 
-    let res_forged = mempool.insert_encrypted(enc_entry_forged, &utxo_set);
+    let res_forged =
+        mempool.insert_encrypted_at_height(enc_entry_forged, &utxo_set, BlockHeight::new(200), 1_000);
     assert!(matches!(res_forged, Err(MempoolError::OwnershipVerificationFailed(_))));
 
     // Verificamos que el UTXO de la víctima NO fue reservado en mempool
@@ -431,7 +435,8 @@ fn test_mem_01_false_fee_dos_eviction_prevention() {
     );
     enc_entry = enc_entry.with_ownership_proofs(vec![proof.clone()]);
 
-    let res = mempool.insert_encrypted(enc_entry, &utxo_set);
+    let res =
+        mempool.insert_encrypted_at_height(enc_entry, &utxo_set, BlockHeight::new(200), 1_000);
     assert!(
         matches!(res, Err(MempoolError::UtxoValidationFailed(rots_utxo::UtxoError::InsufficientFunds { .. }))),
         "MEM-01 VULNERABILIDAD: Transacción con comisión no respaldada por saldo UTXO DEBE ser rechazada"
@@ -455,7 +460,12 @@ fn test_mem_01_false_fee_dos_eviction_prevention() {
     );
     enc_entry_inflated_rate = enc_entry_inflated_rate.with_ownership_proofs(vec![proof_2]);
 
-    let res_rate = mempool.insert_encrypted(enc_entry_inflated_rate, &utxo_set);
+    let res_rate = mempool.insert_encrypted_at_height(
+        enc_entry_inflated_rate,
+        &utxo_set,
+        BlockHeight::new(200),
+        1_000,
+    );
     assert!(
         matches!(res_rate, Err(MempoolError::FeeRateTooLow { .. })),
         "MEM-01 VULNERABILIDAD: fee_rate artificialmente inflada por encima del respaldo DEBE ser rechazada"
@@ -506,7 +516,8 @@ fn test_vuln_utxo_08_duplicate_declared_outpoints_rejected() {
     );
     enc_entry = enc_entry.with_ownership_proofs(vec![proof]);
 
-    let res = mempool.insert_encrypted(enc_entry, &utxo_set);
+    let res =
+        mempool.insert_encrypted_at_height(enc_entry, &utxo_set, BlockHeight::new(200), 1_000);
     assert!(
         matches!(
             res,
@@ -600,6 +611,122 @@ fn test_audit_mempool_forged_blind_id_and_non_destructive_eviction() {
     forged_entry = forged_entry.with_ownership_proofs(vec![proof]);
 
     let mut clean_pool = Mempool::new(MempoolConfig::default());
-    assert!(clean_pool.insert_encrypted(forged_entry, &utxo_set).is_err());
+    assert!(clean_pool
+        .insert_encrypted_at_height(forged_entry, &utxo_set, BlockHeight::new(200), 1_000)
+        .is_err());
     assert_eq!(clean_pool.encrypted_len(), 0);
+}
+
+#[test]
+fn test_aud9_m12_xmss_encrypted_mempool_ownership_proof() {
+    let mut rng = rand_core::OsRng;
+    let mut xmss_kp = rots_crypto_zk::xmss::XmssKeyPair::generate(4, &mut rng).unwrap();
+    let xmss_pk_bytes = xmss_kp.public_key().to_bytes();
+    let xmss_addr = hash512(&xmss_pk_bytes);
+
+    let mut utxo_set = UtxoSet::new();
+    let op = OutPoint::new(hash512(b"xmss_fund_tx_m12"), 0);
+    let utxo = UtxoEntry::new_regular(
+        TxOutput::new(Amount::from_tokens(100).unwrap(), xmss_addr),
+        BlockHeight::new(1),
+    );
+    utxo_set.insert(op, utxo);
+
+    let (key_set, _) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let ciphertext = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(
+        &key_set,
+        b"dummy_xmss_encrypted_tx_payload",
+        &mut rng,
+    )
+    .unwrap();
+    let payload = rots_mempool::EncryptedTxPayload::Classic(ciphertext);
+    let mut entry = rots_mempool::EncryptedMempoolEntry::new(
+        payload,
+        Amount::from_tokens(1).unwrap(),
+        vec![op],
+        200,
+    );
+    let blind_id = entry.blind_id;
+    let sig = xmss_kp.sign(&blind_id.as_bytes()[..32]).unwrap();
+    let proof = rots_mempool::OutpointOwnershipProof::new(op, xmss_pk_bytes.to_vec(), sig.to_bytes());
+    entry = entry.with_ownership_proofs(vec![proof]);
+
+    let mut pool = Mempool::new(MempoolConfig::default());
+    pool.insert_encrypted_at_height(entry, &utxo_set, BlockHeight::new(200), 1_000)
+        .expect("AUD9-M12: Billeteras Poseidon2-XMSS deben ser admitidas en la mempool cifrada");
+    assert_eq!(pool.encrypted_len(), 1);
+}
+
+#[test]
+fn test_aud12_m06_promote_preserves_encrypted_entry_on_mempool_full() {
+    let mut rng = rand_core::OsRng;
+    let kp = MlDsa87KeyPair::generate().unwrap();
+    let addr = hash512(kp.public_key().as_bytes());
+    let dest = hash512(b"aud12_m06_dest");
+
+    let mut utxo_set = UtxoSet::new();
+    let op_enc = OutPoint::new(hash512(b"aud12_m06_enc"), 0);
+    utxo_set.insert(
+        op_enc,
+        UtxoEntry::new_regular(TxOutput::new(Amount::from_tokens(100).unwrap(), addr), BlockHeight::new(1)),
+    );
+
+    let mut tx_enc = Transaction::new(
+        1,
+        vec![TxInput::new(op_enc, vec![], kp.public_key().as_bytes().to_vec())],
+        vec![TxOutput::new(Amount::from_tokens(99).unwrap(), dest)],
+        BlockHeight::new(0),
+    )
+    .unwrap();
+    let sh_enc = tx_enc.sighash(0).unwrap();
+    tx_enc.inputs[0].signature = kp.sign(sh_enc.as_bytes()).unwrap().as_bytes().to_vec();
+
+    let (key_set, priv_shares) = rots_crypto_threshold::dkg::ThresholdKeySet::generate(2, 3, &mut rng).unwrap();
+    let ct = rots_crypto_threshold::encryption::ThresholdEncryptor::encrypt(
+        &key_set,
+        &tx_enc.to_bytes_with_witness(),
+        &mut rng,
+    )
+    .unwrap();
+    let mut entry = rots_mempool::EncryptedMempoolEntry::new(
+        rots_mempool::EncryptedTxPayload::Classic(ct.clone()),
+        Amount::from_tokens(1).unwrap(),
+        vec![op_enc],
+        100,
+    );
+    let blind_id = entry.blind_id;
+    let sig = kp.sign(blind_id.as_bytes()).unwrap();
+    entry = entry.with_ownership_proofs(vec![rots_mempool::OutpointOwnershipProof::new(
+        op_enc,
+        kp.public_key().as_bytes().to_vec(),
+        sig.as_bytes().to_vec(),
+    )]);
+
+    // Verificar promoción pre-verificada limpia (sin doble verificación PQC/STARK) y sin fuga de memoria
+    let mut cfg = MempoolConfig::default();
+    cfg.min_fee_rate_per_byte = 0;
+    let mut pool = Mempool::new(cfg);
+
+    pool.insert_encrypted_at_height(entry, &utxo_set, BlockHeight::new(10), 100)
+        .unwrap();
+    let s1 = rots_crypto_threshold::DecryptionShare::generate(&priv_shares[0], &ct).unwrap();
+    let s2 = rots_crypto_threshold::DecryptionShare::generate(&priv_shares[1], &ct).unwrap();
+    pool.add_decryption_share(&blind_id, s1, &key_set).unwrap();
+    assert!(pool.add_decryption_share(&blind_id, s2, &key_set).unwrap());
+
+    let promoted_id = pool
+        .promote_encrypted_to_plain_for_shard(
+            &blind_id,
+            &utxo_set,
+            BlockHeight::new(10),
+            102,
+            &key_set,
+            None,
+            0,
+        )
+        .expect("AUD12-M06: La promoción pre-verificada debe completarse correctamente");
+    assert_eq!(promoted_id, tx_enc.tx_id());
+    assert_eq!(pool.encrypted_len(), 0);
+    assert!(pool.get_encrypted(&blind_id).is_none());
+    assert!(pool.contains(&promoted_id));
 }

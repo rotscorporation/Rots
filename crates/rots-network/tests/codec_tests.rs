@@ -166,6 +166,7 @@ fn test_compact_block_and_pex_roundtrip() {
         proposer: hash512(b"miner"),
         justify_qc: QuorumCertificate::genesis(),
         proposer_signature: Vec::new(),
+        outgoing_receipts_root: rots_crypto_hash::Hash512::ZERO,
     };
 
     let compact_msg = NetworkMessage::GossipCompactBlock {

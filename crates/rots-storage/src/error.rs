@@ -19,6 +19,8 @@ pub enum StorageError {
     ChecksumMismatch { expected: Box<Hash512>, actual: Box<Hash512> },
     /// Error de serialización o deserialización de datos binarios.
     SerializationError(String),
+    /// Datos corruptos o inconsistentes entre artefactos persistidos en disco.
+    CorruptedData(String),
 }
 
 impl fmt::Display for StorageError {
@@ -33,6 +35,7 @@ impl fmt::Display for StorageError {
                 write!(f, "Fallo de integridad en almacenamiento: esperado {expected}, encontrado {actual}")
             }
             Self::SerializationError(msg) => write!(f, "Fallo de codec en almacenamiento: {msg}"),
+            Self::CorruptedData(msg) => write!(f, "Datos corruptos o inconsistentes en almacenamiento: {msg}"),
         }
     }
 }

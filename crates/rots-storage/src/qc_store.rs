@@ -8,20 +8,36 @@ use crate::atomic_file::AtomicFile;
 use crate::codec::StorageCodec;
 use crate::error::StorageError;
 
-/// Gestor de persistencia de Certificados de Quórum BFT.
+/// Gestor de persistencia de Certificados de Quórum BFT (prefijado por `shard_id: u16`).
 pub struct QcStore {
     base_dir: PathBuf,
+    shard_id: u16,
 }
 
 impl QcStore {
     pub fn new<P: AsRef<Path>>(base_dir: P) -> Self {
+        Self::new_for_shard(base_dir, 0)
+    }
+
+    pub fn new_for_shard<P: AsRef<Path>>(base_dir: P, shard_id: u16) -> Self {
         Self {
             base_dir: base_dir.as_ref().to_path_buf(),
+            shard_id,
         }
     }
 
+    #[inline]
+    pub fn shard_id(&self) -> u16 {
+        self.shard_id
+    }
+
     fn qc_path(&self, view: ViewNumber) -> PathBuf {
-        self.base_dir.join("qcs").join(format!("{:012}.qc", view.as_u64()))
+        let root = if self.shard_id == 0 {
+            self.base_dir.clone()
+        } else {
+            self.base_dir.join(format!("shard_{:04}", self.shard_id))
+        };
+        root.join("qcs").join(format!("{:012}.qc", view.as_u64()))
     }
 
     /// Almacena un certificado QC atómicamente.

@@ -384,3 +384,105 @@ fn test_output_rejects_partial_zk_pqc_fields_and_coinbase_excess_sig() {
     bytes.extend_from_slice(&[0x55u8; 64]);
     assert!(Transaction::from_bytes_with_witness(&bytes).is_err());
 }
+
+#[test]
+fn test_aud9_a01_zero_prev_tx_id_pk_inheritance_respects_witness_mem_limit() {
+    // Construir bytes de una transacción con inputs[0].public_key = 8192 bytes
+    // y 1100 entradas secundarias con prev_tx_id = ZERO y pk_raw = 0 (~9 MiB heredados > 8 MiB límite).
+    let mut raw = Vec::new();
+    raw.extend_from_slice(&1u32.to_le_bytes()); // version
+    let num_inputs: u32 = 1100;
+    raw.extend_from_slice(&num_inputs.to_le_bytes());
+
+    // Entrada 0 con clave pública de 8192 bytes
+    raw.extend_from_slice(hash512(b"tx0").as_bytes()); // prev_tx_id (64B)
+    raw.extend_from_slice(&0u32.to_le_bytes()); // prev_index
+    raw.extend_from_slice(&0u32.to_le_bytes()); // sig_len = 0
+    raw.extend_from_slice(&8192u32.to_le_bytes()); // pk_len = 8192
+    raw.extend_from_slice(&vec![0xABu8; 8192]); // public_key
+    raw.extend_from_slice(&u32::MAX.to_le_bytes()); // sequence
+    raw.push(0u8); // has_nullifier = 0
+    raw.push(0u8); // has_anchor_root = 0
+    raw.push(0u8); // has_merkle = 0
+    raw.push(0u8); // has_stealth_opening = 0
+
+    // 1099 entradas secundarias con prev_tx_id = ZERO y pk_raw = 0
+    for _ in 1..num_inputs {
+        raw.extend_from_slice(&[0u8; 64]); // prev_tx_id = ZERO
+        raw.extend_from_slice(&0u32.to_le_bytes()); // prev_index
+        raw.extend_from_slice(&0u32.to_le_bytes()); // sig_len = 0
+        raw.extend_from_slice(&0u32.to_le_bytes()); // pk_raw = 0 (hereda inputs[0].public_key)
+        raw.extend_from_slice(&u32::MAX.to_le_bytes()); // sequence
+        raw.push(0u8); // has_nullifier
+        raw.push(0u8); // has_anchor_root
+        raw.push(0u8); // has_merkle
+        raw.push(0u8); // has_stealth_opening
+    }
+
+    // 1 salida válida
+    raw.extend_from_slice(&1u32.to_le_bytes());
+    raw.extend_from_slice(&1000u128.to_le_bytes());
+    raw.extend_from_slice(hash512(b"dest").as_bytes());
+    raw.push(0u8); // no commitment
+    raw.push(0u8); // no range proof
+    raw.push(0u8); // no pqc stealth
+    raw.extend_from_slice(&0u64.to_le_bytes()); // lock_time
+    raw.push(0u8); // no excess
+
+    let err = Transaction::from_bytes_with_witness(&raw)
+        .expect_err("AUD9-A01: Debe rechazarse la herencia masiva de clave pública que excede 8 MiB");
+    assert!(
+        format!("{err}").contains("anti-OOM"),
+        "Error esperado de límite anti-OOM, recibido: {err}"
+    );
+}
+
+#[test]
+fn test_aud9_b03_compact_tx_rejects_non_canonical_varint_and_flags() {
+    use rots_tx::{CompactBatchTx, CompactInputRef, CompactRecipient};
+
+    let valid = CompactBatchTx {
+        input_ref: CompactInputRef::new(10, 1, 0),
+        sender_account_id: 5,
+        leaf_index: 2,
+        msg_nonce: 0,
+        recipient: CompactRecipient::AccountId(7),
+        amount: 1000,
+        fee: 10,
+        has_change: false,
+        lock_time: 0,
+    };
+    let canonical = valid.to_bytes();
+    assert!(CompactBatchTx::from_bytes(&canonical).is_ok());
+
+    // 1. Varint u64 sobre-codificado: reemplazar msg_nonce (0x00) por [0x80, 0x00]
+    let mut bad_varint = canonical.clone();
+    // layout: 1B flags + CompactInputRef::SERIALIZED_LEN + 1B sender(5) + 1B leaf(2) + 1B nonce(0)
+    let nonce_idx = 1 + CompactInputRef::SERIALIZED_LEN + 2;
+    assert_eq!(bad_varint[nonce_idx], 0x00);
+    bad_varint[nonce_idx] = 0x80;
+    bad_varint.insert(nonce_idx + 1, 0x00);
+    assert!(
+        CompactBatchTx::from_bytes(&bad_varint).is_err(),
+        "AUD9-B03: Varint u64 sobre-codificado debe ser rechazado"
+    );
+
+    // 2. FLAG_HAS_LOCK_TIME (0x04) activo con lock_time == 0
+    let mut bad_lock = canonical.clone();
+    bad_lock[0] |= 0x04;
+    bad_lock.push(0x00);
+    assert!(
+        CompactBatchTx::from_bytes(&bad_lock).is_err(),
+        "AUD9-B03: FLAG_HAS_LOCK_TIME con valor 0 debe ser rechazado"
+    );
+
+    // 3. FLAG_HAS_SHARD_ID (0x08) activo con shard_id == 0
+    let mut bad_shard = Vec::new();
+    bad_shard.push(0x08); // FLAG_HAS_SHARD_ID
+    bad_shard.extend_from_slice(&CompactInputRef::new_in_shard(0, 10, 1, 0).to_bytes_v2());
+    bad_shard.extend_from_slice(&canonical[1 + CompactInputRef::SERIALIZED_LEN..]);
+    assert!(
+        CompactBatchTx::from_bytes(&bad_shard).is_err(),
+        "AUD9-B03: FLAG_HAS_SHARD_ID con shard_id=0 debe ser rechazado"
+    );
+}

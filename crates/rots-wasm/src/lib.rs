@@ -5,7 +5,7 @@ use rots_crypto_pqc::{Falcon1024KeyPair, HybridKeyPair, MlDsa87KeyPair};
 #[cfg(any(feature = "bindgen", test))]
 use rots_crypto_zk::{PedersenCommitment, PqcNullifier, RangeProof, Scalar};
 use rots_storage::StorageCodec;
-use rots_tx::{compute_sighash, OutPoint, Transaction, TxInput, TxOutput};
+use rots_tx::{OutPoint, Transaction, TxInput, TxOutput};
 use rots_types::{Amount, BlockHeight};
 use rots_wallet::{PqcScheme, UnlockedWallet};
 use serde::{Deserialize, Serialize};
@@ -26,23 +26,83 @@ fn rots_wasm_custom_getrandom(dest: &mut [u8]) -> Result<(), getrandom::Error> {
     if dest.is_empty() {
         return Ok(());
     }
-    let rc = unsafe { rots_env_getrandom(dest.as_mut_ptr(), dest.len()) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        let code = getrandom::Error::CUSTOM_START.saturating_add(rc);
-        Err(getrandom::Error::from(
-            core::num::NonZeroU32::new(code).unwrap_or(core::num::NonZeroU32::MIN),
-        ))
+    // B-07: Trocear en bloques <= 65_536 B (límite de crypto.getRandomValues) y rechazar entropía nula
+    for chunk in dest.chunks_mut(65_536) {
+        let rc = unsafe { rots_env_getrandom(chunk.as_mut_ptr(), chunk.len()) };
+        if rc != 0 {
+            let code = getrandom::Error::CUSTOM_START.saturating_add(rc);
+            return Err(getrandom::Error::from(
+                core::num::NonZeroU32::new(code).unwrap_or(core::num::NonZeroU32::MIN),
+            ));
+        }
     }
+    if dest.len() >= 32 && dest.iter().all(|&b| b == 0) {
+        return Err(getrandom::Error::from(
+            core::num::NonZeroU32::new(getrandom::Error::CUSTOM_START + 99)
+                .unwrap_or(core::num::NonZeroU32::MIN),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
 getrandom::register_custom_getrandom!(rots_wasm_custom_getrandom);
 
-/// Cabecera mágica (8 bytes) de las asignaciones C-ABI en memoria lineal WASM
-/// para detectar punteros inválidos o double-free antes de llamar a `dealloc`.
-const WASM_ALLOC_CANARY: u64 = 0x524F_5453_5741_534D; // "ROTSWASM"
+/// Canario aleatorio por instancia (8 bytes, nunca cero) para las asignaciones C-ABI en memoria lineal WASM
+/// impidiendo falsificación de punteros o double-free antes de llamar a `dealloc` (MED-11 / AUD17-M05).
+/// Retorna `None` si el CSPRNG falla o no logra producir un valor distinto de cero, sin fijar una constante pública.
+fn wasm_alloc_canary() -> Option<u64> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CANARY: AtomicU64 = AtomicU64::new(0);
+
+    let cached = CANARY.load(Ordering::Acquire);
+    if cached != 0 {
+        return Some(cached);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    let val = {
+        let mut buf = [0u8; 8];
+        let mut candidate = 0u64;
+        for _ in 0..8 {
+            if getrandom::getrandom(&mut buf).is_err() {
+                return None;
+            }
+            candidate = u64::from_le_bytes(buf);
+            if candidate != 0 {
+                break;
+            }
+        }
+        if candidate == 0 {
+            return None;
+        }
+        candidate
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let val = {
+        use std::hash::{BuildHasher, Hasher};
+        let mut candidate = 0u64;
+        for salt in 0u64..8 {
+            let state = std::collections::hash_map::RandomState::new();
+            let mut h = state.build_hasher();
+            h.write_u64(0x524F_5453_5741_534Du64.wrapping_add(salt));
+            candidate = h.finish();
+            if candidate != 0 {
+                break;
+            }
+        }
+        if candidate == 0 {
+            return None;
+        }
+        candidate
+    };
+
+    match CANARY.compare_exchange(0, val, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => Some(val),
+        Err(existing) if existing != 0 => Some(existing),
+        Err(_) => None,
+    }
+}
 const WASM_ALLOC_HEADER_SIZE: usize = 16; // [canary: u64][size: u64]
 const MAX_WASM_ALLOC_SIZE: usize = 32 * 1024 * 1024; // 32 MiB
 
@@ -52,6 +112,12 @@ pub struct WasmWalletInfo {
     pub address: String,
     pub public_key: String,
     pub secret_key: String,
+}
+
+impl Drop for WasmWalletInfo {
+    fn drop(&mut self) {
+        self.secret_key.zeroize();
+    }
 }
 
 #[derive(Deserialize)]
@@ -70,6 +136,14 @@ pub struct WasmSignTxParams {
     pub amount_allianz: String,
     pub fee_allianz: Option<String>,
     pub utxos: Vec<WasmUtxoInput>,
+    #[serde(default)]
+    pub shard_id: u16,
+}
+
+impl Drop for WasmSignTxParams {
+    fn drop(&mut self) {
+        self.secret_key.zeroize();
+    }
 }
 
 #[derive(Serialize)]
@@ -144,8 +218,10 @@ fn parse_hash512(s: &str) -> Result<Hash512, String> {
 }
 
 fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String> {
-    let sk_bytes = hex_decode(&params.secret_key)
-        .map_err(|e| format!("Clave privada hex inválida: {e}"))?;
+    let sk_bytes = zeroize::Zeroizing::new(
+        hex_decode(&params.secret_key)
+            .map_err(|e| format!("Clave privada hex inválida: {e}"))?,
+    );
     let pk_bytes = hex_decode(&params.public_key)
         .map_err(|e| format!("Clave pública hex inválida: {e}"))?;
 
@@ -156,7 +232,20 @@ fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String
 
     let address = hash512(&pk_bytes);
     // UnlockedWallet ejecuta zeroize automático de `sk_bytes` en Drop.
-    let wallet = UnlockedWallet::new(scheme, address, pk_bytes, sk_bytes);
+    let wallet = UnlockedWallet::new(scheme, address, pk_bytes, sk_bytes.to_vec());
+
+    // MED-08: Verificar criptográficamente que `public_key` corresponde exactamente a `secret_key`
+    // antes de dirigir el cambio (`change_amount`) hacia `wallet.address()`.
+    const SELF_CHECK_PROBE: &[u8] = b"ROTS-WASM-KEYPAIR-CONSISTENCY-CHECK-V1";
+    let probe_sig = wallet
+        .sign_message(SELF_CHECK_PROBE)
+        .map_err(|e| format!("Clave privada inconsistente con el esquema {}: {e}", scheme.name()))?;
+    if !wallet.verify_signature(SELF_CHECK_PROBE, &probe_sig) {
+        return Err(
+            "Inconsistencia criptográfica: public_key no corresponde a secret_key (operación abortada para proteger el cambio)"
+                .into(),
+        );
+    }
 
     let recipient_address = parse_hash512(&params.recipient)
         .map_err(|e| format!("Dirección de destino inválida: {e}"))?;
@@ -175,7 +264,7 @@ fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String
     }
 
     let fee_atomic: u128 = match params.fee_allianz {
-        Some(f) => f
+        Some(ref f) => f
             .trim()
             .parse()
             .map_err(|e| format!("Comisión Allianz inválida: {e}"))?,
@@ -184,6 +273,7 @@ fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String
     let fee = Amount::from_allianz(fee_atomic);
 
     let mut available_utxos = Vec::with_capacity(params.utxos.len());
+    let mut seen_outpoints = std::collections::HashSet::with_capacity(params.utxos.len());
     for u in &params.utxos {
         let tx_hash = parse_hash512(&u.tx_id)
             .map_err(|e| format!("TxID de UTXO inválido '{}': {e}", u.tx_id))?;
@@ -193,6 +283,10 @@ fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String
             .trim()
             .parse()
             .map_err(|e| format!("Monto de UTXO inválido: {e}"))?;
+        // AUD9-B12: Omitir UTXOs de monto cero y deduplicar OutPoints repetidos para evitar TXs inválidas.
+        if amt_val == 0 || !seen_outpoints.insert(outpoint) {
+            continue;
+        }
         available_utxos.push((outpoint, Amount::from_allianz(amt_val)));
     }
 
@@ -241,10 +335,18 @@ fn sign_tx_internal(params: WasmSignTxParams) -> Result<WasmSignTxResult, String
 
     let lock_time = BlockHeight::GENESIS;
     let version = 1u32;
+    let shard_id = params.shard_id;
 
     for i in 0..inputs.len() {
-        let sighash = compute_sighash(version, &inputs, &outputs, lock_time.as_u64(), i)
-            .map_err(|e| format!("Error calculando sighash para input {i}: {e}"))?;
+        let sighash = rots_tx::compute_sighash_for_shard(
+            version,
+            &inputs,
+            &outputs,
+            lock_time.as_u64(),
+            i,
+            shard_id,
+        )
+        .map_err(|e| format!("Error calculando sighash para input {i}: {e}"))?;
 
         let signature = wallet
             .sign_message(sighash.as_bytes())
@@ -287,7 +389,7 @@ fn generate_wallet_internal(scheme: PqcScheme) -> Result<WasmWalletInfo, String>
             (
                 "Hybrid",
                 kp.public_key().to_bytes(),
-                kp.secret_key().to_bytes(),
+                kp.secret_key().to_zeroizing_bytes().to_vec(),
             )
         }
         PqcScheme::MlDsa87 => {
@@ -298,6 +400,9 @@ fn generate_wallet_internal(scheme: PqcScheme) -> Result<WasmWalletInfo, String>
                 kp.public_key().as_bytes().to_vec(),
                 kp.secret_key().as_bytes().to_vec(),
             )
+        }
+        PqcScheme::Xmss => {
+            return Err("Poseidon2-XMSS stateful debe generarse desde rots-node / rots-wallet".into());
         }
     };
 
@@ -362,25 +467,31 @@ use std::alloc::{alloc, dealloc, Layout};
 /// Asigna memoria en el heap de WebAssembly con cabecera `[canary: 8B][size: 8B]` alineada a 8 bytes.
 #[no_mangle]
 pub extern "C" fn rots_wasm_alloc(size: usize) -> *mut u8 {
-    if size == 0 || size > MAX_WASM_ALLOC_SIZE {
-        return std::ptr::null_mut();
-    }
-    let Some(total_size) = size.checked_add(WASM_ALLOC_HEADER_SIZE) else {
-        return std::ptr::null_mut();
-    };
-    let layout = match Layout::from_size_align(total_size, 8) {
-        Ok(l) => l,
-        Err(_) => return std::ptr::null_mut(),
-    };
-    unsafe {
-        let ptr = alloc(layout);
-        if ptr.is_null() {
+    std::panic::catch_unwind(|| {
+        if size == 0 || size > MAX_WASM_ALLOC_SIZE {
             return std::ptr::null_mut();
         }
-        std::ptr::write(ptr as *mut u64, WASM_ALLOC_CANARY);
-        std::ptr::write(ptr.add(8) as *mut u64, size as u64);
-        ptr.add(WASM_ALLOC_HEADER_SIZE)
-    }
+        let Some(total_size) = size.checked_add(WASM_ALLOC_HEADER_SIZE) else {
+            return std::ptr::null_mut();
+        };
+        let Some(canary) = wasm_alloc_canary() else {
+            return std::ptr::null_mut();
+        };
+        let layout = match Layout::from_size_align(total_size, 8) {
+            Ok(l) => l,
+            Err(_) => return std::ptr::null_mut(),
+        };
+        unsafe {
+            let ptr = alloc(layout);
+            if ptr.is_null() {
+                return std::ptr::null_mut();
+            }
+            std::ptr::write(ptr as *mut u64, canary);
+            std::ptr::write(ptr.add(8) as *mut u64, size as u64);
+            ptr.add(WASM_ALLOC_HEADER_SIZE)
+        }
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Libera memoria de forma segura verificando el canario mágico contra punteros inválidos
@@ -391,35 +502,40 @@ pub extern "C" fn rots_wasm_alloc(size: usize) -> *mut u8 {
 /// `ptr` debe ser nulo o haber sido retornado previamente por `rots_wasm_alloc`.
 #[no_mangle]
 pub unsafe extern "C" fn rots_wasm_free(ptr: *mut u8, _size: usize) {
-    if ptr.is_null() {
-        return;
-    }
-    let addr = ptr as usize;
-    if addr < WASM_ALLOC_HEADER_SIZE || !addr.is_multiple_of(8) {
-        return;
-    }
-    let orig_ptr = ptr.sub(WASM_ALLOC_HEADER_SIZE);
-    let canary = std::ptr::read_volatile(orig_ptr as *const u64);
-    if canary != WASM_ALLOC_CANARY {
-        // Evitar corrupción de heap ante puntero inválido o double-free
-        return;
-    }
-    let size = std::ptr::read_volatile(orig_ptr.add(8) as *const u64) as usize;
-    if size == 0 || size > MAX_WASM_ALLOC_SIZE {
-        return;
-    }
-
-    // Invalidar canario y borrar payload sensible en memoria lineal antes de liberar
-    std::ptr::write_volatile(orig_ptr as *mut u64, 0u64);
-    std::ptr::write_volatile(orig_ptr.add(8) as *mut u64, 0u64);
-    let payload_slice = std::slice::from_raw_parts_mut(ptr, size);
-    payload_slice.zeroize();
-
-    if let Some(total_size) = size.checked_add(WASM_ALLOC_HEADER_SIZE) {
-        if let Ok(layout) = Layout::from_size_align(total_size, 8) {
-            dealloc(orig_ptr, layout);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ptr.is_null() {
+            return;
         }
-    }
+        let addr = ptr as usize;
+        if addr < WASM_ALLOC_HEADER_SIZE || !addr.is_multiple_of(8) {
+            return;
+        }
+        let orig_ptr = ptr.sub(WASM_ALLOC_HEADER_SIZE);
+        let Some(expected_canary) = wasm_alloc_canary() else {
+            return;
+        };
+        let canary = std::ptr::read_volatile(orig_ptr as *const u64);
+        if canary != expected_canary {
+            // Evitar corrupción de heap ante puntero inválido o double-free
+            return;
+        }
+        let size = std::ptr::read_volatile(orig_ptr.add(8) as *const u64) as usize;
+        if size == 0 || size > MAX_WASM_ALLOC_SIZE {
+            return;
+        }
+
+        // Invalidar canario y borrar payload sensible en memoria lineal antes de liberar
+        std::ptr::write_volatile(orig_ptr as *mut u64, 0u64);
+        std::ptr::write_volatile(orig_ptr.add(8) as *mut u64, 0u64);
+        let payload_slice = std::slice::from_raw_parts_mut(ptr, size);
+        payload_slice.zeroize();
+
+        if let Some(total_size) = size.checked_add(WASM_ALLOC_HEADER_SIZE) {
+            if let Ok(layout) = Layout::from_size_align(total_size, 8) {
+                dealloc(orig_ptr, layout);
+            }
+        }
+    }));
 }
 
 fn wrap_result_bytes(json_str: &str) -> *mut u8 {
@@ -441,28 +557,53 @@ fn wrap_result_bytes(json_str: &str) -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn rots_c_generate_wallet(scheme_id: u32) -> *mut u8 {
-    let scheme = match scheme_id {
-        0 => PqcScheme::MlDsa87,
-        1 => PqcScheme::Falcon1024,
-        2 => PqcScheme::Hybrid,
-        other => return c_error_json(&format!("Identificador de esquema PQC desconocido: {other}")),
-    };
+    std::panic::catch_unwind(|| {
+        let scheme = match scheme_id {
+            0 => PqcScheme::MlDsa87,
+            1 => PqcScheme::Falcon1024,
+            2 => PqcScheme::Hybrid,
+            other => return c_error_json(&format!("Identificador de esquema PQC desconocido: {other}")),
+        };
 
-    let mut info = match generate_wallet_internal(scheme) {
-        Ok(i) => i,
-        Err(e) => return c_error_json(&e),
-    };
+        let mut info = match generate_wallet_internal(scheme) {
+            Ok(i) => i,
+            Err(e) => return c_error_json(&e),
+        };
 
-    let res = match serde_json::to_string(&info) {
-        Ok(mut json) => {
-            let ptr = wrap_result_bytes(&json);
-            json.zeroize();
-            ptr
+        let res = match serde_json::to_string(&info) {
+            Ok(mut json) => {
+                let ptr = wrap_result_bytes(&json);
+                json.zeroize();
+                ptr
+            }
+            Err(e) => c_error_json(&e.to_string()),
+        };
+        info.secret_key.zeroize();
+        res
+    })
+    .unwrap_or_else(|_| c_error_json("Error interno inesperado en rots_c_generate_wallet"))
+}
+
+/// Deriva la dirección Hash512 canónica a partir de los bytes crudos de la clave pública en el ABI de C.
+///
+/// # Safety
+///
+/// `pk_ptr` debe apuntar a una secuencia válida de `pk_len` bytes legibles durante esta llamada.
+#[no_mangle]
+pub unsafe extern "C" fn rots_c_get_address(pk_ptr: *const u8, pk_len: usize) -> *mut u8 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if pk_ptr.is_null() || pk_len == 0 || pk_len > MAX_WASM_ALLOC_SIZE {
+            return c_error_json("Buffer de clave pública nulo, vacío o excede tamaño máximo permitido");
         }
-        Err(e) => c_error_json(&e.to_string()),
-    };
-    info.secret_key.zeroize();
-    res
+        let pk_bytes = std::slice::from_raw_parts(pk_ptr, pk_len);
+        let address = hash512(pk_bytes).to_string();
+        let payload = serde_json::json!({ "address": address });
+        match serde_json::to_string(&payload) {
+            Ok(json_res) => wrap_result_bytes(&json_res),
+            Err(e) => c_error_json(&e.to_string()),
+        }
+    }))
+    .unwrap_or_else(|_| c_error_json("Error interno inesperado en rots_c_get_address"))
 }
 
 /// Construye y firma una transacción UTXO desde un buffer JSON en el ABI de C.
@@ -472,29 +613,32 @@ pub extern "C" fn rots_c_generate_wallet(scheme_id: u32) -> *mut u8 {
 /// `ptr` debe apuntar a una secuencia válida de `len` bytes legibles durante esta llamada.
 #[no_mangle]
 pub unsafe extern "C" fn rots_c_sign_tx(ptr: *const u8, len: usize) -> *mut u8 {
-    if ptr.is_null() || len == 0 {
-        return c_error_json("Buffer nulo o vacío");
-    }
-    let slice = std::slice::from_raw_parts(ptr, len);
-    let s = match std::str::from_utf8(slice) {
-        Ok(v) => v,
-        Err(e) => return c_error_json(&format!("UTF-8 inválido: {e}")),
-    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if ptr.is_null() || len == 0 || len > MAX_WASM_ALLOC_SIZE {
+            return c_error_json("Buffer nulo, vacío o excede tamaño máximo permitido");
+        }
+        let slice = std::slice::from_raw_parts(ptr, len);
+        let s = match std::str::from_utf8(slice) {
+            Ok(v) => v,
+            Err(e) => return c_error_json(&format!("UTF-8 inválido: {e}")),
+        };
 
-    let params: WasmSignTxParams = match serde_json::from_str(s) {
-        Ok(p) => p,
-        Err(e) => return c_error_json(&format!("JSON inválido: {e}")),
-    };
+        let params: WasmSignTxParams = match serde_json::from_str(s) {
+            Ok(p) => p,
+            Err(e) => return c_error_json(&format!("JSON inválido: {e}")),
+        };
 
-    let result = match sign_tx_internal(params) {
-        Ok(r) => r,
-        Err(e) => return c_error_json(&e),
-    };
+        let result = match sign_tx_internal(params) {
+            Ok(r) => r,
+            Err(e) => return c_error_json(&e),
+        };
 
-    match serde_json::to_string(&result) {
-        Ok(json_res) => wrap_result_bytes(&json_res),
-        Err(e) => c_error_json(&e.to_string()),
-    }
+        match serde_json::to_string(&result) {
+            Ok(json_res) => wrap_result_bytes(&json_res),
+            Err(e) => c_error_json(&e.to_string()),
+        }
+    }))
+    .unwrap_or_else(|_| c_error_json("Error interno inesperado en rots_c_sign_tx"))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -503,6 +647,13 @@ pub struct WasmStealthWalletInfo {
     pub kem_secret_key: String,
     pub spend_public_key: String,
     pub spend_secret_key: String,
+}
+
+impl Drop for WasmStealthWalletInfo {
+    fn drop(&mut self) {
+        self.kem_secret_key.zeroize();
+        self.spend_secret_key.zeroize();
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -536,6 +687,15 @@ pub struct WasmScanStealthOutputParams {
     pub output_index: u32,
 }
 
+impl Drop for WasmScanStealthOutputParams {
+    fn drop(&mut self) {
+        self.kem_secret_key.zeroize();
+        if let Some(ref mut sk) = self.spend_secret_key {
+            sk.zeroize();
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct WasmScanStealthOutputResult {
     pub matched: bool,
@@ -544,6 +704,17 @@ pub struct WasmScanStealthOutputResult {
     pub key_tag_hex: Option<String>,
     pub one_time_key_hex: Option<String>,
     pub nullifier_hex: Option<String>,
+}
+
+impl Drop for WasmScanStealthOutputResult {
+    fn drop(&mut self) {
+        if let Some(ref mut r) = self.rho_hex {
+            r.zeroize();
+        }
+        if let Some(ref mut k) = self.key_tag_hex {
+            k.zeroize();
+        }
+    }
 }
 
 #[cfg(any(feature = "bindgen", test))]
@@ -589,7 +760,7 @@ fn create_stealth_output_internal(
     cipher_key.zeroize();
 
     // Vinculación dual completa para consenso: compromiso Poseidon2-Goldilocks + RangeProof STARK 128-bit
-    let r_scalar = Scalar::from_bytes_mod_order(rho);
+    let r_scalar = Scalar::from_bytes_mod_order(*rho);
     let pedersen_comm = PedersenCommitment::commit(amount_atomic, &r_scalar);
     let mut rng = rand_core::OsRng;
     let range_proof_res = RangeProof::prove_u128(amount_atomic, &r_scalar, &mut rng);
@@ -610,8 +781,10 @@ fn create_stealth_output_internal(
 fn scan_stealth_output_internal(
     p: WasmScanStealthOutputParams,
 ) -> Result<WasmScanStealthOutputResult, String> {
-    let mut kem_sk = hex_decode(&p.kem_secret_key)
-        .map_err(|e| format!("Clave KEM privada hex inválida: {e}"))?;
+    let kem_sk = zeroize::Zeroizing::new(
+        hex_decode(&p.kem_secret_key)
+            .map_err(|e| format!("Clave KEM privada hex inválida: {e}"))?,
+    );
     let spend_pk = hex_decode(&p.spend_public_key)
         .map_err(|e| format!("Clave Spend pública hex inválida: {e}"))?;
     let kem_ct = hex_decode(&p.kem_ciphertext_hex)
@@ -640,7 +813,7 @@ fn scan_stealth_output_internal(
     };
 
     let decaps_res = rots_crypto_pqc::kem::decaps_stealth(&kem_sk, &kem_ct);
-    kem_sk.zeroize();
+    drop(kem_sk);
     let mut shared_secret = match decaps_res {
         Ok(s) => s,
         Err(_) => return Ok(no_match()),
@@ -652,7 +825,7 @@ fn scan_stealth_output_internal(
         rots_crypto_pqc::kem::decrypt_stealth_payload(&cipher_key, &payload, p.output_index);
     cipher_key.zeroize();
 
-    let (amount_atomic, mut rho) = match dec_res {
+    let (amount_atomic, rho) = match dec_res {
         Ok(v) => v,
         Err(_) => {
             shared_secret.zeroize();
@@ -660,8 +833,9 @@ fn scan_stealth_output_internal(
         }
     };
 
-    let mut key_tag =
-        rots_crypto_pqc::kem::derive_stealth_key_tag(&shared_secret, p.output_index);
+    let key_tag = zeroize::Zeroizing::new(
+        rots_crypto_pqc::kem::derive_stealth_key_tag(&shared_secret, p.output_index),
+    );
     shared_secret.zeroize();
 
     let one_time_key = rots_crypto_pqc::kem::derive_stealth_one_time_key_from_tag(
@@ -671,16 +845,12 @@ fn scan_stealth_output_internal(
     );
 
     if one_time_key != expected_otk {
-        rho.zeroize();
-        key_tag.zeroize();
         return Ok(no_match());
     }
 
     let reconstructed_comm =
         rots_crypto_pqc::kem::compute_pqc_commitment(amount_atomic, &one_time_key, &rho);
     if reconstructed_comm != expected_comm {
-        rho.zeroize();
-        key_tag.zeroize();
         return Ok(no_match());
     }
 
@@ -690,10 +860,8 @@ fn scan_stealth_output_internal(
         let ped_arr: [u8; 64] = ped_bytes
             .try_into()
             .map_err(|_| "Longitud de compromiso Pedersen inválida (se esperan 64 bytes)".to_string())?;
-        let expected_ped = PedersenCommitment::commit(amount_atomic, &Scalar::from_bytes_mod_order(rho));
+        let expected_ped = PedersenCommitment::commit(amount_atomic, &Scalar::from_bytes_mod_order(*rho));
         if expected_ped.to_bytes() != ped_arr {
-            rho.zeroize();
-            key_tag.zeroize();
             return Ok(no_match());
         }
     }
@@ -711,13 +879,11 @@ fn scan_stealth_output_internal(
     let res = WasmScanStealthOutputResult {
         matched: true,
         amount_allianz: Some(amount_atomic.to_string()),
-        rho_hex: Some(hex_encode(&rho)),
-        key_tag_hex: Some(hex_encode(&key_tag)),
+        rho_hex: Some(hex_encode(&*rho)),
+        key_tag_hex: Some(hex_encode(&*key_tag)),
         one_time_key_hex: Some(hex_encode(one_time_key.as_bytes())),
         nullifier_hex,
     };
-    rho.zeroize();
-    key_tag.zeroize();
     Ok(res)
 }
 
@@ -792,11 +958,15 @@ fn restore_wallet_from_mnemonic_internal(
         .map_err(|e| e.to_string())?;
     let scheme = parse_pqc_scheme(scheme_str)?;
 
-    // Derivación directa sin ejecutar Argon2id innecesario en el navegador
-    let mut seed = mnemonic.to_seed("");
+    // AUD5-M06: Derivación endurecida obligatoria con Argon2id (64 MiB, 3 iteraciones) en paridad 100 % con `rots-wallet`.
+    let seed = zeroize::Zeroizing::new(
+        mnemonic
+            .to_seed_hardened("")
+            .map_err(|e| format!("Error derivando semilla endurecida Argon2id: {e}"))?,
+    );
     let derived = match scheme {
         PqcScheme::MlDsa87 => {
-            let kp = MlDsa87KeyPair::generate_from_seed(&seed)
+            let kp = MlDsa87KeyPair::generate_from_seed(&*seed)
                 .map_err(|e| format!("Error restaurando ML-DSA-87: {e}"))?;
             (
                 kp.public_key().as_bytes().to_vec(),
@@ -804,7 +974,7 @@ fn restore_wallet_from_mnemonic_internal(
             )
         }
         PqcScheme::Falcon1024 => {
-            let kp = Falcon1024KeyPair::generate_from_seed(&seed)
+            let kp = Falcon1024KeyPair::generate_from_seed(&*seed)
                 .map_err(|e| format!("Error restaurando Falcon-1024: {e}"))?;
             (
                 kp.public_key().as_bytes().to_vec(),
@@ -812,12 +982,15 @@ fn restore_wallet_from_mnemonic_internal(
             )
         }
         PqcScheme::Hybrid => {
-            let kp = HybridKeyPair::generate_from_seed(&seed)
+            let kp = HybridKeyPair::generate_from_seed(&*seed)
                 .map_err(|e| format!("Error restaurando par Híbrido: {e}"))?;
-            (kp.public_key().to_bytes(), kp.secret_key().to_bytes())
+            (kp.public_key().to_bytes(), kp.secret_key().to_zeroizing_bytes().to_vec())
+        }
+        PqcScheme::Xmss => {
+            return Err("Poseidon2-XMSS stateful debe restaurarse desde rots-node / rots-wallet".into());
         }
     };
-    seed.zeroize();
+    drop(seed);
 
     let (pk_bytes, mut sk_bytes) = derived;
     let address = hash512(&pk_bytes);
@@ -880,6 +1053,15 @@ mod tests {
         }
         // Solicitud por encima del máximo debe retornar null
         assert!(rots_wasm_alloc(MAX_WASM_ALLOC_SIZE + 1).is_null());
+    }
+
+    #[test]
+    fn test_aud17_m05_wasm_alloc_canary_is_nonzero_and_stable() {
+        let c1 = wasm_alloc_canary().expect("el canario debe inicializarse con entropía válida");
+        let c2 = wasm_alloc_canary().expect("el canario memorizado debe seguir disponible");
+        assert_ne!(c1, 0);
+        assert_eq!(c1, c2);
+        assert_ne!(c1, 0x524F_5453_5741_534D);
     }
 
     #[test]
@@ -949,7 +1131,7 @@ mod tests {
 
         // Bob escanea exitosamente y obtiene monto, rho, key_tag y nullifier
         let bob_scan = scan_stealth_output_internal(WasmScanStealthOutputParams {
-            kem_secret_key: hex_encode(&bob.kem_keypair().secret_key_bytes()),
+            kem_secret_key: hex_encode(&*bob.kem_keypair().secret_key_bytes()),
             spend_public_key: hex_encode(bob.spend_keypair().public_key().as_bytes()),
             spend_secret_key: Some(hex_encode(bob.spend_keypair().secret_key().as_bytes())),
             kem_ciphertext_hex: created.kem_ciphertext_hex.clone(),
@@ -966,7 +1148,7 @@ mod tests {
 
         // Alice no debe poder descifrar ni hacer match
         let alice_scan = scan_stealth_output_internal(WasmScanStealthOutputParams {
-            kem_secret_key: hex_encode(&alice.kem_keypair().secret_key_bytes()),
+            kem_secret_key: hex_encode(&*alice.kem_keypair().secret_key_bytes()),
             spend_public_key: hex_encode(alice.spend_keypair().public_key().as_bytes()),
             spend_secret_key: None,
             kem_ciphertext_hex: created.kem_ciphertext_hex,
@@ -978,5 +1160,72 @@ mod tests {
         })
         .unwrap();
         assert!(!alice_scan.matched);
+    }
+
+    #[test]
+    fn test_aud9_b12_sign_tx_deduplicates_outpoints_and_skips_zero_utxos() {
+        let kp = Falcon1024KeyPair::generate().unwrap();
+        let tx_hex = hash512(b"utxo_tx_b12").to_hex();
+        let dest_hex = hash512(b"dest_b12").to_hex();
+        // Mismo OutPoint duplicado (cada uno de 5 ROTS) + UTXO de monto 0:
+        // Si no se deduplicara, sumaría 10 ROTS y aprobaría un envío de 8 ROTS; deduplicado solo tiene 5 ROTS -> Err.
+        let params = WasmSignTxParams {
+            secret_key: hex_encode(kp.secret_key().as_bytes()),
+            public_key: hex_encode(kp.public_key().as_bytes()),
+            scheme: Some("falcon".to_string()),
+            recipient: dest_hex,
+            amount_allianz: "8000000000000000000".to_string(),
+            fee_allianz: Some("1000000000000000".to_string()),
+            shard_id: 0,
+            utxos: vec![
+                WasmUtxoInput {
+                    tx_id: tx_hex.clone(),
+                    index: 0,
+                    amount_allianz: "5000000000000000000".to_string(),
+                },
+                WasmUtxoInput {
+                    tx_id: tx_hex.clone(),
+                    index: 0,
+                    amount_allianz: "5000000000000000000".to_string(),
+                },
+                WasmUtxoInput {
+                    tx_id: hash512(b"zero_utxo_b12").to_hex(),
+                    index: 1,
+                    amount_allianz: "0".to_string(),
+                },
+            ],
+        };
+        match sign_tx_internal(params) {
+            Err(err) => assert!(err.contains("Saldo insuficiente"), "Error inesperado: {err}"),
+            Ok(_) => panic!("AUD9-B12: OutPoints duplicados no deben sumarse dos veces"),
+        }
+    }
+
+    #[test]
+    fn test_aud10_a07_c_get_address_matches_generated_wallet() {
+        let info = generate_wallet_internal(PqcScheme::MlDsa87).expect("wallet ML-DSA-87");
+        let pk_bytes = hex_decode(&info.public_key).expect("pk hex válido");
+
+        let read_and_free = |ptr: *mut u8| -> serde_json::Value {
+            assert!(!ptr.is_null());
+            unsafe {
+                let mut len_bytes = [0u8; 4];
+                std::ptr::copy_nonoverlapping(ptr, len_bytes.as_mut_ptr(), 4);
+                let len = u32::from_le_bytes(len_bytes) as usize;
+                let mut buf = vec![0u8; len];
+                std::ptr::copy_nonoverlapping(ptr.add(4), buf.as_mut_ptr(), len);
+                rots_wasm_free(ptr, len + 4);
+                serde_json::from_slice(&buf).expect("JSON válido")
+            }
+        };
+
+        let ok_json = unsafe { read_and_free(rots_c_get_address(pk_bytes.as_ptr(), pk_bytes.len())) };
+        assert_eq!(ok_json["address"].as_str(), Some(info.address.as_str()));
+
+        let err_null = unsafe { read_and_free(rots_c_get_address(std::ptr::null(), 32)) };
+        assert!(err_null.get("error").is_some());
+
+        let err_empty = unsafe { read_and_free(rots_c_get_address(pk_bytes.as_ptr(), 0)) };
+        assert!(err_empty.get("error").is_some());
     }
 }

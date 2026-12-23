@@ -37,11 +37,30 @@ impl InclusionListValidator {
         utxo_set: &UtxoSet,
         current_height: BlockHeight,
     ) -> Result<(), MempoolError> {
+        Self::validate_block_against_crlist_with_utxo_for_shard(
+            block_transactions,
+            crlist,
+            max_block_weight_bytes,
+            utxo_set,
+            current_height,
+            rots_utxo::ShardId::BEACON,
+        )
+    }
+
+    /// Valida el cumplimiento de la crList para cualquier `shard_id` (A-06).
+    pub fn validate_block_against_crlist_with_utxo_for_shard(
+        block_transactions: &[Transaction],
+        crlist: &InclusionList,
+        max_block_weight_bytes: usize,
+        utxo_set: &UtxoSet,
+        current_height: BlockHeight,
+        shard_id: rots_utxo::ShardId,
+    ) -> Result<(), MempoolError> {
         Self::validate_block_internal(
             block_transactions,
             crlist,
             max_block_weight_bytes,
-            Some((utxo_set, current_height)),
+            Some((utxo_set, current_height, shard_id)),
         )
     }
 
@@ -49,7 +68,7 @@ impl InclusionListValidator {
         block_transactions: &[Transaction],
         crlist: &InclusionList,
         max_block_weight_bytes: usize,
-        utxo_ctx: Option<(&UtxoSet, BlockHeight)>,
+        utxo_ctx: Option<(&UtxoSet, BlockHeight, rots_utxo::ShardId)>,
     ) -> Result<(), MempoolError> {
         if crlist.is_empty() {
             return Ok(());
@@ -126,9 +145,12 @@ impl InclusionListValidator {
                 continue;
             }
 
-            // Excepción 3: Si disponemos de UtxoSet, verificar que la tx obligatoria siga siendo válida
-            if let Some((utxo_set, height)) = utxo_ctx {
-                if utxo_set.validate_transaction(required_tx, height).is_err() {
+            // Excepción 3: Si disponemos de UtxoSet, verificar que la tx obligatoria siga siendo válida en `shard_id`
+            if let Some((utxo_set, height, shard_id)) = utxo_ctx {
+                if utxo_set
+                    .validate_transaction_for_shard(required_tx, height, false, shard_id)
+                    .is_err()
+                {
                     continue;
                 }
             }

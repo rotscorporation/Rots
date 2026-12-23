@@ -10,8 +10,8 @@ use crate::traits::PqcSecretKey;
 
 /// Clave privada de 2.305 bytes para generación de firmas Falcon-1024.
 pub struct Falcon1024SecretKey {
-    bytes: Vec<u8>,
-    inner: FnDsaKeyPair,
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    inner: Option<FnDsaKeyPair>,
 }
 
 impl Falcon1024SecretKey {
@@ -20,6 +20,7 @@ impl Falcon1024SecretKey {
 
     /// Construye una clave privada desde un vector de bytes.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, PqcError> {
+        let bytes = zeroize::Zeroizing::new(bytes);
         if bytes.len() != Self::BYTE_SIZE {
             return Err(PqcError::InvalidSecretKeyLength {
                 expected: Self::BYTE_SIZE,
@@ -31,7 +32,10 @@ impl Falcon1024SecretKey {
                 "No se pudo inicializar la estructura FnDsaKeyPair desde la clave privada".into(),
             )
         })?;
-        Ok(Self { bytes, inner })
+        Ok(Self {
+            bytes,
+            inner: Some(inner),
+        })
     }
 
     /// Intenta construir la clave privada desde un slice de bytes.
@@ -56,8 +60,11 @@ impl Falcon1024SecretKey {
         message: &[u8],
         context: &[u8],
     ) -> Result<Falcon1024Signature, PqcError> {
-        let sig = self
+        let inner = self
             .inner
+            .as_ref()
+            .ok_or_else(|| PqcError::SigningError("Clave privada Falcon-1024 ya fue zeroizada".into()))?;
+        let sig = inner
             .sign(message, &DomainSeparation::Context(context))
             .map_err(|_| PqcError::SigningError("Fallo en el algoritmo de firma Falcon".into()))?;
 
@@ -78,8 +85,10 @@ impl PqcSecretKey for Falcon1024SecretKey {
 
 impl Clone for Falcon1024SecretKey {
     fn clone(&self) -> Self {
-        let inner = FnDsaKeyPair::from_private_key(&self.bytes)
-            .expect("bytes de Falcon1024SecretKey válidos");
+        let inner = self
+            .inner
+            .as_ref()
+            .and_then(|_| FnDsaKeyPair::from_private_key(&self.bytes).ok());
         Self {
             bytes: self.bytes.clone(),
             inner,
@@ -90,12 +99,13 @@ impl Clone for Falcon1024SecretKey {
 impl zeroize::Zeroize for Falcon1024SecretKey {
     fn zeroize(&mut self) {
         self.bytes.zeroize();
+        self.inner = None;
     }
 }
 
 impl Drop for Falcon1024SecretKey {
     fn drop(&mut self) {
-        self.bytes.zeroize();
+        self.zeroize();
     }
 }
 

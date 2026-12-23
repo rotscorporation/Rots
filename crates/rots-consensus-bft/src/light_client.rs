@@ -19,6 +19,7 @@ pub struct LightClient {
     trusted_block_hash: Hash512,
     validator_set: ValidatorSet,
     previous_validator_set: Option<ValidatorSet>,
+    last_transition_height: Option<BlockHeight>,
 }
 
 impl LightClient {
@@ -33,6 +34,7 @@ impl LightClient {
             trusted_block_hash,
             validator_set,
             previous_validator_set: None,
+            last_transition_height: None,
         }
     }
 
@@ -51,34 +53,50 @@ impl LightClient {
         &self.validator_set
     }
 
-    /// Actualiza el conjunto de validadores tras una transición de época, preservando el anterior
-    /// únicamente hasta que se verifique el primer bloque con el nuevo comité.
-    pub fn update_validator_set(&mut self, new_set: ValidatorSet) {
+    /// Actualiza internamente el conjunto de validadores tras verificar criptográficamente `transition_qc`.
+    /// Privada para impedir rotación no autenticada de comité (ALTA-05).
+    fn update_validator_set(&mut self, new_set: ValidatorSet) {
         let prev = std::mem::replace(&mut self.validator_set, new_set);
         self.previous_validator_set = Some(prev);
     }
 
     /// Actualiza el conjunto de validadores verificando criptográficamente un QC del comité actual
-    /// que respalda el compromiso del nuevo `ValidatorSet`.
+    /// vinculado estrictamente a `(prev_root, new_root, transition_qc.height)` (cierra R2-A04).
     pub fn update_validator_set_verified(
         &mut self,
         new_set: ValidatorSet,
         transition_qc: &QuorumCertificate,
     ) -> Result<(), BftError> {
-        let expected_hash =
-            hash512_with_domain(DOMAIN_VALIDATOR_SET_TRANSITION, new_set.merkle_root().as_bytes());
+        if transition_qc.height < self.trusted_height {
+            return Err(BftError::InvalidProposal(
+                "El QC de transición tiene altura inferior a trusted_height (replay rechazado)".into(),
+            ));
+        }
+        if let Some(last_h) = self.last_transition_height {
+            if transition_qc.height <= last_h {
+                return Err(BftError::InvalidProposal(
+                    "Replay de QC de transición a la misma o menor altura rechazado".into(),
+                ));
+            }
+        }
+        let mut msg = Vec::with_capacity(136);
+        msg.extend_from_slice(self.validator_set.merkle_root().as_bytes());
+        msg.extend_from_slice(new_set.merkle_root().as_bytes());
+        msg.extend_from_slice(&transition_qc.height.as_u64().to_le_bytes());
+        let expected_hash = hash512_with_domain(DOMAIN_VALIDATOR_SET_TRANSITION, &msg);
         if transition_qc.block_hash != expected_hash {
             return Err(BftError::InvalidProposal(
-                "El QC de transición no compromete al nuevo ValidatorSet".into(),
+                "El QC de transición no compromete a (prev_set, new_set, height)".into(),
             ));
         }
         transition_qc.verify(&self.validator_set)?;
+        self.last_transition_height = Some(transition_qc.height);
         self.update_validator_set(new_set);
         Ok(())
     }
 
     /// Verifica finalidad estricta **2-Chain HotStuff** (`committed_header` justificado por `child_header`
-    /// en vista consecutiva y respaldado por `child_qc`) y avanza el estado confiable.
+    /// en vista consecutiva y respaldado por `child_qc`) y avanza el estado confiable atómicamente (A-08).
     pub fn verify_and_advance_2chain(
         &mut self,
         committed_header: &BlockHeader,
@@ -91,7 +109,7 @@ impl LightClient {
         if child_header.parent_hash != committed_hash
             || child_header.justify_qc.block_hash != committed_hash
             || child_header.view != committed_header.view.next()
-            || child_header.height.as_u64() != committed_header.height.as_u64().saturating_add(1)
+            || committed_header.height.as_u64().checked_add(1) != Some(child_header.height.as_u64())
         {
             return Err(BftError::InvalidProposal(
                 "Regla de finalidad 2-Chain HotStuff violada entre committed_header y child_header"
@@ -107,68 +125,55 @@ impl LightClient {
             ));
         }
 
-        self.verify_qc_with_expiry(&child_header.justify_qc)?;
-        self.verify_qc_with_expiry(child_qc)?;
-        self.verify_and_advance_header(committed_header, &child_header.justify_qc)
-    }
+        // 1. Verificar ambos QCs sin mutar `previous_validator_set` todavía (evita bloqueo en frontera de época)
+        let justify_with_new = child_header.justify_qc.verify(&self.validator_set).is_ok();
+        if !justify_with_new {
+            let prev = self.previous_validator_set.as_ref().ok_or_else(|| {
+                BftError::InvalidProposal("justify_qc inválido bajo comité activo".into())
+            })?;
+            child_header.justify_qc.verify(prev)?;
+        }
+        let child_with_new = child_qc.verify(&self.validator_set).is_ok();
+        if !child_with_new {
+            // R2-M04: Prohibir transición inversa de comité (justify_qc nuevo -> child_qc antiguo)
+            if justify_with_new {
+                return Err(BftError::InvalidProposal(
+                    "Transición inversa de comité prohibida: justify_qc pertenece al comité nuevo pero child_qc no".into(),
+                ));
+            }
+            let prev = self.previous_validator_set.as_ref().ok_or_else(|| {
+                BftError::InvalidProposal("child_qc inválido bajo comité activo".into())
+            })?;
+            child_qc.verify(prev)?;
+        }
 
-    /// Verifica un QC contra el comité activo (o el anterior durante la frontera de época)
-    /// y **expira `previous_validator_set`** en cuanto el nuevo comité firma un QC (anti Long-Range).
-    fn verify_qc_with_expiry(&mut self, qc: &QuorumCertificate) -> Result<(), BftError> {
-        if qc.verify(&self.validator_set).is_ok() {
+        // 2. Verificar continuidad con `trusted_height` y `trusted_block_hash`
+        let next_expected_height = self
+            .trusted_height
+            .as_u64()
+            .checked_add(1)
+            .ok_or_else(|| BftError::InvalidProposal("Overflow de altura en LightClient".into()))?;
+        if committed_header.height.as_u64() != next_expected_height
+            || committed_header.parent_hash != self.trusted_block_hash
+        {
+            return Err(BftError::InvalidProposal(
+                "Continuidad de cadena violada en verify_and_advance_2chain".into(),
+            ));
+        }
+        if child_header.justify_qc.height != committed_header.height
+            || child_header.justify_qc.view != committed_header.view
+        {
+            return Err(BftError::InvalidProposal(
+                "justify_qc inconsistente con committed_header".into(),
+            ));
+        }
+
+        // 3. Mutar estado atómicamente al finalizar toda verificación
+        if justify_with_new || child_with_new {
             self.previous_validator_set = None;
-            return Ok(());
         }
-        if let Some(ref prev) = self.previous_validator_set {
-            qc.verify(prev)?;
-            return Ok(());
-        }
-        qc.verify(&self.validator_set)?;
-        Ok(())
-    }
-
-    /// Verifica una cabecera consecutiva y su QuorumCertificate, y avanza la raíz de confianza.
-    pub fn verify_and_advance_header(
-        &mut self,
-        header: &BlockHeader,
-        commit_qc: &QuorumCertificate,
-    ) -> Result<(), BftError> {
-        let header_hash = header.block_hash();
-
-        if commit_qc.block_hash != header_hash {
-            return Err(BftError::InvalidProposal(
-                "El hash del QC de commit no coincide con la cabecera".into(),
-            ));
-        }
-        if commit_qc.height != header.height {
-            return Err(BftError::InvalidProposal(
-                "La altura del QC de commit no coincide con la cabecera".into(),
-            ));
-        }
-        if commit_qc.view != header.view {
-            return Err(BftError::InvalidProposal(
-                "La vista del QC de commit no coincide con la cabecera".into(),
-            ));
-        }
-
-        // Exigir continuidad estricta de cadena (impide saltos arbitrarios sin prueba de ancestros)
-        if header.height.as_u64() != self.trusted_height.as_u64().saturating_add(1) {
-            return Err(BftError::InvalidProposal(format!(
-                "Altura de cabecera ({}) debe ser consecutiva a la altura confiable ({})",
-                header.height.as_u64(),
-                self.trusted_height.as_u64()
-            )));
-        }
-        if header.parent_hash != self.trusted_block_hash {
-            return Err(BftError::InvalidProposal(
-                "parent_hash no enlaza con el bloque confiable anterior".into(),
-            ));
-        }
-
-        self.verify_qc_with_expiry(commit_qc)?;
-
-        self.trusted_height = header.height;
-        self.trusted_block_hash = header_hash;
+        self.trusted_height = committed_header.height;
+        self.trusted_block_hash = committed_hash;
         Ok(())
     }
 

@@ -23,9 +23,9 @@ clear_on_drop = { version = "0.2", features = ["no_cc"] }
 rots-types = { path = "../rots-types" }
 rots-crypto-hash = { path = "../rots-crypto-hash" }
 rots-crypto-pqc = { path = "../rots-crypto-pqc" }
-rots-crypto-zk = { path = "../rots-crypto-zk" }
+rots-crypto-zk = { path = "../rots-crypto-zk", default-features = false }
 rots-tx = { path = "../rots-tx" }
-rots-storage = { path = "../rots-storage" }
+rots-storage = { path = "../rots-storage", default-features = false }
 rots-wallet = { path = "../rots-wallet" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

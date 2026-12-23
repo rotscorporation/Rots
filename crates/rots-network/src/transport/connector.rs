@@ -6,6 +6,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::error::NetworkError;
+use crate::transport::i2p_sam::{I2pSamSession, DEFAULT_I2P_SAM_ADDR};
+
+/// Modo de transporte P2P soportado por ROTS (compatible con PCs domésticas sin VPS).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+pub enum TransportMode {
+    /// Conexiones directas TCP/IP (soporta además `.onion` y `.b32.i2p` salientes).
+    #[default]
+    Direct,
+    /// Solo Tor `.onion` v3 (anti-fuga de IP).
+    TorOnly,
+    /// Solo I2P `.b32.i2p` vía I2Pd SAMv3 (anónimo sin VPS ni apertura de puertos).
+    I2pOnly,
+    /// Modo híbrido (directo + Tor + I2P).
+    Hybrid,
+}
 
 pub const DEFAULT_TOR_SOCKS_PROXY: &str = "127.0.0.1:9050";
 pub const TOR_BROWSER_SOCKS_PROXY: &str = "127.0.0.1:9150";
@@ -16,17 +31,108 @@ pub const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct PeerConnector;
 
 impl PeerConnector {
+    /// A-11 / R2-A09: Detecta direcciones IP no globales (privadas, loopback, link-local, CGNAT,
+    /// rangos reservados IETF/RFC, IPv4-mapped IPv6, NAT64, ULA `fc00::/7`, link-local `fe80::/10`, `fec0::/10`).
+    pub fn is_non_global_ip(ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(v4) => {
+                let o = v4.octets();
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                    || o[0] == 0
+                    || (o[0] == 100 && (o[1] & 0xC0) == 64)
+                    || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                    || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                    || o[0] >= 240
+            }
+            IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    return Self::is_non_global_ip(IpAddr::V4(v4));
+                }
+                let seg = v6.segments();
+                let s0 = seg[0];
+                // NAT64 64:ff9b::/96
+                let is_nat64 = s0 == 0x0064
+                    && seg[1] == 0xff9b
+                    && seg[2] == 0
+                    && seg[3] == 0
+                    && seg[4] == 0
+                    && seg[5] == 0;
+                // IPv4-compatible ::a.b.c.d (obsoleto)
+                let is_v4_compat = seg[0..6].iter().all(|&s| s == 0) && (seg[6] != 0 || seg[7] > 1);
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (s0 & 0xfe00) == 0xfc00
+                    || (s0 & 0xffc0) == 0xfe80
+                    || (s0 & 0xffc0) == 0xfec0
+                    || is_nat64
+                    || is_v4_compat
+            }
+        }
+    }
+
+    /// A-11 / R2-A09: Valida que un endpoint recibido vía PEX sea un Tor v3 `.onion` (56 chars base32),
+    /// un `.b32.i2p` válido (52 chars base32) o una IP pública global válida.
+    pub fn is_valid_pex_endpoint(ep: &str) -> bool {
+        let trimmed = ep.trim();
+        if trimmed.is_empty() || trimmed.len() > 128 || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return false;
+        }
+        if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+            return addr.port() > 0 && !Self::is_non_global_ip(addr.ip());
+        }
+        if let Some((host, port_str)) = trimmed.rsplit_once(':') {
+            let Ok(port) = port_str.parse::<u16>() else { return false };
+            if port == 0 {
+                return false;
+            }
+            let h = host.to_ascii_lowercase();
+            if let Some(stem) = h.strip_suffix(".onion") {
+                return stem.len() == 56
+                    && stem.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'));
+            }
+            if h.ends_with(".b32.i2p") {
+                return Self::is_valid_i2p_b32_host(&h);
+            }
+            return false;
+        }
+        false
+    }
     /// Conecta con un endpoint remoto que puede ser una IP:puerto ("192.168.1.1:9001"),
     /// un nombre de dominio ("nodo.rots.net:9001") o un servicio oculto Tor v3 ("xyz...onion:9001").
     pub async fn connect(endpoint: &str) -> Result<(TcpStream, SocketAddr), NetworkError> {
         Self::connect_with_policy(endpoint, false).await
     }
 
-    /// Conecta con un endpoint aplicando la política `tor_only` (anti-fuga de IP).
-    /// Si `tor_only` es `true`, rechaza cualquier endpoint que no sea `.onion` antes de realizar DNS o TCP directo.
+    /// Conecta con un endpoint aplicando política `tor_only` y permitiendo direcciones literales no globales
+    /// (compatibilidad con nodos locales/pruebas). Para orígenes públicos/PEX use `connect_public`.
     pub async fn connect_with_policy(
         endpoint: &str,
         tor_only: bool,
+    ) -> Result<(TcpStream, SocketAddr), NetworkError> {
+        Self::connect_with_policy_and_scope(endpoint, tor_only, true).await
+    }
+
+    /// Conecta con un endpoint público (p. ej. PEX) rechazando también direcciones literales no globales (AUD17-B03).
+    pub async fn connect_public(
+        endpoint: &str,
+        tor_only: bool,
+    ) -> Result<(TcpStream, SocketAddr), NetworkError> {
+        Self::connect_with_policy_and_scope(endpoint, tor_only, false).await
+    }
+
+    /// Conecta con un endpoint aplicando `tor_only` (anti-fuga de IP) y control de ámbito `allow_non_global` (AUD17-B03).
+    /// Si `tor_only` es `true`, rechaza cualquier endpoint que no sea `.onion` antes de realizar DNS o TCP directo.
+    /// Si `allow_non_global` es `false`, rechaza también literales `SocketAddr` con IPs no globales.
+    pub async fn connect_with_policy_and_scope(
+        endpoint: &str,
+        tor_only: bool,
+        allow_non_global: bool,
     ) -> Result<(TcpStream, SocketAddr), NetworkError> {
         let (host, port, is_onion) = Self::parse_endpoint(endpoint)?;
 
@@ -52,33 +158,39 @@ impl PeerConnector {
             let virtual_addr = Self::derive_virtual_addr(&host, port);
             Ok((stream, virtual_addr))
         } else {
+            // R2-A09 / MED-05: Jamás resolver dominios .b32.i2p / .i2p / .onion (ni con punto FQDN final) por DNS clearnet
+            let h_lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if h_lower.contains(".i2p") || h_lower.contains(".onion") {
+                return Err(NetworkError::ConnectionFailed(format!(
+                    "Host overlay malformado o sin transporte activo rechazado antes de DNS clearnet: {host}"
+                )));
+            }
             // Intentar parsear directo como SocketAddr
             if let Ok(addr) = format!("{}:{}", host, port).parse::<SocketAddr>() {
+                if !allow_non_global && Self::is_non_global_ip(addr.ip()) {
+                    return Err(NetworkError::ConnectionFailed(format!(
+                        "Dirección IP no global rechazada por política pública anti-SSRF: {addr}"
+                    )));
+                }
                 let stream = tokio::time::timeout(DIRECT_CONNECT_TIMEOUT, TcpStream::connect(addr))
                     .await
                     .map_err(|_| NetworkError::ConnectionFailed(format!("Timeout conectando a {addr}")))?
                     .map_err(|e| NetworkError::ConnectionFailed(e.to_string()))?;
                 Ok((stream, addr))
             } else {
-                // Resolución DNS para hostnames con filtro anti-SSRF sobre IPs resueltas
-                let lookup = tokio::net::lookup_host(format!("{}:{}", host, port))
-                    .await
-                    .map_err(|e| NetworkError::ConnectionFailed(format!("Error DNS en {}: {}", host, e)))?;
+                // Resolución DNS para hostnames con timeout acotado y filtro anti-SSRF (AUD7-B06)
+                let lookup = tokio::time::timeout(
+                    DIRECT_CONNECT_TIMEOUT,
+                    tokio::net::lookup_host(format!("{}:{}", host, port)),
+                )
+                .await
+                .map_err(|_| {
+                    NetworkError::ConnectionFailed(format!("Timeout DNS resolviendo {}:{}", host, port))
+                })?
+                .map_err(|e| NetworkError::ConnectionFailed(format!("Error DNS en {}: {}", host, e)))?;
 
                 for addr in lookup {
-                    let is_private_or_local = match addr.ip() {
-                        IpAddr::V4(v4) => {
-                            v4.is_loopback()
-                                || v4.is_private()
-                                || v4.is_link_local()
-                                || v4.is_unspecified()
-                                || v4.is_multicast()
-                        }
-                        IpAddr::V6(v6) => {
-                            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast()
-                        }
-                    };
-                    if is_private_or_local {
+                    if Self::is_non_global_ip(addr.ip()) {
                         continue;
                     }
                     if let Ok(Ok(stream)) =
@@ -129,6 +241,7 @@ impl PeerConnector {
             (clean.to_string(), 9001)
         };
 
+        let host = host.trim_end_matches('.').to_string();
         if host.is_empty() {
             return Err(NetworkError::InvalidAddress("Host de peer vacío".into()));
         }
@@ -151,6 +264,86 @@ impl PeerConnector {
         };
 
         Ok((host, port, is_onion))
+    }
+
+    /// Comprueba si un host es una dirección canónica I2P `.b32.i2p` (52..=60 caracteres base32).
+    pub fn is_valid_i2p_b32_host(host: &str) -> bool {
+        let lower = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Some(label) = lower.strip_suffix(".b32.i2p") {
+            (52..=60).contains(&label.len())
+                && label.bytes().all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
+        } else {
+            false
+        }
+    }
+
+    /// Deriva un `SocketAddr` virtual determinista para peers I2P dentro del bloque `127.192.0.0/10`
+    /// (sin colisión con `127.128.0.0/10` reservado para peers `.onion`).
+    pub fn derive_i2p_virtual_addr(i2p_host: &str, port: u16) -> SocketAddr {
+        let digest = rots_crypto_hash::hash512_with_domain(
+            b"ROTS-I2P-VIRTUAL-ADDR-V1",
+            i2p_host.to_ascii_lowercase().as_bytes(),
+        );
+        let b = digest.as_bytes();
+        // 127.(192..=255).b1.(b2 | 1) => 64 * 256 * 128 = 2.097.152 direcciones distintas
+        let octet2 = 192u8 + (b[0] & 0x3F);
+        let octet3 = b[1];
+        let octet4 = (b[2] & 0xFE) | 1;
+
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, octet2, octet3, octet4)), port)
+    }
+
+    /// Conecta con un endpoint aplicando `TransportMode` completo (Direct, TorOnly, I2pOnly, Hybrid)
+    /// permitiendo direcciones literales no globales (peers locales/bootstrap explícitos).
+    pub async fn connect_with_transport(
+        endpoint: &str,
+        mode: TransportMode,
+        i2p_sam_addr: Option<&str>,
+        i2p_session_id: Option<&str>,
+    ) -> Result<(TcpStream, SocketAddr), NetworkError> {
+        Self::connect_with_transport_and_scope(endpoint, mode, i2p_sam_addr, i2p_session_id, true)
+            .await
+    }
+
+    /// Conecta con un endpoint aplicando `TransportMode` completo y control de ámbito `allow_non_global`.
+    /// Cuando `allow_non_global` es `false` (peers descubiertos por PEX/discovery), usa `connect_public`.
+    pub async fn connect_with_transport_and_scope(
+        endpoint: &str,
+        mode: TransportMode,
+        i2p_sam_addr: Option<&str>,
+        i2p_session_id: Option<&str>,
+        allow_non_global: bool,
+    ) -> Result<(TcpStream, SocketAddr), NetworkError> {
+        let (host, port, is_onion) = Self::parse_endpoint(endpoint)?;
+        let is_i2p = Self::is_valid_i2p_b32_host(&host);
+
+        match mode {
+            TransportMode::TorOnly if !is_onion => {
+                return Err(NetworkError::ConnectionFailed(format!(
+                    "Modo TorOnly activo: endpoint no-.onion rechazado ({endpoint})"
+                )));
+            }
+            TransportMode::I2pOnly if !is_i2p => {
+                return Err(NetworkError::ConnectionFailed(format!(
+                    "Modo I2pOnly activo: endpoint no-.b32.i2p rechazado ({endpoint}) para evitar fuga de IP"
+                )));
+            }
+            _ => {}
+        }
+
+        if is_i2p {
+            let sam_addr = i2p_sam_addr.unwrap_or(DEFAULT_I2P_SAM_ADDR);
+            let session_id = i2p_session_id.unwrap_or("rots_p2p_1");
+            let stream = I2pSamSession::connect_stream(sam_addr, session_id, &host).await?;
+            let virtual_addr = Self::derive_i2p_virtual_addr(&host, port);
+            return Ok((stream, virtual_addr));
+        }
+
+        if !allow_non_global {
+            Self::connect_public(endpoint, mode == TransportMode::TorOnly).await
+        } else {
+            Self::connect_with_policy(endpoint, mode == TransportMode::TorOnly).await
+        }
     }
 
     /// Deriva un SocketAddr virtual determinista para peers Onion dentro del bloque `127.128.0.0/10`
@@ -177,13 +370,21 @@ impl PeerConnector {
             }
         }
 
+        const TOR_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
         let addr_9050: SocketAddr = DEFAULT_TOR_SOCKS_PROXY.parse().unwrap();
-        if TcpStream::connect(addr_9050).await.is_ok() {
+        if matches!(
+            tokio::time::timeout(TOR_PROBE_TIMEOUT, TcpStream::connect(addr_9050)).await,
+            Ok(Ok(_))
+        ) {
             return Ok(addr_9050);
         }
 
         let addr_9150: SocketAddr = TOR_BROWSER_SOCKS_PROXY.parse().unwrap();
-        if TcpStream::connect(addr_9150).await.is_ok() {
+        if matches!(
+            tokio::time::timeout(TOR_PROBE_TIMEOUT, TcpStream::connect(addr_9150)).await,
+            Ok(Ok(_))
+        ) {
             return Ok(addr_9150);
         }
 
@@ -286,5 +487,29 @@ impl PeerConnector {
         }
 
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod aud17_connector_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_aud17_b03_connect_public_rejects_literal_non_global_ips() {
+        for ep in [
+            "127.0.0.1:9001",
+            "10.0.0.1:9001",
+            "192.168.1.1:9001",
+            "[::1]:9001",
+            "[::ffff:127.0.0.1]:9001",
+        ] {
+            let err = PeerConnector::connect_public(ep, false)
+                .await
+                .expect_err("connect_public debe rechazar IP literal no global");
+            assert!(
+                err.to_string().contains("no global"),
+                "error inesperado para {ep}: {err}"
+            );
+        }
     }
 }
